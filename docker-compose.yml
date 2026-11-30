@@ -42,6 +42,8 @@ services:
       # WhatsApp Disparos (pasta whatsapp/) - o card dele na home passa por
       # /api/sso/whatsapp (api.py)
       - DOMINIO_WHATSAPP=${DOMINIO_WHATSAPP:-autoenviopro.com.br}
+      # TechSupportCRM (suporte) - registro DNS A apontando pro VPS
+      - DOMINIO_SUPORTE=${DOMINIO_SUPORTE:-suporte.redeg7.com}
       # Calculadora RTC - Regime Regular (servico calculadora-rtc abaixo, so
       # na rede interna) - usada pela tela do RPA Fiscal (calculadora_rtc.py)
       - CALCULADORA_RTC_URL=http://calculadora-rtc:8080/api/calculadora
@@ -242,6 +244,37 @@ services:
     expose:
       - "3000"
 
+  # TechSupportCRM / Suporte RedeG7 (pasta techsupport/, helpdesk Node vindo
+  # do Replit): banco proprio ("techsupport") dentro do mesmo Postgres do
+  # Hub - criado sozinho pelo container na primeira subida. Anexos e a
+  # sessao do WhatsApp (Baileys) ficam no volume techsupport_data: sem ele
+  # seria preciso ler o QR Code de novo a cada deploy. Login proprio do app.
+  # Profile "techsupport": o deploy liga sozinho quando a imagem ja pode ser
+  # baixada (mesma logica do Marketing).
+  techsupport:
+    image: ghcr.io/redeg7/techsupport:latest
+    profiles: ["techsupport"]
+    container_name: techsupport
+    restart: unless-stopped
+    environment:
+      - DATABASE_URL=postgresql://conciliacao:${POSTGRES_PASSWORD}@db:5432/techsupport
+      - SESSION_SECRET=${TECHSUPPORT_SESSION_SECRET:-}
+      # links enviados pelo WhatsApp (avaliacao do chamado)
+      - APP_URL=https://${DOMINIO_SUPORTE:-suporte.redeg7.com}
+      # opcionais (chatbot com IA e e-mail) - copiar do Replit para o .env
+      - ANTHROPIC_API_KEY=${TECHSUPPORT_ANTHROPIC_API_KEY:-}
+      - EMAIL_SERVICE=${TECHSUPPORT_EMAIL_SERVICE:-}
+      - EMAIL_USER=${TECHSUPPORT_EMAIL_USER:-}
+      - EMAIL_PASSWORD=${TECHSUPPORT_EMAIL_PASSWORD:-}
+      - EMAIL_FROM=${TECHSUPPORT_EMAIL_FROM:-}
+    volumes:
+      - techsupport_data:/data
+    depends_on:
+      db:
+        condition: service_healthy
+    expose:
+      - "5000"
+
   # Calculadora RTC - Regime Regular: a calculadora OFICIAL da Receita Federal
   # (API Java + banco SQLite das tabelas oficiais, montada por
   # calculadora-rtc/Dockerfile). A API nao tem login, entao fica SO na rede
@@ -327,3 +360,4 @@ volumes:
   inssobras_data:
   rh_data:
   whatsapp_data:
+  techsupport_data:

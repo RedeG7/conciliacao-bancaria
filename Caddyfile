@@ -60,3 +60,9 @@ honorarioscontrol.com.br, www.honorarioscontrol.com.br {
 www.{$DOMINIO_WHATSAPP:autoenviopro.com.br} {
 	redir https://{$DOMINIO_WHATSAPP:autoenviopro.com.br}{uri} permanent
 }
+
+# TechSupportCRM / Suporte RedeG7 (servico "techsupport" do docker-compose,
+# pasta techsupport/). Precisa do registro DNS A "suporte" apontando pro VPS.
+{$DOMINIO_SUPORTE:suporte.redeg7.com} {
+	reverse_proxy techsupport:5000
+}
