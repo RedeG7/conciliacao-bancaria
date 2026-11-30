@@ -61,11 +61,8 @@ www.{$DOMINIO_WHATSAPP:autoenviopro.com.br} {
 	redir https://{$DOMINIO_WHATSAPP:autoenviopro.com.br}{uri} permanent
 }
 
-# TechSupportCRM - Suporte RedeG7 / helpdesk (repo RedeG7/TechSupportCRM, em
-# /opt/techsupport). Mesmo modelo do Honorarios: o container entra na rede
-# deste compose com o alias "techsupport-app" (deploy/compose.proxy-hub.yml
-# daquele repo). Fora do ar, so este site responde 502. Precisa do registro
-# DNS A "suporte" apontando pro VPS.
+# TechSupportCRM / Suporte RedeG7 (servico "techsupport" do docker-compose,
+# pasta techsupport/). Precisa do registro DNS A "suporte" apontando pro VPS.
 {$DOMINIO_SUPORTE:suporte.redeg7.com} {
-	reverse_proxy techsupport-app:5000
+	reverse_proxy techsupport:5000
 }

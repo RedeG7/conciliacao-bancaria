@@ -121,6 +121,15 @@ jobs:
           cache-from: type=gha,scope=whatsapp
           cache-to: type=gha,mode=max,scope=whatsapp
 
+      # TechSupportCRM / Suporte RedeG7 (pasta techsupport/, Node vindo do Replit)
+      - uses: docker/build-push-action@v5
+        with:
+          context: techsupport
+          push: true
+          tags: ghcr.io/redeg7/techsupport:latest
+          cache-from: type=gha,scope=techsupport
+          cache-to: type=gha,mode=max,scope=techsupport
+
       # Calculadora RTC - Regime Regular (calculadora oficial da Receita,
       # pasta calculadora-rtc/: baixa o codigo da Receita na versao fixada
       # no Dockerfile e compila)
@@ -234,6 +243,16 @@ jobs:
             else
               echo "Imagem whatsapp-disparos nao acessivel - WhatsApp Disparos nao ligado"
             fi
+            # idem TechSupportCRM (profile "techsupport")
+            if docker pull -q ghcr.io/redeg7/techsupport:latest >/dev/null 2>&1; then
+              if ! grep -q '^COMPOSE_PROFILES=' .env; then
+                printf '\nCOMPOSE_PROFILES=techsupport\n' >> .env
+              elif ! grep -qE '^COMPOSE_PROFILES=(.*,)?techsupport(,|$)' .env; then
+                sed -i 's/^COMPOSE_PROFILES=\(.*\)$/COMPOSE_PROFILES=\1,techsupport/' .env
+              fi
+            else
+              echo "Imagem techsupport nao acessivel - TechSupportCRM nao ligado"
+            fi
             # idem Calculadora RTC (profile "calculadorartc")
             if docker pull -q ghcr.io/redeg7/calculadora-rtc:latest >/dev/null 2>&1; then
               if ! grep -q '^COMPOSE_PROFILES=' .env; then
@@ -274,6 +293,12 @@ jobs:
                 printf '\n%s=%s\n' "$VAR" "$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" >> .env
               fi
             done
+            # segredo das sessoes de login do TechSupportCRM: gerado uma vez
+            # e guardado no .env
+            if ! grep -q '^TECHSUPPORT_SESSION_SECRET=.' .env; then
+              sed -i '/^TECHSUPPORT_SESSION_SECRET=/d' .env
+              printf '\nTECHSUPPORT_SESSION_SECRET=%s\n' "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" >> .env
+            fi
             # segredo do login unico Hub -> RH (api.py e rh/src/sso.js):
             # gerado uma vez e guardado no .env
             if ! grep -q '^RH_SSO_SECRET=.' .env; then

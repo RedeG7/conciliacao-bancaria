@@ -1,0 +1,74 @@
+# TechSupportCRM: traz os dados do Replit para o banco "techsupport" do VPS
+# (executar manualmente, quantas vezes precisar - por exemplo, de novo no dia
+# da troca definitiva). Origem, nesta ordem:
+#  1) secret TECHSUPPORT_REPLIT_DATABASE_URL (a DATABASE_URL dos Secrets do
+#     projeto no Replit) - o VPS copia direto do banco do Replit;
+#  2) arquivo /opt/conciliacao-bancaria/techsupport-backup.dump (pg_dump -Fc
+#     feito no Shell do Replit e enviado ao VPS).
+# Antes de apagar o banco atual, guarda uma copia dele no VPS.
+name: TechSupportCRM - importar dados do Replit
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmar:
+        description: 'Digite IMPORTAR para confirmar (apaga o banco atual do TechSupportCRM no VPS e coloca o do Replit)'
+        required: true
+
+jobs:
+  importar:
+    if: ${{ inputs.confirmar == 'IMPORTAR' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Importar no VPS
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          REPLIT_URL: ${{ secrets.TECHSUPPORT_REPLIT_DATABASE_URL }}
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          envs: REPLIT_URL
+          command_timeout: 25m
+          script: |
+            set -eu
+            cd /opt/conciliacao-bancaria
+            db() { docker compose exec -T db "$@"; }
+            q() { db psql -U conciliacao -d techsupport -tAc "$1" 2>/dev/null || echo "-"; }
+            ARQ=techsupport-backup.dump
+
+            echo "== 1. Backup do Replit"
+            if [ -n "$REPLIT_URL" ]; then
+              echo "copiando direto do banco do Replit"
+              db pg_dump "$REPLIT_URL" -Fc --no-owner --no-acl > "$ARQ.novo" \
+                || { rm -f "$ARQ.novo"; echo "ERRO: nao consegui ler o banco do Replit (a DATABASE_URL aceita conexao de fora?) - nada foi alterado"; exit 1; }
+              mv "$ARQ.novo" "$ARQ"
+            fi
+            test -s "$ARQ" || { echo "ERRO: sem TECHSUPPORT_REPLIT_DATABASE_URL e sem /opt/conciliacao-bancaria/$ARQ - nada foi alterado"; exit 1; }
+            db pg_restore -l < "$ARQ" > /dev/null \
+              || { echo "ERRO: $ARQ invalido ou corrompido - nada foi alterado"; exit 1; }
+            ls -l "$ARQ"
+
+            echo "== 2. Copia de seguranca do banco atual"
+            SEG="techsupport-antes-importar-$(date +%Y%m%d-%H%M).dump"
+            db pg_dump -U conciliacao -Fc techsupport > "$SEG" 2>/dev/null || true
+            ls -l "$SEG"
+            echo "Antes: clientes=$(q 'select count(*) from clients') chamados=$(q 'select count(*) from tickets')"
+
+            echo "== 3. Restaurando"
+            docker compose stop techsupport
+            db dropdb -U conciliacao --if-exists techsupport
+            db createdb -U conciliacao techsupport
+            db pg_restore -U conciliacao -d techsupport --no-owner --no-acl < "$ARQ" \
+              || echo "(pg_restore terminou com avisos - normal para extensoes/permissoes do Replit)"
+            echo "Depois: clientes=$(q 'select count(*) from clients') chamados=$(q 'select count(*) from tickets') usuarios=$(q 'select count(*) from users')"
+
+            echo "== 4. Subindo o TechSupportCRM"
+            docker compose up -d techsupport
+            for i in $(seq 1 40); do
+              docker compose exec -T techsupport node -e "fetch('http://127.0.0.1:5000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" 2>/dev/null && { echo "TechSupportCRM respondendo"; break; }
+              sleep 3
+            done
+            docker compose logs --tail 30 techsupport
+            echo "IMPORTACAO CONCLUIDA - copia do banco anterior em /opt/conciliacao-bancaria/$SEG"
