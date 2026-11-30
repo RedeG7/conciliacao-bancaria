@@ -11,6 +11,13 @@
 	}
 }
 
+# Admissoes (modulo do proprio Hub): o subdominio so leva para a tela de
+# Admissoes no Hub - assim vale o login do Hub (o cookie de sessao e do
+# dominio do Hub). Precisa do registro DNS A "admissao" apontando pro VPS.
+{$DOMINIO_ADMISSAO:admissao.redeg7.com} {
+	redir https://{$DOMINIO}/?tela=admissoes 302
+}
+
 # Real 4U - Marketing & Comercial (servico "marketing" do docker-compose).
 {$DOMINIO_MARKETING:mkt.redeg7.com} {
 	reverse_proxy marketing:3000
@@ -30,10 +37,35 @@ honorarioscontrol.com.br, www.honorarioscontrol.com.br {
 	reverse_proxy honorarios-app:5000
 }
 
+# Simulador INSS Obras (servico "inssobras" do docker-compose, pasta
+# inss-obras/). Precisa do registro DNS A "inssobras" apontando pro VPS.
+{$DOMINIO_INSSOBRAS:inssobras.redeg7.com} {
+	reverse_proxy inssobras:3000
+}
+
+# RH (servico "rh" do docker-compose, pasta rh/). Precisa do registro DNS A
+# "rh" apontando pro VPS.
+{$DOMINIO_RH:rh.redeg7.com} {
+	reverse_proxy rh:3000
+}
+
+# WhatsApp Disparos / AutoEnvioPro (servico "whatsapp" do docker-compose,
+# pasta whatsapp/), no dominio proprio autoenviopro.com.br. Precisa dos
+# registros DNS A do dominio e do "www" apontando pro VPS; o "www" so
+# redireciona para o dominio sem www.
+{$DOMINIO_WHATSAPP:autoenviopro.com.br} {
+	reverse_proxy whatsapp:3000
+}
+
+www.{$DOMINIO_WHATSAPP:autoenviopro.com.br} {
+	redir https://{$DOMINIO_WHATSAPP:autoenviopro.com.br}{uri} permanent
+}
+
 # TechSupportCRM - Suporte RedeG7 / helpdesk (repo RedeG7/TechSupportCRM, em
 # /opt/techsupport). Mesmo modelo do Honorarios: o container entra na rede
 # deste compose com o alias "techsupport-app" (deploy/compose.proxy-hub.yml
-# daquele repo). Fora do ar, so este site responde 502.
+# daquele repo). Fora do ar, so este site responde 502. Precisa do registro
+# DNS A "suporte" apontando pro VPS.
 {$DOMINIO_SUPORTE:suporte.redeg7.com} {
 	reverse_proxy techsupport-app:5000
 }

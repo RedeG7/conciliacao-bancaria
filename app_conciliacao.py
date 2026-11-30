@@ -31,6 +31,16 @@ from zoneinfo import ZoneInfo
 
 import streamlit as st
 
+import admissoes
+import admissoes_canais
+import calculadora_rtc
+import calculadora_rtc_sn
+import gerador_danfse
+import obrigacoes
+import tela_obrigacoes
+import societario
+import tela_societario
+import json
 import auth
 import clientes
 import historico
@@ -55,7 +65,14 @@ st.markdown(
     # o aviso "Press Enter to submit form"/"Press Enter to apply" que o
     # Streamlit mostra ao digitar num campo tambem e texto fixo em ingles,
     # sem opcao de traducao - escondido pelo mesmo motivo.
-    "[data-testid='InputInstructions']{visibility:hidden; display:none;}</style>",
+    "[data-testid='InputInstructions']{visibility:hidden; display:none;}"
+    # a barra do topo do Streamlit e transparente mas fica por cima de tudo
+    # (z-index alto): em tela cheia de uma tabela, ela cobria o botao de
+    # sair da tela cheia. Cliques passam pela barra; os botoes dela (ex.:
+    # expandir a sidebar) continuam clicaveis.
+    "header[data-testid='stHeader'], header[data-testid='stHeader'] [data-testid='stToolbar']"
+    "{pointer-events:none;}"
+    "header[data-testid='stHeader'] button, header[data-testid='stHeader'] a{pointer-events:auto;}</style>",
     unsafe_allow_html=True,
 )
 
@@ -94,6 +111,10 @@ def _garantir_schema_extra() -> bool:
     clientes.garantir_schema()
     historico.garantir_schema()
     rpa_core.garantir_schema()
+    admissoes.garantir_schema()
+    admissoes_canais.garantir_schema()
+    obrigacoes.garantir_schema()
+    societario.garantir_schema()
     return True
 
 
@@ -629,6 +650,13 @@ _ROTULO_PAPEL = {
     auth.PAPEL_SUPER_GLOBAL: "Super admin (RedeG7)",
 }
 
+_AJUDA_PAPEL = (
+    "**Usuário**: faz todas as atividades dos aplicativos liberados, sem ver a área de Administração.  \n"
+    "**Admin do escritório**: faz as atividades e gerencia o escritório (usuários, permissões, logs e "
+    "configurações/integrações dos aplicativos).  \n"
+    "**Super admin (RedeG7)**: acesso a tudo, em todos os escritórios."
+)
+
 
 def _manter_aberto(uname: str) -> None:
     st.session_state[f"aberto_{uname}"] = True
@@ -672,7 +700,8 @@ def _tela_gerenciar_usuarios() -> None:
     with st.form("gerenciar_usuario_form", clear_on_submit=True):
         alvo = st.text_input("Usuário (novo ou existente)")
         nome_completo = st.text_input("Nome completo (opcional)")
-        papel = st.selectbox("Permissão", papeis_disponiveis, format_func=lambda p: _ROTULO_PAPEL.get(p, p))
+        papel = st.selectbox("Permissão", papeis_disponiveis, format_func=lambda p: _ROTULO_PAPEL.get(p, p),
+                             help=_AJUDA_PAPEL)
         nova_senha = st.text_input("Senha (mín. 6 caracteres)", type="password")
         salvar = st.form_submit_button("Salvar", type="primary")
     if salvar:
@@ -728,7 +757,7 @@ def _tela_gerenciar_usuarios() -> None:
                     _opcoes_papel.append(_papel_atual)
                 _papel_novo = st.selectbox(
                     "Permissão do usuário", _opcoes_papel, index=_opcoes_papel.index(_papel_atual),
-                    format_func=lambda p: _ROTULO_PAPEL.get(p, p), key=f"papel_usuario_{uname}",
+                    format_func=lambda p: _ROTULO_PAPEL.get(p, p), key=f"papel_usuario_{uname}", help=_AJUDA_PAPEL,
                     on_change=_manter_aberto, args=(uname,),
                 )
                 if st.button("Salvar permissão", key=f"salvar_papel_{uname}", disabled=_papel_novo == _papel_atual):
@@ -854,6 +883,618 @@ def _tela_historico() -> None:
         )
 
 
+_FUSO_SP = ZoneInfo("America/Sao_Paulo")
+
+# estados que ainda pedem alguém do DP (filtro padrão da tela Admissões)
+_ADM_PENDENTES = [
+    admissoes.AWAITING_APPROVAL, admissoes.AWAITING_DOCUMENTS, admissoes.BLOCKED,
+    admissoes.FAILED, admissoes.QUEUED, admissoes.CLAIMED, admissoes.APPROVED,
+]
+
+
+def _adm_quando(valor) -> str:
+    return valor.astimezone(_FUSO_SP).strftime("%d/%m/%Y %H:%M") if valor else "—"
+
+
+def _adm_rotulo_cliente(lista_clientes: list, codigo: str) -> str:
+    return next((f"{c['codigo_dominio']} - {c['nome']}" for c in lista_clientes if c["codigo_dominio"] == codigo), codigo)
+
+
+_ADM_INTERVALO_S = 10
+
+
+def _adm_estado(escritorio_id: str) -> dict:
+    """Assinatura da lista (id -> situação, última alteração) para saber se algo mudou."""
+    return {l["id"]: (l["status"], str(l["atualizado_em"])) for l in admissoes.listar(escritorio_id, limite=200)}
+
+
+@st.dialog("Admissão aguardando aprovação")
+def _adm_dialogo_aprovar(escritorio_id: str, ids: list) -> None:
+    linhas = {l["id"]: l for l in admissoes.listar(escritorio_id, [admissoes.AWAITING_APPROVAL])}
+    mostradas = [linhas[i] for i in ids if i in linhas]
+    if not mostradas:
+        st.write("Essa solicitação já foi decidida.")
+        return
+    st.write("O agente montou a prévia. Confira e aprove para ele preencher no Domínio.")
+    for l in mostradas:
+        st.markdown(f"**Nº {l['id']}** · {l['cliente_nome'] or l.get('empresa_nome') or l['empresa_ref']}"
+                    + (f"  \n{l['resumo']}" if l.get("resumo") else ""))
+        if st.button("Abrir para conferir e aprovar", type="primary", key=f"adm_pop_{l['id']}"):
+            st.session_state["adm_abrir"] = l["id"]
+            st.rerun()
+
+
+def _adm_vigiar(escritorio_id: str, pode_aprovar: bool) -> None:
+    """Atualiza a tela sozinha quando alguma solicitação muda de situação
+    (confere a cada _ADM_INTERVALO_S s sem refazer a tela), avisa com um
+    toast e abre um pop-up quando chega prévia para aprovar."""
+    chave = f"adm_estado_{escritorio_id}"
+    avisadas = st.session_state.setdefault("adm_avisadas", set())
+    if chave not in st.session_state:
+        st.session_state[chave] = _adm_estado(escritorio_id)
+
+    @st.fragment(run_every=_ADM_INTERVALO_S)
+    def _vigia() -> None:
+        atual = _adm_estado(escritorio_id)
+        antes = st.session_state.get(chave, {})
+        if atual == antes:
+            return
+        st.session_state[chave] = atual
+        st.session_state["adm_toasts"] = [
+            f"Nº {i}: {admissoes.STATUS_ROTULO.get(atual[i][0], atual[i][0])}"
+            for i, v in atual.items() if antes.get(i) != v]
+        st.rerun()
+
+    _vigia()
+    for msg in st.session_state.pop("adm_toasts", []):
+        st.toast(msg, icon="🔔")
+    if pode_aprovar:
+        estado = st.session_state[chave]
+        novas = [i for i, (status, _) in estado.items()
+                 if status == admissoes.AWAITING_APPROVAL and i not in avisadas]
+        if novas:
+            avisadas.update(novas)
+            _adm_dialogo_aprovar(escritorio_id, novas)
+
+
+def _tela_admissoes() -> None:
+    """Admissões: solicitações que chegam dos canais (Acessórias, ONVIO,
+    WhatsApp) pela API (api.py, /api/admissoes/eventos), fila do agente da
+    sessão RDS e aprovação do DP. Regras em admissoes.py - a tela só mostra
+    e chama as funções de lá. Aprovar/rejeitar: só admin do escritório ou
+    super admin, e nunca a conta que montou a prévia. Escritório: cada um só
+    vê o próprio; super_admin_global escolhe (mesmo padrão das outras telas)."""
+    _cabecalho_app("🧑‍💼", "Admissões",
+                   "Solicitações de admissão, fila do agente e aprovação do DP antes de salvar no Domínio.",
+                   pai=_PAI_RPA_FOLHA)
+    _agente_v = _adm_versao_agente()
+    with st.expander(f"Versão {admissoes.VERSAO}" + (f" · agente v{_agente_v}" if _agente_v else "") + " — novidades"):
+        for versao, data, itens in admissoes.NOVIDADES:
+            st.markdown(f"**{versao}** ({data})" + chr(10) + chr(10).join(f"- {i}" for i in itens))
+
+    papel = st.session_state.get("papel_usuario")
+    usuario = st.session_state.get("usuario_logado")
+    escritorio_id = st.session_state.get("escritorio_id")
+    if papel == auth.PAPEL_SUPER_GLOBAL:
+        escritorios = auth.carregar_escritorios()
+        ids = list(escritorios.keys())
+        escritorio_id = st.selectbox(
+            "Escritório", ids, format_func=lambda eid: escritorios.get(eid, {}).get("nome", eid),
+            index=ids.index(escritorio_id) if escritorio_id in ids else 0, key="adm_escritorio",
+        )
+    pode_aprovar = admissoes.pode_aprovar(papel)
+    pode_configurar = papel in (auth.PAPEL_SUPER_GLOBAL, auth.PAPEL_ADMIN_ESCRITORIO)
+    _adm_vigiar(escritorio_id, pode_aprovar)
+
+    contagem = admissoes.contagem_por_status(escritorio_id)
+    cols = st.columns(6)
+    for col, status in zip(cols, [admissoes.AWAITING_APPROVAL, admissoes.AWAITING_DOCUMENTS,
+                                  admissoes.BLOCKED, admissoes.FAILED, admissoes.QUEUED, admissoes.CLAIMED]):
+        col.metric(admissoes.STATUS_ROTULO[status], contagem.get(status, 0))
+
+    if pode_configurar:
+        # canais, chave e programa do agente ficam em Administração › Integrações (valem para o Hub todo)
+        c_txt, c_bt = st.columns([4, 1], vertical_alignment="center")
+        c_txt.caption("Integrações (Acessórias, ONVIO, WhatsApp, IA), chave dos canais e programa do agente: "
+                      "em Administração › Integrações.")
+        c_bt.button("Abrir Integrações", key="adm_ir_integracoes", icon=":material/hub:",
+                    on_click=_ir_tela, args=("integracoes",), use_container_width=True)
+    aba_lista, aba_nova, aba_empresas = st.tabs(["Solicitações", "Registrar solicitação", "Empresas"])
+    lista_clientes = clientes.listar_clientes(escritorio_id)
+
+    with aba_lista:
+        abrir = st.session_state.pop("adm_abrir", None)
+        if abrir:  # veio do pop-up: limpa os filtros e abre a solicitação
+            for k in ("adm_f_status", "adm_f_canal", "adm_f_cliente"):
+                st.session_state.pop(k, None)  # volta ao padrão (pendentes, todos, todas)
+            st.session_state["adm_escolhida"] = abrir
+        f1, f2, f3 = st.columns([2, 1, 1.4])
+        filtro_status = f1.multiselect(
+            "Situação", list(admissoes.STATUS_ROTULO), default=_ADM_PENDENTES,
+            format_func=admissoes.STATUS_ROTULO.get, key="adm_f_status",
+        )
+        filtro_canal = f2.selectbox(
+            "Canal", [""] + list(admissoes.CANAIS),
+            format_func=lambda c: admissoes.CANAL_ROTULO.get(c, "Todos"), key="adm_f_canal",
+        )
+        ids_clientes = [None] + [c["id"] for c in lista_clientes]
+        nomes_clientes = {c["id"]: f"{c['codigo_dominio']} - {c['nome']}" for c in lista_clientes}
+        filtro_cliente = f3.selectbox(
+            "Empresa", ids_clientes, format_func=lambda cid: nomes_clientes.get(cid, "Todas"), key="adm_f_cliente",
+        )
+        linhas = admissoes.listar(escritorio_id, filtro_status or None, filtro_canal or None, filtro_cliente)
+        if not linhas:
+            st.info("Nenhuma solicitação com esses filtros.")
+        else:
+            st.dataframe(
+                [{
+                    "Nº": l["id"],
+                    "Situação": admissoes.STATUS_ROTULO.get(l["status"], l["status"]),
+                    "Canal": admissoes.CANAL_ROTULO.get(l["canal"], l["canal"]),
+                    "Nº no canal": l["id_externo"],
+                    "Assunto": l.get("resumo") or "",
+                    "Empresa": l["cliente_nome"] or f"{l.get('empresa_nome') or l['empresa_ref']} (não cadastrada)",
+                    "Motivo": l["motivo"] or "",
+                    "Atualizada": _adm_quando(l["atualizado_em"]),
+                } for l in linhas],
+                hide_index=True, use_container_width=True,
+            )
+            rotulos = {
+                l["id"]: f"Nº {l['id']} · {admissoes.STATUS_ROTULO.get(l['status'])} · "
+                         f"{l['cliente_nome'] or l.get('empresa_nome') or l['empresa_ref']}"
+                for l in linhas
+            }
+            escolhida = st.selectbox("Abrir solicitação", list(rotulos), format_func=rotulos.get, key="adm_escolhida")
+            _detalhe_admissao(escolhida, escritorio_id, usuario, papel, pode_aprovar)
+
+    with aba_nova:
+        st.caption("Para pedidos que chegaram por um canal ainda sem integração automática (ex.: WhatsApp). "
+                   "Mesma regra dos canais: o mesmo canal com o mesmo número não cria outra solicitação.")
+        if not lista_clientes:
+            st.info("Cadastre a empresa em Gerenciar Clientes primeiro.")
+        else:
+            with st.form("adm_nova", clear_on_submit=True):
+                n_canal = st.selectbox("Canal", list(admissoes.CANAIS), format_func=admissoes.CANAL_ROTULO.get)
+                n_id = st.text_input("Nº no canal (nº da solicitação, protocolo ou id da mensagem)")
+                n_empresa = st.selectbox(
+                    "Empresa", [c["codigo_dominio"] for c in lista_clientes],
+                    format_func=lambda cod: _adm_rotulo_cliente(lista_clientes, cod),
+                )
+                n_docs = st.text_area(
+                    "Referências dos documentos (uma por linha, opcional)",
+                    help="Link ou identificador da ficha de admissão e do ASO no canal - não cole dados pessoais aqui.",
+                )
+                if st.form_submit_button("Registrar", type="primary"):
+                    try:
+                        linha, dup = admissoes.registrar_manual(
+                            escritorio_id, usuario, n_canal, n_id, n_empresa,
+                            [d for d in n_docs.splitlines() if d.strip()],
+                        )
+                    except admissoes.TransicaoInvalida as exc:
+                        st.error(str(exc))
+                    else:
+                        if dup:
+                            st.warning(f"Já existia a solicitação Nº {linha['id']} para esse canal e ID.")
+                        else:
+                            st.success(f"Solicitação Nº {linha['id']} registrada e enviada para a fila do agente.")
+
+    with aba_empresas:
+        _adm_empresas(escritorio_id, lista_clientes)
+
+
+
+def _ir_tela(tela: str) -> None:
+    st.session_state["tela"] = tela
+
+
+def _tela_integracoes() -> None:
+    """Administração › Integrações: acessos aos sistemas de fora (Acessórias,
+    ONVIO, WhatsApp, IA), por escritório, usados por todos os módulos do Hub
+    (Admissões, Obrigações, Societário...). Também a chave dos canais e o
+    programa do agente das Admissões. Só admin do escritório / super admin."""
+    _cabecalho_app("🔌", "Integrações",
+                   "Acessos ao Acessórias, ONVIO, WhatsApp e IA, usados por todos os módulos do Hub.")
+    st.divider()
+    usuario = st.session_state.get("usuario_logado")
+    escritorio_id = st.session_state.get("escritorio_id")
+    if st.session_state.get("papel_usuario") == auth.PAPEL_SUPER_GLOBAL:
+        escritorios = auth.carregar_escritorios()
+        ids = list(escritorios.keys())
+        escritorio_id = st.selectbox(
+            "Escritório", ids, format_func=lambda eid: escritorios.get(eid, {}).get("nome", eid),
+            index=ids.index(escritorio_id) if escritorio_id in ids else 0, key="int_escritorio",
+        )
+    else:
+        st.caption(f"Escritório: **{st.session_state.get('escritorio_nome')}**")
+    st.caption("Uma integração configurada aqui vale para o Hub todo: o token do Acessórias é usado nas "
+               "Admissões, no Controle de Obrigações e na busca de empresas do Hub Societário; a chave da "
+               "Claude, na leitura das admissões e na revisão de minutas do Hub Societário.")
+    _adm_integracoes(escritorio_id, usuario, True)
+    st.divider()
+    st.markdown("#### Admissões: chave dos canais e programa do agente")
+    _adm_chave_canais(escritorio_id, usuario)
+    _adm_download_agente()
+
+
+def _adm_chave_canais(escritorio_id: str, usuario: str) -> None:
+    """Chave que os conectores usam para mandar solicitações de admissão
+    (só aparece na tela de Integrações, que é só de administrador)."""
+    st.markdown("**Chave dos canais**")
+    st.caption("Os conectores de Acessórias, ONVIO e WhatsApp enviam as solicitações para "
+               "`POST /api/admissoes/eventos` com o cabeçalho `X-API-Key`.")
+    info = admissoes.info_chave_canal(escritorio_id)
+    if info:
+        st.write(f"Chave ativa `{info['prefixo']}…`, gerada por {info['criada_por']} em {_adm_quando(info['criada_em'])}.")
+    else:
+        st.write("Nenhuma chave gerada - os canais ainda não conseguem enviar solicitações.")
+    c1, c2 = st.columns(2)
+    if c1.button("Gerar nova chave" if info else "Gerar chave", key="adm_gerar_chave"):
+        st.session_state["adm_chave_nova"] = admissoes.gerar_chave_canal(escritorio_id, usuario)
+        st.rerun()
+    if info and c2.button("Revogar chave", key="adm_revogar_chave"):
+        admissoes.revogar_chave_canal(escritorio_id)
+        st.session_state.pop("adm_chave_nova", None)
+        st.rerun()
+    if st.session_state.get("adm_chave_nova"):
+        st.warning("Copie agora: a chave não aparece de novo. Gerar outra invalida esta.")
+        st.code(st.session_state["adm_chave_nova"], language=None)
+
+
+def _adm_versao_agente() -> str:
+    arq = Path(__file__).parent / "attended_worker" / "VERSION_ADMISSOES"
+    return arq.read_text(encoding="utf-8").strip() if arq.exists() else ""
+
+
+def _adm_download_agente() -> None:
+    """Download e instalação do programa do agente (admissoes_agente.exe,
+    montado no deploy e servido pela api.py em /api/attended-admissoes/*)."""
+    st.markdown("**Programa do agente**")
+    st.caption("Instale onde o Domínio é usado: numa sessão RDS do servidor ou num computador local "
+               "(escolha na janela do programa, em \"Onde o Domínio está\").")
+    c1, c2 = st.columns(2)
+    v = _adm_versao_agente()
+    c1.link_button(f"⬇ Baixar agente{f' v{v}' if v else ''} (.zip)", "/api/attended-admissoes/download-zip",
+                   use_container_width=True)
+    c2.link_button(f"Baixar só o .exe{f' v{v}' if v else ''}", "/api/attended-admissoes/download",
+                   use_container_width=True)
+    with st.expander("Como instalar"):
+        st.markdown(
+            "1. Em **Gerenciar Usuários**, crie uma conta só para o agente: papel **Usuário**, com o app "
+            "**Admissões** liberado. Essa conta não aprova o que ela mesma preparou.\n"
+            "2. Na **sessão RDS** (ou no **computador local**) onde o Domínio é usado, baixe o .zip acima e "
+            "extraia numa pasta fixa, por exemplo `C:\\AgenteAdmissoes`.\n"
+            "3. Abra o `admissoes_agente.exe`. Se o Windows avisar (SmartScreen), clique em **Mais informações › "
+            "Executar assim mesmo**.\n"
+            "4. Entre com a conta do agente, escolha **Onde o Domínio está** (Sessão RDS ou Este computador), "
+            "confira a pasta de trabalho (`C:\\Dominio`) e clique em **Iniciar**.\n"
+            "5. Deixe o Domínio aberto no módulo Folha. Na RDS, não minimize nem desconecte a sessão; no "
+            "computador local, não bloqueie a tela. O programa se atualiza sozinho quando sai versão nova.\n\n"
+            "A leitura dos documentos (formulário ou IA) é escolhida aqui no Hub, em Integrações › **IA**."
+        )
+
+
+def _adm_integracoes(escritorio_id: str, usuario: str, pode_configurar: bool) -> None:
+    """Campos de integração de cada canal, por escritório (regras e cifra em
+    admissoes_canais.py). Só admin do escritório / super admin altera; os
+    tokens nunca voltam para a tela."""
+    st.markdown("**Integrações dos canais**")
+    st.caption("Cada escritório informa os próprios acessos. Tokens ficam cifrados no Hub e não aparecem de novo.")
+    abas = st.tabs([admissoes_canais.ROTULO[c] for c in admissoes_canais.CAMPOS])
+    for aba, canal in zip(abas, admissoes_canais.CAMPOS):
+        with aba:
+            cfg = admissoes_canais.obter_config(escritorio_id, canal)
+            disponivel = admissoes_canais.DISPONIVEL[canal]
+            if canal == admissoes_canais.IA:
+                st.caption("Desligada, o agente monta a prévia com os campos do formulário do Acessórias "
+                           "(Nome, CPF, Cargo, Salário...) e o DP confere o ASO nos anexos. Ligada, a IA "
+                           "escolhida lê a ficha e o ASO. A troca vale a partir da próxima admissão.")
+                if cfg["ativo"]:
+                    st.success("Leitura com IA: " + admissoes_canais.CAMPOS[canal][0]["opcoes"].get(
+                        cfg["parametros"].get("provedor"), ""))
+                else:
+                    st.caption("IA desligada: leitura pelo formulário do Acessórias.")
+            elif not disponivel:
+                st.info("Integração em desenvolvimento: já dá para guardar os dados, "
+                        "mas o Hub ainda não busca nada neste canal.")
+            elif cfg["ativo"]:
+                st.success("Integração ativa.")
+            else:
+                st.caption("Integração desligada.")
+            if cfg["ultima_sinc_em"]:
+                texto = f"Última sincronização {_adm_quando(cfg['ultima_sinc_em'])}: {cfg['ultima_sinc_msg'] or ''}"
+                (st.caption if cfg["ultima_sinc_ok"] else st.error)(texto)
+            if not pode_configurar:
+                st.caption("Só administradores do escritório alteram as integrações.")
+                continue
+            with st.form(f"adm_int_{canal}_{escritorio_id}"):
+                valores = {}
+                limpar = []
+                for campo in admissoes_canais.CAMPOS[canal]:
+                    chave = campo["chave"]
+                    if campo.get("segredo"):
+                        salvo = chave in cfg["segredos_salvos"]
+                        valores[chave] = st.text_input(
+                            campo["rotulo"] + (" (salvo - deixe em branco para manter)" if salvo else ""),
+                            type="password", help=campo.get("ajuda"), key=f"adm_int_{escritorio_id}_{canal}_{chave}",
+                        )
+                        if salvo and st.checkbox(f"Apagar {campo['rotulo']} salvo", key=f"adm_int_{escritorio_id}_{canal}_{chave}_del"):
+                            limpar.append(chave)
+                    elif campo.get("opcoes"):
+                        opcoes = list(campo["opcoes"])
+                        atual = cfg["parametros"].get(chave)
+                        valores[chave] = st.selectbox(
+                            campo["rotulo"], opcoes, index=opcoes.index(atual) if atual in opcoes else 0,
+                            format_func=campo["opcoes"].get, help=campo.get("ajuda"),
+                            key=f"adm_int_{escritorio_id}_{canal}_{chave}",
+                        )
+                    else:
+                        valores[chave] = st.text_input(
+                            campo["rotulo"], value=str(cfg["parametros"].get(chave, "")),
+                            help=campo.get("ajuda"), key=f"adm_int_{escritorio_id}_{canal}_{chave}",
+                        )
+                ativo = st.checkbox("Ler os documentos com IA" if canal == admissoes_canais.IA else "Integração ativa",
+                                    value=cfg["ativo"], disabled=not disponivel,
+                                    key=f"adm_int_{escritorio_id}_{canal}_ativo")
+                salvar = st.form_submit_button("Salvar", type="primary")
+            if salvar:
+                try:
+                    admissoes_canais.salvar_config(escritorio_id, canal, usuario, ativo, valores, tuple(limpar))
+                except admissoes_canais.ConfigInvalida as exc:
+                    st.error(str(exc))
+                else:
+                    st.toast("Integração salva.")
+                    st.rerun()
+            if canal == admissoes_canais.ACESSORIAS:
+                c1, c2 = st.columns(2)
+                if c1.button("Testar conexão", key="adm_int_acessorias_testar",
+                             disabled=admissoes_canais.CAMPOS[canal][0]["chave"] not in cfg["segredos_salvos"]):
+                    try:
+                        dptos = admissoes_canais.testar_acessorias(escritorio_id)
+                    except admissoes_canais.ErroCanal as exc:
+                        st.error(str(exc))
+                    else:
+                        st.success("Conexão OK. Departamentos no Acessórias: " + (", ".join(dptos) or "nenhum"))
+                if c2.button("Sincronizar agora", key="adm_int_acessorias_sinc", disabled=not cfg["ativo"]):
+                    try:
+                        r = admissoes_canais.sincronizar_acessorias(escritorio_id, autor=usuario)
+                    except (admissoes_canais.ErroCanal, admissoes_canais.ConfigInvalida) as exc:
+                        st.error(str(exc))
+                    else:
+                        if r.get("em_andamento"):
+                            st.info("Já existe uma sincronização em andamento - tente em instantes.")
+                        else:
+                            st.toast(f"{r['novas']} solicitação(ões) nova(s) do Acessórias.")
+                            st.rerun()
+                st.caption("O Hub também busca sozinho a cada poucos minutos enquanto a integração estiver ativa. "
+                           "A empresa é encontrada pelo CNPJ cadastrado em Gerenciar Clientes.")
+                st.markdown("**Empresas do Acessórias**")
+                st.caption("Traz as empresas ativas do Acessórias (razão social e CNPJ) para Gerenciar Clientes, "
+                           "para o Hub reconhecer quem abriu cada solicitação e o agente saber qual empresa abrir "
+                           "no Domínio. Empresas já cadastradas sem CNPJ e com o mesmo nome ganham o CNPJ.")
+                id_codigo = st.checkbox(
+                    "O ID da empresa no Acessórias é o mesmo código dela no Domínio",
+                    key=f"adm_int_{escritorio_id}_id_codigo",
+                    help="Marque só se no Acessórias vocês usam o mesmo número da empresa no Domínio. "
+                         "Sem isso, empresas novas não são criadas (o código no Domínio é obrigatório).",
+                )
+                if st.button("Importar empresas do Acessórias", key="adm_int_acessorias_importar",
+                             disabled="token" not in cfg["segredos_salvos"]):
+                    try:
+                        r = admissoes_canais.importar_empresas_acessorias(escritorio_id, usuario, id_codigo)
+                    except admissoes_canais.ErroCanal as exc:
+                        st.error(str(exc))
+                    else:
+                        st.success(
+                            f"{r['lidas']} empresa(s) lida(s): {r['criadas']} cadastrada(s), "
+                            f"{r['cnpj_preenchido']} ganharam o CNPJ, {r['ja_cadastradas']} já estavam cadastradas."
+                            + (f" {r['religadas']} solicitação(ões) bloqueada(s) foram ligadas à empresa." if r["religadas"] else "")
+                        )
+                        if r["sem_codigo"]:
+                            st.warning(f"{r['sem_codigo']} empresa(s) não foram cadastradas por falta do código no "
+                                       "Domínio - cadastre em Gerenciar Clientes ou marque a opção acima.")
+                        if r["codigo_em_uso"]:
+                            st.warning(f"{r['codigo_em_uso']} empresa(s) não foram cadastradas porque o código "
+                                       "já é de outra empresa no cadastro.")
+
+
+def _adm_form_empresa(empresa: dict | None, escritorio_id: str, prefixo: str) -> None:
+    """Formulário de cadastro/edição da empresa (mesmo cadastro de Gerenciar
+    Clientes). Ao salvar, solicitações bloqueadas por falta da empresa são
+    religadas."""
+    novo = empresa is None
+    with st.form(f"adm_emp_{prefixo}_{escritorio_id}", clear_on_submit=novo):
+        nome = st.text_input("Razão social", value="" if novo else empresa["nome"])
+        c1, c2 = st.columns(2)
+        codigo = c1.text_input("Código no Domínio", value="" if novo else str(empresa["codigo_dominio"]),
+                               help="Número da empresa no Domínio - é a empresa que o agente abre para cadastrar.")
+        cnpj = c2.text_input("CNPJ/CPF", value="" if novo else (empresa.get("cnpj") or ""),
+                             help="É por ele que o Hub reconhece a empresa que abriu a solicitação no Acessórias.")
+        enviar = st.form_submit_button("Cadastrar empresa" if novo else "Salvar alterações", type="primary")
+    if enviar:
+        if not nome.strip() or not codigo.strip():
+            st.error("Informe a razão social e o código no Domínio.")
+            return
+        if novo:
+            ok, msg = clientes.criar_cliente(escritorio_id, nome.strip(), codigo.strip(), cnpj)
+        else:
+            ok, msg = clientes.atualizar_cliente(empresa["id"], escritorio_id, nome.strip(), codigo.strip(), cnpj)
+        if not ok:
+            st.error(msg)
+            return
+        religadas = admissoes.religar_empresas(escritorio_id, st.session_state.get("usuario_logado") or "sistema")
+        st.toast(msg + (f" {religadas} solicitação(ões) liberada(s)." if religadas else ""))
+        st.rerun()
+
+
+def _adm_empresas(escritorio_id: str, lista: list) -> None:
+    """Empresas do escritório (o mesmo cadastro de Gerenciar Clientes), com
+    busca e edição - para conferir código no Domínio e CNPJ."""
+    st.caption("O mesmo cadastro de Gerenciar Clientes. Para trazer as empresas do Acessórias de uma vez, "
+               "use Administração › Integrações › Acessórias › Importar empresas.")
+    with st.expander("Cadastrar empresa"):
+        _adm_form_empresa(None, escritorio_id, "nova")
+    busca = st.text_input("Buscar por nome, código ou CNPJ", key=f"adm_emp_busca_{escritorio_id}")
+    termo = busca.strip().casefold()
+    termo_dig = clientes.so_digitos(busca)
+    achadas = [c for c in lista if not termo or termo in c["nome"].casefold()
+               or termo == str(c["codigo_dominio"]).casefold()
+               or (termo_dig and termo_dig in (c.get("cnpj") or ""))]
+    sem_cnpj = sum(1 for c in lista if not c.get("cnpj"))
+    if sem_cnpj:
+        st.warning(f"{sem_cnpj} empresa(s) sem CNPJ: solicitações delas vindas do Acessórias não serão reconhecidas.")
+    with st.expander(f"Empresas ({len(achadas)} de {len(lista)})", expanded=True):
+        st.dataframe(
+            [{"Código no Domínio": c["codigo_dominio"], "Razão social": c["nome"], "CNPJ/CPF": c.get("cnpj") or "—"}
+             for c in achadas],
+            hide_index=True, use_container_width=True,
+        )
+    if achadas:
+        ids = [c["id"] for c in achadas]
+        rotulo = {c["id"]: f"{c['codigo_dominio']} - {c['nome']}" for c in achadas}
+        escolhida = st.selectbox("Editar empresa", ids, format_func=rotulo.get, key=f"adm_emp_sel_{escritorio_id}")
+        _adm_form_empresa(next(c for c in achadas if c["id"] == escolhida), escritorio_id, f"ed{escolhida}")
+
+
+def _adm_vincular_empresa(a: dict, escritorio_id: str, usuario: str) -> None:
+    """Escolher a empresa do cadastro quando o Hub não reconheceu (ou para
+    corrigir antes de o agente começar)."""
+    lista = clientes.listar_clientes(escritorio_id)
+    if not lista:
+        st.caption("Cadastre a empresa em Gerenciar Clientes para vincular.")
+        return
+    ids = [c["id"] for c in lista]
+    rotulo = {c["id"]: f"{c['codigo_dominio']} - {c['nome']}" + (f" (CNPJ {c['cnpj']})" if c.get("cnpj") else "")
+              for c in lista}
+    with st.expander("Vincular empresa" if not a["cliente_id"] else "Trocar empresa", expanded=not a["cliente_id"]):
+        escolhido = st.selectbox("Empresa no cadastro (código no Domínio)", ids, format_func=rotulo.get,
+                                 index=ids.index(a["cliente_id"]) if a["cliente_id"] in ids else 0,
+                                 key=f"adm_vinc_{a['id']}")
+        if st.button("Vincular", key=f"adm_vinc_btn_{a['id']}"):
+            _adm_acao(lambda: admissoes.vincular_empresa(a["id"], escritorio_id, escolhido, usuario),
+                      "Empresa vinculada.")
+
+
+def _detalhe_admissao(admissao_id: int, escritorio_id: str, usuario: str, papel: str, pode_aprovar: bool) -> None:
+    a = admissoes.obter(admissao_id, escritorio_id)
+    if not a:
+        st.error("Solicitação não encontrada.")
+        return
+    # hash da prévia mostrada na renderização ANTERIOR: é a que a pessoa viu
+    # quando clicou em Aprovar (o clique roda a tela de novo, já com o banco
+    # atual) - se a prévia mudou nesse meio tempo, aprovar() recusa
+    chave_visto = f"adm_visto_{admissao_id}"
+    hash_visto = st.session_state.get(chave_visto)
+    st.session_state[chave_visto] = a["previa_hash"]
+
+    with st.container(border=True):
+        st.markdown(f"#### Nº {a['id']} · {admissoes.STATUS_ROTULO.get(a['status'], a['status'])}")
+        c1, c2, c3 = st.columns(3)
+        c1.write(f"**Canal:** {admissoes.CANAL_ROTULO.get(a['canal'], a['canal'])}")
+        c1.markdown(f"**Nº no canal:** {a['id_externo']}",
+                 help="Número da solicitação no canal de origem (ex.: nº da solicitação no Acessórias). "
+                      "É por ele que o Hub sabe que um pedido repetido é o mesmo.")
+        if a["cliente_nome"]:
+            c2.write(f"**Empresa:** {a['cliente_nome']}")
+        else:
+            c2.write(f"**Empresa:** {a.get('empresa_nome') or '—'} (não cadastrada)")
+        c2.write(f"**Ref. no canal:** {a['empresa_ref']}")
+        c2.write(f"**Recebida em:** {_adm_quando(a['criado_em'])}")
+        c3.write(f"**Agente:** {a['reservado_por'] or '—'}")
+        if a["decidido_por"]:
+            c3.write(f"**Decisão:** {a['decidido_por']} em {_adm_quando(a['decidido_em'])}")
+        if a.get("resumo"):
+            st.write(f"**Assunto no canal:** {a['resumo']}")
+        if a["fase"] is None and a["status"] in (admissoes.BLOCKED, admissoes.QUEUED, admissoes.AWAITING_DOCUMENTS):
+            _adm_vincular_empresa(a, escritorio_id, usuario)
+        if a["cliente_id"]:
+            empresa = next((c for c in clientes.listar_clientes(escritorio_id) if c["id"] == a["cliente_id"]), None)
+            if empresa:
+                with st.expander("Editar cadastro da empresa"):
+                    _adm_form_empresa(empresa, escritorio_id, f"det{a['id']}")
+        if a["protocolo"]:
+            st.success(f"Protocolo: {a['protocolo']}")
+        if a["motivo"]:
+            st.warning(a["motivo"])
+        if a["documentos"]:
+            st.write("**Documentos:**")
+            for d in a["documentos"]:
+                st.write(f"- {d}")
+
+        if a["previa"]:
+            st.markdown("**Prévia do cadastro (o que o agente vai salvar no Domínio)**")
+            st.dataframe(
+                # tudo como texto: coluna com tipos misturados quebra o Arrow do st.dataframe
+                [{"Campo": k, "Valor": v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)}
+                 for k, v in a["previa"].items()],
+                hide_index=True, use_container_width=True,
+            )
+
+        if a["status"] == admissoes.AWAITING_APPROVAL:
+            if not pode_aprovar:
+                st.info("Aguardando alguém do escritório aprovar ou rejeitar.")
+            elif usuario == a["reservado_por"]:
+                st.info("Foi esta conta que preparou a prévia - outra pessoa precisa aprovar.")
+            else:
+                conferi = st.checkbox("Conferi a prévia com a ficha de admissão e o ASO", key=f"adm_conferi_{a['id']}")
+                obs = st.text_input("Observação (opcional)", key=f"adm_obs_{a['id']}")
+                if st.button("Aprovar e liberar para salvar", type="primary", disabled=not conferi,
+                             key=f"adm_ok_{a['id']}"):
+                    _adm_acao(lambda: admissoes.aprovar(a["id"], escritorio_id, usuario, papel, hash_visto or "", obs),
+                              "Aprovada. O agente salva no Domínio na próxima rodada.")
+                motivo = st.text_input("Motivo da rejeição", key=f"adm_rej_{a['id']}")
+                if st.button("Rejeitar", key=f"adm_rejeitar_{a['id']}"):
+                    _adm_acao(lambda: admissoes.rejeitar(a["id"], escritorio_id, usuario, papel, motivo), "Rejeitada.")
+        elif a["status"] == admissoes.APPROVED and pode_aprovar:
+            motivo = st.text_input("Motivo para desfazer a aprovação", key=f"adm_desf_{a['id']}")
+            if st.button("Desfazer aprovação (rejeitar)", key=f"adm_desfazer_{a['id']}"):
+                _adm_acao(lambda: admissoes.rejeitar(a["id"], escritorio_id, usuario, papel, motivo),
+                          "Aprovação desfeita.")
+        elif a["status"] == admissoes.COMPLETED and pode_aprovar:
+            st.caption("Conferiu e não ficou igual? Volte para a fila: o agente monta a prévia de novo "
+                       "e ela passa pela aprovação outra vez.")
+            motivo = st.text_input("O que não ficou certo?", key=f"adm_reab_{a['id']}")
+            if st.button("Voltar para a fila", key=f"adm_reabrir_{a['id']}"):
+                _adm_acao(lambda: admissoes.reabrir(a["id"], escritorio_id, usuario, papel, motivo),
+                          "Voltou para a fila.")
+        if a["status"] in (admissoes.AWAITING_DOCUMENTS, admissoes.BLOCKED, admissoes.FAILED, admissoes.CLAIMED):
+            if a["status"] == admissoes.CLAIMED:
+                st.caption(f"Se o agente parou (programa fechado, sessão caiu), devolva. Sem resposta, a tarefa volta "
+                           f"sozinha: preparo em {admissoes.PRESA_PREPARO_MIN} min, gravação em "
+                           f"{admissoes.PRESA_GRAVACAO_MIN} min (vira bloqueada).")
+            if a["fase"] == admissoes.FASE_GRAVACAO and a["status"] in (admissoes.BLOCKED, admissoes.FAILED) \
+                    and pode_aprovar:
+                st.markdown("**Conferiu e salvou no Domínio?**")
+                obs_c = st.text_input("Observação / matrícula no Domínio (opcional)", key=f"adm_conc_{a['id']}")
+                if st.button("Marcar como concluída", type="primary", key=f"adm_concluir_{a['id']}"):
+                    _adm_acao(lambda: admissoes.concluir(a["id"], escritorio_id, usuario, papel, obs_c),
+                              "Concluída.")
+            if a["fase"] == admissoes.FASE_GRAVACAO:
+                destino = "para aprovação de novo"
+                st.caption("Falhou ao salvar: confira no Domínio o que já foi gravado antes de aprovar de novo.")
+            else:
+                destino = "para a fila do agente"
+            motivo = st.text_input("O que foi resolvido?", key=f"adm_dev_{a['id']}")
+            if st.button(f"Devolver {destino}", key=f"adm_devolver_{a['id']}"):
+                _adm_acao(lambda: admissoes.devolver_a_fila(a["id"], escritorio_id, usuario, motivo), "Devolvida.")
+
+        with st.expander("Histórico"):
+            for e in admissoes.listar_eventos(a["id"], escritorio_id):
+                de = admissoes.STATUS_ROTULO.get(e["de"], e["de"]) if e["de"] else "—"
+                para = admissoes.STATUS_ROTULO.get(e["para"], e["para"])
+                st.write(f"{_adm_quando(e['quando'])} · {de} → **{para}** · {e['autor']}"
+                         + (f" · {e['motivo']}" if e["motivo"] else ""))
+
+
+def _adm_acao(fn, mensagem: str) -> None:
+    try:
+        fn()
+    except (admissoes.TransicaoInvalida, admissoes.SemPermissao, admissoes.AdmissaoNaoEncontrada) as exc:
+        st.error(str(exc))
+        return
+    st.toast(mensagem)
+    st.rerun()
+
+
 def _tela_gerenciar_clientes() -> None:
     """Tela dedicada para gerenciar os clientes (empresas) cadastrados:
     cadastrar, editar nome/código e remover. Disponível pra qualquer
@@ -861,11 +1502,11 @@ def _tela_gerenciar_clientes() -> None:
     super_admin_global escolhe qual escritório ver; os demais só enxergam
     o próprio. Remoção fica restrita a admin_escritorio/super_admin_global
     pra evitar que alguém apague por engano um código usado por outros."""
-    _cabecalho_app("🏢", "Gerenciar Clientes", "Empresas clientes usadas na Conciliação Bancária.")
+    _cabecalho_app("🏢", "Gerenciar Clientes", "Empresas clientes usadas na Conciliação Bancária e nas Admissões.")
     st.divider()
 
     eh_global = st.session_state.get("papel_usuario") == auth.PAPEL_SUPER_GLOBAL
-    pode_remover = st.session_state.get("papel_usuario") in (auth.PAPEL_SUPER_GLOBAL, auth.PAPEL_ADMIN_ESCRITORIO)
+    pode_remover = True  # remover cliente é atividade: qualquer pessoa do escritório
 
     if eh_global:
         escritorios = auth.carregar_escritorios()
@@ -888,13 +1529,17 @@ def _tela_gerenciar_clientes() -> None:
     with st.form("gerenciar_cliente_form", clear_on_submit=True):
         novo_nome = st.text_input("Nome do cliente")
         novo_codigo = st.text_input("Código da empresa no Domínio")
+        novo_cnpj = st.text_input("CNPJ/CPF (opcional)", help="Usado nas Admissões para reconhecer a empresa "
+                                                               "das solicitações que chegam do Acessórias.")
         salvar = st.form_submit_button("Cadastrar", type="primary")
     if salvar:
         if not novo_nome.strip() or not novo_codigo.strip():
             st.error("Informe nome e código da empresa.")
         else:
-            ok, msg = clientes.criar_cliente(escritorio_visto, novo_nome.strip(), novo_codigo.strip())
+            ok, msg = clientes.criar_cliente(escritorio_visto, novo_nome.strip(), novo_codigo.strip(), novo_cnpj)
             if ok:
+                # solicitações de admissão que esperavam esta empresa voltam para a fila
+                admissoes.religar_empresas(escritorio_visto, st.session_state.get("usuario_logado") or "sistema")
                 _flash("flash_gerenciar_cliente", f"✅ {msg}")
                 st.rerun()
             else:
@@ -910,12 +1555,14 @@ def _tela_gerenciar_clientes() -> None:
 
     for c in lista:
         aberto = bool(st.session_state.get(f"aberto_cliente_{c['id']}"))
-        with st.expander(f"{c['nome']} — {c['codigo_dominio']}", expanded=aberto):
+        with st.expander(f"{c['nome']} — {c['codigo_dominio']}" + (f" — CNPJ {c['cnpj']}" if c.get("cnpj") else ""),
+                         expanded=aberto):
             with st.form(f"editar_cliente_{c['id']}_form"):
                 nome_edit = st.text_input("Nome", value=c["nome"], key=f"nome_cliente_{c['id']}")
                 codigo_edit = st.text_input(
                     "Código da empresa no Domínio", value=c["codigo_dominio"], key=f"codigo_cliente_{c['id']}"
                 )
+                cnpj_edit = st.text_input("CNPJ/CPF (opcional)", value=c.get("cnpj") or "", key=f"cnpj_cliente_{c['id']}")
                 salvar_edit = st.form_submit_button("💾 Salvar alterações")
             if salvar_edit:
                 if not nome_edit.strip() or not codigo_edit.strip():
@@ -923,9 +1570,10 @@ def _tela_gerenciar_clientes() -> None:
                     st.session_state[f"aberto_cliente_{c['id']}"] = True
                 else:
                     ok, msg = clientes.atualizar_cliente(
-                        c["id"], escritorio_visto, nome_edit.strip(), codigo_edit.strip()
+                        c["id"], escritorio_visto, nome_edit.strip(), codigo_edit.strip(), cnpj_edit
                     )
                     if ok:
+                        admissoes.religar_empresas(escritorio_visto, st.session_state.get("usuario_logado") or "sistema")
                         _flash("flash_gerenciar_cliente", f"✅ {msg}")
                         st.session_state[f"aberto_cliente_{c['id']}"] = False
                         st.rerun()
@@ -967,28 +1615,6 @@ def _nome_pasta_empresa(empresa: dict) -> str:
     razao = (empresa.get("razao_social") or "").strip()
     nome = f"{empresa['codigo']} - {razao}" if razao else str(empresa["codigo"])
     return nome.translate(_CARACTERES_INVALIDOS_PASTA)
-
-
-def _planilha_modelo(modulo_info: dict) -> bytes:
-    """Planilha em branco (só cabeçalho + 1 linha de exemplo) com as colunas
-    esperadas do módulo selecionado, pra baixar e preencher com os dados
-    reais — evita ter que descobrir o nome exato das colunas na mão."""
-    from openpyxl import Workbook
-
-    colunas = [c.replace(" (opcional)", "") for c in modulo_info["colunas_planilha"]]
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Empresas"
-    ws.append(colunas)
-    linha_exemplo = {
-        "Código da Empresa": "68", "CNPJ/CPF": "00.000.000/0001-00",
-        "Razão Social": "Empresa Exemplo LTDA", "Município": modulo_info["municipio_alvo"].split(" / ")[0],
-        "CNPJ": "00.000.000/0001-00", "Inscrição Estadual": "10.123.456-7",
-    }
-    ws.append([linha_exemplo.get(c, "") for c in colunas])
-    buffer = io.BytesIO()
-    wb.save(buffer)
-    return buffer.getvalue()
 
 
 def _gerar_relatorio_geral(execucao: dict, empresas_exec: list[dict]) -> bytes:
@@ -1095,19 +1721,9 @@ def _tela_rpa_manual(modulo_id: str, modulo_info: dict, escritorio_id: str, usua
             "Baixe, extraia e dê duplo clique no .exe: abre uma janela onde você escolhe o "
             "município, faz login no portal e informa a planilha/pasta — sem precisar de terminal."
         )
-        _pasta_attended = Path(__file__).parent / "attended_worker"
-        _zip_attended = io.BytesIO()
-        with zipfile.ZipFile(_zip_attended, "w", zipfile.ZIP_DEFLATED) as zf:
-            for _nome_arquivo in ["dist/issnet_attended.exe", "LEIA-ME.txt"]:
-                _caminho = _pasta_attended / _nome_arquivo
-                if _caminho.exists():
-                    zf.write(_caminho, arcname=Path(_nome_arquivo).name)
-        st.download_button(
-            "📥 Baixar script de automação (.zip)",
-            _zip_attended.getvalue(),
-            file_name="issnet_attended.zip",
-            type="primary",
-        )
+        # link pra API (endereço fixo) - o arquivo temporário do
+        # st.download_button podia expirar ("não estava disponível no site")
+        st.link_button("📥 Baixar script de automação (.zip)", "/api/attended/download-zip", type="primary")
         st.caption(
             "O .zip traz um .exe pronto — não precisa instalar Python. O Windows pode avisar "
             "'aplicativo desconhecido' (SmartScreen) por não ter certificado de editor; clique em "
@@ -1146,6 +1762,8 @@ def _tela_rpa_manual(modulo_id: str, modulo_info: dict, escritorio_id: str, usua
     )
     competencia_escolhida = f"{_data_competencia.month:02d}/{_data_competencia.year}"
 
+    st.caption("Colunas esperadas: " + " · ".join(modulo_info["colunas_planilha"]))
+    st.link_button("📥 Baixar planilha modelo (.xlsx)", f"/api/modelo-planilha/{modulo_id}")
     up_planilha = st.file_uploader(
         "Planilha de empresas (.xlsx)", type=["xlsx"], key=f"up_planilha_manual_{modulo_id}",
     )
@@ -1642,12 +2260,6 @@ def _bloco_programa_nfgo(escritorio_id: str) -> None:
     if not _exe.exists():
         st.warning("O programa ainda não está disponível para download nesta versão do Hub.")
         return
-    _zip = io.BytesIO()
-    with zipfile.ZipFile(_zip, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.write(_exe, arcname="nfgo_attended.exe")
-        _leia = _pasta_attended / "LEIA-ME_NFGO.txt"
-        if _leia.exists():
-            zf.write(_leia, arcname="LEIA-ME.txt")
     _contato = rpa_core.ultimo_contato_pc(escritorio_id, "sefazgo_nfe")
     if _contato and _contato["segundos"] is not None and _contato["segundos"] <= 90:
         st.success(f"🟢 Programa aberto no PC e aguardando a fila (último contato há {_contato['segundos']} s).")
@@ -1655,9 +2267,11 @@ def _bloco_programa_nfgo(escritorio_id: str) -> None:
         st.caption(f"⚪ Programa do PC sem contato desde {_contato['visto_em']:%d/%m/%Y %H:%M} — abra o RPA NF GO no PC para processar a fila.")
     _versao_arq = _pasta_attended / "VERSION_NFGO"
     _versao = _versao_arq.read_text(encoding="utf-8").strip() if _versao_arq.exists() else ""
-    st.download_button(
+    # link pra API (endereço fixo, aceita retomar) - não monta 25 MB na
+    # memória a cada atualização da tela nem depende do arquivo temporário
+    st.link_button(
         f"📥 Baixar programa RPA NF GO{f' v{_versao}' if _versao else ''} (.zip)",
-        _zip.getvalue(), file_name="rpa_nf_go.zip", type="primary", key="download_programa_nfgo",
+        "/api/attended-nfgo/download-zip", type="primary",
     )
     st.caption(
         "Extraia e dê duplo clique no .exe (cria o atalho \"RPA NF GO\" na Área de Trabalho e se "
@@ -1667,7 +2281,8 @@ def _bloco_programa_nfgo(escritorio_id: str) -> None:
 
 
 def _tela_rpa_hub(modulos: list | None = None, titulo: str = "Hub de RPAs", icone: str = "🤖",
-                  subtitulo: str = "Fechamento mensal de REST e DMS no ISS Web.") -> None:
+                  subtitulo: str = "Fechamento mensal de REST e DMS no ISS Web.",
+                  pai: tuple | None = None) -> None:
     """Hub de RPAs do escritório: cadastro de credenciais de procurador,
     upload de planilha e acompanhamento das execuções, por módulo (ISS Web
     é o primeiro — novos módulos só entram em rpa/registry.py, esta tela
@@ -1683,7 +2298,7 @@ def _tela_rpa_hub(modulos: list | None = None, titulo: str = "Hub de RPAs", icon
     super_admin_global tem o seletor pra escolher QUALQUER escritório
     (mesmo padrão de _tela_historico/_tela_gerenciar_clientes), pra poder
     dar suporte sem precisar logar como o cliente."""
-    _cabecalho_app(icone, titulo, subtitulo)
+    _cabecalho_app(icone, titulo, subtitulo, pai=pai)
 
     eh_global = st.session_state.get("papel_usuario") == auth.PAPEL_SUPER_GLOBAL
     if eh_global:
@@ -1789,6 +2404,10 @@ def _tela_rpa_hub(modulos: list | None = None, titulo: str = "Hub de RPAs", icon
 
     st.subheader("Nova execução")
     _eh_nfgo = modulo_id == "sefazgo_nfe"
+    st.caption("Colunas esperadas: " + " · ".join(modulo_info["colunas_planilha"]))
+    # link pra API (endereço fixo) - o arquivo temporário do st.download_button
+    # podia expirar entre atualizações da tela ("não estava disponível no site")
+    st.link_button("📥 Baixar planilha modelo (.xlsx)", f"/api/modelo-planilha/{modulo_id}")
     if not cred:
         st.info("Cadastre a credencial do procurador acima antes de enviar uma planilha.")
     else:
@@ -1808,11 +2427,6 @@ def _tela_rpa_hub(modulos: list | None = None, titulo: str = "Hub de RPAs", icon
                      "ENTRADA e SAIDA, com ENTRADA_MMAAAA.zip, SAIDA_MMAAAA.zip e o print de cada consulta. "
                      "Os mesmos arquivos também ficam no \"Baixar tudo (.zip)\" abaixo.",
             )
-        st.caption("Colunas esperadas: " + " · ".join(modulo_info["colunas_planilha"]))
-        st.download_button(
-            "📥 Baixar planilha modelo (.xlsx)", _planilha_modelo(modulo_info),
-            file_name=f"modelo_empresas_{modulo_id}.xlsx", key=f"modelo_{modulo_id}",
-        )
         up_planilha = st.file_uploader(
             "Planilha de empresas (.xlsx)", type=["xlsx"], key=f"up_planilha_{modulo_id}",
         )
@@ -1961,6 +2575,7 @@ _APPS_HOME = [
         "descricao": "Fechamento mensal de REST e DMS no ISS Web.",
         "departamento": "Fiscal",
         "tela": "rpa_hub",
+        "grupo": "rpa_fiscal",
     },
     {
         "id": "rpa_folha",
@@ -1969,6 +2584,16 @@ _APPS_HOME = [
         "descricao": "Fechamento da folha no Domínio Folha com automação assistida.",
         "departamento": "Pessoal",
         "tela": None,
+        "grupo": "rpa_folha",
+    },
+    {
+        "id": "admissoes",
+        "icone": "🧑‍💼",
+        "titulo": "Admissões",
+        "descricao": "Solicitações de admissão dos canais, fila do agente e aprovação do DP antes de salvar no Domínio.",
+        "departamento": "Pessoal",
+        "tela": "admissoes",
+        "grupo": "rpa_folha",
     },
     {
         "id": "rpa_nfgo",
@@ -1977,6 +2602,50 @@ _APPS_HOME = [
         "descricao": "Download mensal dos XMLs de NF-e (Entrada e Saída) na SEFAZ-GO.",
         "departamento": "Fiscal",
         "tela": "rpa_nfgo",
+        "grupo": "rpa_fiscal",
+    },
+    {
+        "id": "calculadora_rtc",
+        "icone": "🧮",
+        "titulo": "Calculadora RTC — Regime Regular",
+        "descricao": "CBS, IBS e Imposto Seletivo pela calculadora oficial da Receita Federal (LC 214/2025).",
+        "departamento": "Fiscal",
+        "tela": "calculadora_rtc",
+        "grupo": "rpa_fiscal",
+    },
+    {
+        "id": "calculadora_rtc_sn",
+        "icone": "🧮",
+        "titulo": "Calculadora RTC — Simples Nacional",
+        "descricao": "CBS e IBS do optante pelo Simples pela calculadora oficial da Receita Federal (LC 214/2025).",
+        "departamento": "Fiscal",
+        "tela": "calculadora_rtc_sn",
+        "grupo": "rpa_fiscal",
+    },
+    {
+        "id": "gerador_danfse",
+        "icone": "📄",
+        "titulo": "Gerador de DANFSe",
+        "descricao": "PDF do DANFSe a partir do XML da NFS-e nacional, pelo gerador oficial da Receita Federal.",
+        "departamento": "Fiscal",
+        "tela": "gerador_danfse",
+        "grupo": "rpa_fiscal",
+    },
+    {
+        "id": "obrigacoes",
+        "icone": "📊",
+        "titulo": "Controle de Obrigações",
+        "descricao": "Obrigações concluídas, pendentes, em atraso e enviadas ao cliente, por colaborador e empresa — integrado ao Acessórias.",
+        "departamento": "Gestão",
+        "tela": "obrigacoes",
+    },
+    {
+        "id": "societario",
+        "icone": "🏛️",
+        "titulo": "Hub Societário",
+        "descricao": "Processos societários, alvarás e licenças: Kanban, andamento, checklist, lembretes e revisão de minutas por IA.",
+        "departamento": "Societário",
+        "tela": "societario",
     },
     {
         "id": "marketing",
@@ -2004,10 +2673,92 @@ _APPS_HOME = [
         # (api.py), na conta com o mesmo usuario/e-mail do Hub.
         "url": "/api/sso/honorarios" if os.environ.get("DOMINIO_HONORARIOS") else None,
     },
+    {
+        "id": "inssobras",
+        "icone": "🏗️",
+        "titulo": "Simulador INSS Obras",
+        "descricao": "Simulação de INSS de obras, link público de captação, propostas. Abre em outra aba, já logado.",
+        "departamento": "RDO",
+        "tela": None,
+        # app separado (pasta inss-obras/, servico "inssobras" do
+        # docker-compose), no subdominio DOMINIO_INSSOBRAS - entra ja logado
+        # via /api/sso/inssobras (api.py).
+        "url": "/api/sso/inssobras" if os.environ.get("DOMINIO_INSSOBRAS") else None,
+    },
+    {
+        "id": "rh",
+        "icone": "👥",
+        "titulo": "RH",
+        "descricao": "Colaboradores, férias, ocorrências, avaliações, metas, PDI, pesquisas e métricas. Abre em outra aba, já logado.",
+        "departamento": "Pessoal",
+        "tela": None,
+        # app separado (pasta rh/, servico "rh" do docker-compose), no
+        # subdominio DOMINIO_RH - entra ja logado via /api/sso/rh (api.py).
+        "url": "/api/sso/rh" if os.environ.get("DOMINIO_RH") else None,
+    },
+    {
+        "id": "whatsapp",
+        "icone": "💬",
+        "titulo": "WhatsApp Disparos",
+        "descricao": "Campanhas de WhatsApp a partir de planilha, modelos de mensagem, contatos e conversas. Abre em outra aba, já logado.",
+        "departamento": "Marketing & Comercial",
+        "tela": None,
+        # app separado (pasta whatsapp/, servico "whatsapp" do
+        # docker-compose), no subdominio DOMINIO_WHATSAPP - entra ja logado
+        # via /api/sso/whatsapp (api.py).
+        "url": "/api/sso/whatsapp" if os.environ.get("DOMINIO_WHATSAPP") else None,
+    },
 ]
 
 
 _CARDS_POR_LINHA = 3
+
+# Grupos de apps: na tela inicial aparece UM card por grupo, que abre um menu
+# com os apps filhos (os de _APPS_HOME com "grupo": <id>). Um RPA novo do
+# Fiscal so precisa de uma entrada em _APPS_HOME com "grupo": "rpa_fiscal"
+# (do Pessoal, "grupo": "rpa_folha") -
+# a permissao continua por app (o grupo aparece se o usuario tiver ao menos
+# um filho liberado).
+_GRUPOS_APPS = {
+    "rpa_fiscal": {
+        "icone": "🧾",
+        "titulo": "RPA Fiscal",
+        "departamento": "Fiscal",
+        "tela": "rpa_fiscal",
+        "subtitulo": "Escolha qual automação do Fiscal você quer usar.",
+    },
+    "rpa_folha": {
+        "icone": "📋",
+        "titulo": "RPA Folha",
+        "departamento": "Pessoal",
+        "tela": "rpa_folha",
+        "subtitulo": "Escolha qual automação do Pessoal você quer usar.",
+    },
+}
+
+
+def _filhos_do_grupo(grupo_id: str, apps_visiveis: list) -> list:
+    return [a for a in apps_visiveis if a.get("grupo") == grupo_id]
+
+
+def _apps_para_home(apps_visiveis: list) -> list:
+    """Apps da tela inicial: os sem grupo + um card por grupo que tenha ao
+    menos um filho liberado (na posicao do primeiro filho)."""
+    saida, vistos = [], set()
+    for a in apps_visiveis:
+        g = a.get("grupo")
+        if not g:
+            saida.append(a)
+        elif g not in vistos and g in _GRUPOS_APPS:
+            vistos.add(g)
+            info = _GRUPOS_APPS[g]
+            filhos = _filhos_do_grupo(g, apps_visiveis)
+            saida.append({
+                "id": g, "icone": info["icone"], "titulo": info["titulo"],
+                "descricao": " · ".join(f["titulo"].replace("RPA — ", "").replace("RPA ", "") for f in filhos),
+                "departamento": info["departamento"], "tela": info["tela"], "eh_grupo": True,
+            })
+    return saida
 
 
 def _apps_permitidos_efetivos(escritorio_id: str, usuario: str) -> set:
@@ -2037,6 +2788,9 @@ _DEPARTAMENTOS = {
     "Pessoal": {"icone": "👥", "cor": "#f97316"},
     # "chip": rotulo curto no card (o nome inteiro vai no filtro de departamentos)
     "Marketing & Comercial": {"icone": "📣", "cor": "#ec4899", "chip": "Comercial"},
+    "RDO": {"icone": "🏗️", "cor": "#f59e0b"},
+    "Gestão": {"icone": "📊", "cor": "#14b8a6"},
+    "Societário": {"icone": "🏛️", "cor": "#eab308"},
 }
 _FILTRO_TODOS_DEPTOS = "Todos os departamentos"
 
@@ -2182,7 +2936,8 @@ def _iniciais(nome: str) -> str:
     return (partes[0][0] + partes[-1][0]).upper()
 
 
-_TELAS_APPS = {"conciliacao", "rpa_hub", "rpa_nfgo", "historico", "gerenciar_clientes"}
+_TELAS_APPS = {"conciliacao", "obrigacoes", "societario", "rpa_fiscal", "rpa_hub", "rpa_nfgo", "calculadora_rtc", "calculadora_rtc_sn", "gerador_danfse", "rpa_folha", "admissoes", "historico",
+               "gerenciar_clientes"}
 
 
 def _sidebar_hub(papel_usuario: str) -> None:
@@ -2208,8 +2963,12 @@ def _sidebar_hub(papel_usuario: str) -> None:
             st.session_state.pop("home_busca", None)
             st.session_state.pop("home_depto", None)
             _ir_home("todos")
-        if _nav("Aplicativos", "aplicativos", ":material/apps:", ativo=tela in _TELAS_APPS):
+        if _nav("Aplicativos", "aplicativos", ":material/apps:", ativo=tela in _TELAS_APPS and tela not in ("obrigacoes", "societario")):
             _ir_home("todos")
+        if tela == "obrigacoes":  # com o app aberto, as telas dele entram aqui no menu
+            tela_obrigacoes.menu_lateral(papel_usuario in (auth.PAPEL_SUPER_GLOBAL, auth.PAPEL_ADMIN_ESCRITORIO))
+        if tela == "societario":
+            tela_societario.menu_lateral(papel_usuario in (auth.PAPEL_SUPER_GLOBAL, auth.PAPEL_ADMIN_ESCRITORIO))
         if _nav("Meus Favoritos", "favoritos", ":material/star:", ativo=tela == "home" and filtro == "favoritos"):
             _ir_home("favoritos")
 
@@ -2226,6 +2985,9 @@ def _sidebar_hub(papel_usuario: str) -> None:
             # permissoes de app ficam na tela de usuarios (apps permitidos)
             if _nav("Permissões", "permissoes", ":material/verified_user:"):
                 st.session_state["tela"] = "gerenciar_usuarios"
+                st.rerun()
+            if _nav("Integrações", "integracoes", ":material/hub:", ativo=tela == "integracoes"):
+                st.session_state["tela"] = "integracoes"
                 st.rerun()
             if _nav("Logs de Acesso", "logs", ":material/list:", ativo=tela == "logs_acesso"):
                 st.session_state["tela"] = "logs_acesso"
@@ -2247,13 +3009,19 @@ def _chip_usuario_html() -> str:
             f'<div class="p">{html.escape(_PAPEL_ROTULO.get(papel, papel or ""))}</div></div></div>')
 
 
-def _cabecalho_app(icone: str, titulo: str, subtitulo: str = "") -> None:
+def _cabecalho_app(icone: str, titulo: str, subtitulo: str = "", pai: tuple | None = None) -> None:
     """Cabecalho padrao das telas do Hub (mesmo visual da tela inicial):
-    caminho Inicio › tela, icone, titulo, subtitulo e o usuario logado."""
+    caminho Inicio › tela, icone, titulo, subtitulo e o usuario logado.
+    `pai` = (rotulo, tela) quando a tela fica dentro de um grupo (ex.: RPA
+    Fiscal): entra no caminho e ganha um botao de voltar."""
+    if pai and st.button(f"← {pai[0]}", key=f"voltar_{pai[1]}"):
+        st.session_state["tela"] = pai[1]
+        st.rerun()
+    caminho = f"Início &nbsp;›&nbsp; {html.escape(pai[0])} &nbsp;›&nbsp; " if pai else "Início &nbsp;›&nbsp; "
     c_tit, c_user = st.columns([3, 1.1])
     with c_tit:
         st.markdown(
-            f'<div class="hh-crumb">Início &nbsp;›&nbsp; {html.escape(titulo)}</div>'
+            f'<div class="hh-crumb">{caminho}{html.escape(titulo)}</div>'
             f'<div class="hh-page"><div class="hh-page-ic">{icone}</div>'
             f'<div><div class="hh-page-t">{html.escape(titulo)}</div>'
             + (f'<div class="hh-sub">{html.escape(subtitulo)}</div>' if subtitulo else "")
@@ -2310,6 +3078,8 @@ def _tela_home() -> None:
     )
 
     favoritos = set(auth.carregar_usuarios().get(usuario, {}).get("apps_favoritos") or [])
+    # quem favoritou um app que agora mora dentro de um grupo mantem o favorito no card do grupo
+    favoritos |= {a["grupo"] for a in _APPS_HOME if a.get("grupo") and a["id"] in favoritos}
     so_favoritos = st.session_state.get("home_filtro") == "favoritos"
 
     c_tit, c_busca, c_depto = st.columns([2.6, 1.3, 1.1], vertical_alignment="bottom")
@@ -2328,7 +3098,7 @@ def _tela_home() -> None:
 
     termo = (busca or "").strip().lower()
     apps = [
-        a for a in _apps_visiveis
+        a for a in _apps_para_home(_apps_visiveis)
         if (not so_favoritos or a["id"] in favoritos)
         and (depto == _FILTRO_TODOS_DEPTOS or a["departamento"] == depto)
         and (not termo or termo in (a["titulo"] + " " + a["descricao"]).lower())
@@ -2353,7 +3123,7 @@ def _tela_home() -> None:
                 unsafe_allow_html=True)
 
 
-def _card_app(coluna, app: dict, usuario: str, favoritos: set) -> None:
+def _card_app(coluna, app: dict, usuario: str, favoritos: set, com_favorito: bool = True) -> None:
     """Um card da tela inicial: icone, titulo, status, descricao,
     departamento, estrela de favorito e botao Acessar/Em breve."""
     depto = _DEPARTAMENTOS.get(app["departamento"], {"icone": "•", "cor": "#64748b"})
@@ -2369,14 +3139,18 @@ def _card_app(coluna, app: dict, usuario: str, favoritos: set) -> None:
                 f'<div class="hh-desc">{html.escape(app["descricao"])}</div></div></div>',
                 unsafe_allow_html=True,
             )
-            c_chip, c_fav, c_btn = st.columns([1.5, 0.4, 2.3], vertical_alignment="center")
+            if com_favorito:
+                c_chip, c_fav, c_btn = st.columns([1.5, 0.4, 2.3], vertical_alignment="center")
+            else:
+                c_chip, c_btn = st.columns([1.5, 2.7], vertical_alignment="center")
+                c_fav = None
             c_chip.markdown(
                 f'<span class="hh-chip" style="background:{cor}26;color:{cor};border:1px solid {cor}55">'
                 f'{depto["icone"]} {html.escape(depto.get("chip", app["departamento"]))}</span>',
                 unsafe_allow_html=True,
             )
             eh_fav = app["id"] in favoritos
-            if c_fav.button("★" if eh_fav else "☆", key=f"fav_{app['id']}",
+            if c_fav is not None and c_fav.button("★" if eh_fav else "☆", key=f"fav_{app['id']}",
                             help="Tirar dos favoritos" if eh_fav else "Adicionar aos favoritos"):
                 novos = (favoritos - {app["id"]}) if eh_fav else (favoritos | {app["id"]})
                 auth.definir_favoritos(usuario, sorted(novos))
@@ -2396,11 +3170,755 @@ def _card_app(coluna, app: dict, usuario: str, favoritos: set) -> None:
                                   use_container_width=True, disabled=True)
 
 
+_PAI_RPA_FISCAL = ("RPA Fiscal", "rpa_fiscal")
+_PAI_RPA_FOLHA = ("RPA Folha", "rpa_folha")
+
+
+def _tela_grupo_apps(grupo_id: str) -> None:
+    """Menu de um grupo de apps (ex.: RPA Fiscal): um card por app filho
+    que o usuario pode usar. Sem nenhum liberado, volta pra tela inicial."""
+    info = _GRUPOS_APPS[grupo_id]
+    ids = _apps_permitidos_efetivos(st.session_state.get("escritorio_id"), st.session_state.get("usuario_logado"))
+    filhos = _filhos_do_grupo(grupo_id, [a for a in _APPS_HOME if a["id"] in ids])
+    if not filhos:
+        st.session_state["tela"] = "home"
+        st.rerun()
+    if st.button("← Início", key=f"voltar_home_{grupo_id}"):
+        st.session_state["tela"] = "home"
+        st.rerun()
+    _cabecalho_app(info["icone"], info["titulo"], info["subtitulo"])
+    for inicio in range(0, len(filhos), _CARDS_POR_LINHA):
+        colunas = st.columns(_CARDS_POR_LINHA)
+        for coluna, app in zip(colunas, filhos[inicio:inicio + _CARDS_POR_LINHA]):
+            _card_app(coluna, app, st.session_state.get("usuario_logado"), set(), com_favorito=False)
+
+
+# ---------------------------------------------------------------- Calculadora RTC
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _rtc_ufs() -> list:
+    return calculadora_rtc.ufs()
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _rtc_municipios(sigla_uf: str) -> list:
+    return calculadora_rtc.municipios(sigla_uf)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _rtc_classificacoes(data_iso: str) -> list:
+    return calculadora_rtc.lista_classificacoes(calculadora_rtc.situacoes_cbs_ibs(date.fromisoformat(data_iso)))
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _rtc_classificacoes_detalhe(data_iso: str) -> list:
+    return calculadora_rtc.classificacoes_cbs_ibs(date.fromisoformat(data_iso))
+
+
+def _rtc_moeda(v) -> str:
+    return "R$ " + f"{float(v or 0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _rtc_pct(v) -> str:
+    return "" if v is None else f"{v:.4f}".rstrip("0").rstrip(".").replace(".", ",") + "%"
+
+
+def _tela_calculadora_rtc() -> None:
+    """Calculadora RTC - Regime Regular: tela sobre a calculadora oficial da
+    Receita Federal (serviço calculadora-rtc do docker-compose). O cálculo é
+    todo da API da Receita; regras de montagem/leitura em calculadora_rtc.py."""
+    _cabecalho_app("🧮", "Calculadora RTC — Regime Regular",
+                   "CBS, IBS e Imposto Seletivo (LC 214/2025) pela calculadora oficial da Receita Federal.",
+                   pai=_PAI_RPA_FISCAL)
+    try:
+        v_rf = calculadora_rtc.versao()
+        st.session_state["rtc_versao_rf"] = v_rf
+    except calculadora_rtc.ErroCalculadora as e:
+        v_rf = None
+        erro_conexao = str(e)
+    rotulo_rf = (f" · calculadora da Receita {v_rf.get('versaoApp', '?')}, tabelas {v_rf.get('versaoDb', '?')} "
+                 f"de {v_rf.get('dataVersaoDb', '?')}") if v_rf else ""
+    with st.expander(f"Versão {calculadora_rtc.VERSAO}{rotulo_rf} — novidades"):
+        if v_rf and v_rf.get("descricaoVersaoDb"):
+            st.caption(f"Tabelas oficiais: {v_rf['descricaoVersaoDb']}")
+        for versao_, data_, itens in calculadora_rtc.NOVIDADES:
+            st.markdown(f"**{versao_}** ({data_})" + chr(10) + chr(10).join(f"- {i}" for i in itens))
+    if not v_rf:
+        st.error(f"A calculadora da Receita não respondeu: {erro_conexao} Tente de novo em alguns minutos; "
+                 "se continuar, avise o suporte (serviço calculadora-rtc na VPS).")
+        return
+
+    aba_calc, aba_base, aba_tab = st.tabs(["Cálculo da operação", "Base de cálculo (NF-e/NFC-e)", "Consultar tabelas"])
+    with aba_calc:
+        _rtc_aba_calculo()
+    with aba_base:
+        _rtc_aba_base()
+    with aba_tab:
+        _rtc_aba_tabelas()
+
+
+def _rtc_aba_calculo() -> None:
+    c_data, c_uf, c_mun = st.columns([1, 1, 2])
+    data_fato = c_data.date_input("Data do fato gerador", value=date.today(), min_value=date(2026, 1, 1),
+                                  max_value=date(2040, 12, 31), format="DD/MM/YYYY", key="rtc_data")
+    lista_ufs = _rtc_ufs()
+    siglas = [u["sigla"] for u in lista_ufs]
+    uf = c_uf.selectbox("UF", siglas, index=siglas.index("GO") if "GO" in siglas else 0, key="rtc_uf")
+    lista_mun = _rtc_municipios(uf)
+    cod_mun = [m["codigo"] for m in lista_mun]
+    nomes_mun = {m["codigo"]: m["nome"] for m in lista_mun}
+    padrao_mun = cod_mun.index(5208707) if 5208707 in cod_mun else 0  # Goiânia
+    municipio = c_mun.selectbox("Município", cod_mun, index=padrao_mun, key=f"rtc_mun_{uf}",
+                                format_func=lambda c: f"{nomes_mun.get(c, c)} ({c})")
+
+    aliquotas = None
+    if calculadora_rtc.aliquotas_obrigatorias(data_fato):
+        sug = calculadora_rtc.aliquotas_sugeridas(data_fato.year)
+        st.info(f"De 2027 em diante a Receita ainda não publicou as alíquotas de referência: informe as alíquotas "
+                f"(o resultado sai como **simulado**). Já vêm preenchidas a CBS de {_rtc_pct(sug[0])} (estimativa "
+                "usada pela Receita nos exemplos) e, em 2027/2028, o IBS de 0,05% + 0,05% previsto na lei.")
+        a1, a2, a3 = st.columns(3)
+        ano = data_fato.year
+        aliquotas = (
+            a1.number_input("CBS (%)", 0.0, 100.0, float(sug[0]), 0.1, format="%.4f", key=f"rtc_cbs_{ano}"),
+            a2.number_input("IBS estadual (%)", 0.0, 100.0, float(sug[1]), 0.05, format="%.4f", key=f"rtc_ibsuf_{ano}"),
+            a3.number_input("IBS municipal (%)", 0.0, 100.0, float(sug[2]), 0.05, format="%.4f", key=f"rtc_ibsmun_{ano}"),
+        )
+        if ano >= 2029 and not (aliquotas[1] or aliquotas[2]):
+            st.warning("Informe as alíquotas do IBS estadual e municipal do ano escolhido.")
+    else:
+        simular = st.toggle("Simular com outra alíquota (ex.: CBS ainda em votação)", key="rtc_simular_2026",
+                            help="Sem isto, vale o que a Receita já cadastrou para 2026: CBS 0,9% e IBS estadual 0,1%.")
+        if simular:
+            st.info("A calculadora da Receita só aceita alíquota informada a partir de 2027. Para simular, o Hub "
+                    "calcula no modo **simulado** da Receita (regras de 01/01/2027) com as alíquotas abaixo; o "
+                    "resultado e o PDF saem marcados como simulação. Imposto Seletivo não entra (começa em 2027).")
+            a1, a2, a3 = st.columns(3)
+            aliquotas = (
+                a1.number_input("CBS (%)", 0.0, 100.0, 0.9, 0.1, format="%.4f", key="rtc_cbs_sim2026"),
+                a2.number_input("IBS estadual (%)", 0.0, 100.0, 0.1, 0.05, format="%.4f", key="rtc_ibsuf_sim2026"),
+                a3.number_input("IBS municipal (%)", 0.0, 100.0, 0.0, 0.05, format="%.4f", key="rtc_ibsmun_sim2026"),
+            )
+        else:
+            st.caption("Em 2026 valem as alíquotas de teste já cadastradas pela Receita (CBS 0,9% e IBS estadual "
+                       "0,1%). O Imposto Seletivo só começa em 2027.")
+    data_calc = calculadora_rtc.data_para_calculo(data_fato, aliquotas is not None)
+    observacao = ""
+    if data_calc != data_fato:
+        observacao = (f"Simulação: fato gerador em {data_fato.strftime('%d/%m/%Y')}, calculado no modo simulado "
+                      f"da Receita (regras de {data_calc.strftime('%d/%m/%Y')}) com CBS {_rtc_pct(aliquotas[0])}, "
+                      f"IBS estadual {_rtc_pct(aliquotas[1])} e IBS municipal {_rtc_pct(aliquotas[2])}.")
+
+    classif = _rtc_classificacoes(data_calc.isoformat())
+    opcoes = [f"{c['cClassTrib']} — {c['descricao'][:110]}" for c in classif]
+    padrao = next((o for o in opcoes if o.startswith("000001")), opcoes[0] if opcoes else None)
+    if "rtc_itens" not in st.session_state:
+        st.session_state["rtc_itens"] = [{"codigo": "", "cClassTrib": padrao, "base": 1000.0,
+                                          "quantidade": None, "unidade": "UN", "is_aliquota": None}]
+    st.markdown("**Itens da operação**")
+    st.caption("O CST sai do cClassTrib (os 3 primeiros dígitos). NCM tem 8 dígitos e NBS, 9. A base é o valor "
+               "do item já sem ICMS, ISS, PIS e Cofins (use a aba Base de cálculo para chegar nela).")
+    itens = st.data_editor(
+        st.session_state["rtc_itens"], num_rows="dynamic", use_container_width=True, key="rtc_editor",
+        column_order=["codigo", "cClassTrib", "base", "quantidade", "unidade", "is_aliquota"],
+        column_config={
+            "codigo": st.column_config.TextColumn("NCM / NBS", help="NCM (8 dígitos) do produto ou NBS (9) do serviço"),
+            "cClassTrib": st.column_config.SelectboxColumn("cClassTrib", options=opcoes, required=True, width="large"),
+            "base": st.column_config.NumberColumn("Base (R$)", min_value=0.0, step=0.01, format="%.2f", required=True),
+            "quantidade": st.column_config.NumberColumn("Qtd.", min_value=0.0),
+            "unidade": st.column_config.TextColumn("Unid.", max_chars=6),
+            "is_aliquota": st.column_config.NumberColumn(
+                "IS ad valorem (%)", min_value=0.0, help="Só para itens com Imposto Seletivo (a partir de 2027)"),
+        },
+    )
+
+    b_calc, b_limpar, _ = st.columns([1, 1, 4])
+    b_limpar.button("Limpar", key="rtc_limpar", icon=":material/restart_alt:", use_container_width=True,
+                    on_click=_rtc_limpar, help="Apaga os itens e o resultado para começar um cálculo novo")
+    if b_calc.button("Calcular", type="primary", key="rtc_calcular", icon=":material/calculate:",
+                     use_container_width=True):
+        if observacao:  # simulação de 2026: sem Imposto Seletivo
+            itens = [{**i, "is_aliquota": None} for i in itens]
+        operacao = calculadora_rtc.montar_operacao(data_calc, uf, municipio, itens, aliquotas)
+        if not operacao["itens"]:
+            st.warning("Preencha ao menos um item com cClassTrib e base de cálculo.")
+        else:
+            try:
+                with st.spinner("Calculando na calculadora da Receita..."):
+                    resposta, aviso = calculadora_rtc.calcular(operacao)
+                st.session_state["rtc_resultado"] = (operacao, resposta, aviso,
+                                                     str(nomes_mun.get(municipio, "")), data_fato, observacao)
+                st.session_state.pop("rtc_xml_gerado", None)
+            except calculadora_rtc.ErroCalculadora as e:
+                st.session_state.pop("rtc_resultado", None)
+                st.error(f"A calculadora recusou a operação: {e}")
+
+    if "rtc_resultado" in st.session_state:
+        _rtc_resultado(*st.session_state["rtc_resultado"])
+
+
+def _rtc_limpar() -> None:
+    """Botão Limpar: volta a tela de cálculo ao início (itens e resultado)."""
+    for chave in ("rtc_resultado", "rtc_xml_gerado", "rtc_itens", "rtc_editor"):
+        st.session_state.pop(chave, None)
+
+
+def _rtc_resultado(operacao: dict, resposta: dict, aviso, local: str = "", data_fato=None,
+                   observacao: str = "") -> None:
+    linhas = calculadora_rtc.linhas_resultado(resposta)
+    tot = calculadora_rtc.totais(resposta)
+    st.markdown('<div class="hh-sep" style="margin:14px 0"></div>', unsafe_allow_html=True)
+    if observacao:
+        st.warning(observacao, icon=":material/science:")
+    if aviso or any(l["situacao"] == calculadora_rtc.ESTADOS["CALCULO_SIMULADO"] for l in linhas):
+        st.caption("Resultado simulado: calculado com as alíquotas informadas, ainda não publicadas oficialmente.")
+    m = st.columns(2)
+    m[0].metric("Base de cálculo", _rtc_moeda(tot["base"]))
+    m[1].metric("Total dos tributos", _rtc_moeda(tot["total"]))
+    m = st.columns(3)
+    m[0].metric("CBS", _rtc_moeda(tot["cbs"]))
+    m[1].metric("IBS", _rtc_moeda(tot["ibs"]),
+                help=f"Estadual {_rtc_moeda(tot['ibs_uf'])} · Municipal {_rtc_moeda(tot['ibs_mun'])}")
+    m[2].metric("Imposto Seletivo", _rtc_moeda(tot["is"]))
+
+    tabela = [{
+        "Item": l["item"], "Situação": l["situacao"], "CST": l["cst"], "cClassTrib": l["cClassTrib"],
+        "Base": _rtc_moeda(l["base"]),
+        "CBS %": _rtc_pct(l["aliq_cbs"]), "Redução %": _rtc_pct(l["red_cbs"]),
+        "CBS efetiva %": _rtc_pct(l["efet_cbs"] if l["efet_cbs"] is not None else l["aliq_cbs"]),
+        "CBS": _rtc_moeda(l["cbs"]),
+        "IBS UF %": _rtc_pct(l["efet_ibs_uf"] if l["efet_ibs_uf"] is not None else l["aliq_ibs_uf"]),
+        "IBS UF": _rtc_moeda(l["ibs_uf"]),
+        "IBS Mun %": _rtc_pct(l["efet_ibs_mun"] if l["efet_ibs_mun"] is not None else l["aliq_ibs_mun"]),
+        "IBS Mun": _rtc_moeda(l["ibs_mun"]),
+        "IS": _rtc_moeda(l["is"]), "Total": _rtc_moeda(l["total"]),
+    } for l in linhas]
+    st.dataframe(tabela, use_container_width=True, hide_index=True)
+    for l in linhas:
+        if l["erros"]:
+            st.warning(f"Item {l['item']}: {l['erros']}")
+    with st.expander("Memória de cálculo"):
+        com_memoria = [l for l in linhas if l["memoria"]]
+        if not com_memoria:
+            st.caption("A calculadora não devolveu memória de cálculo para estes itens.")
+        for l in com_memoria:
+            st.markdown(f"**Item {l['item']}** · cClassTrib {l['cClassTrib']}" + chr(10) + chr(10).join(
+                f"- **{rotulo}:** {texto}" for rotulo, texto in l["memoria"]))
+
+    c_pdf, c_xml = st.columns(2)
+    try:
+        pdf = calculadora_rtc.gerar_pdf(operacao, resposta, local, st.session_state.get("rtc_versao_rf"), aviso,
+                                        st.session_state.get("escritorio_nome") or "", data_fato, observacao)
+        c_pdf.download_button("Baixar relatório (PDF)", pdf, file_name="calculo_rtc.pdf", mime="application/pdf",
+                              use_container_width=True, icon=":material/picture_as_pdf:", key="rtc_pdf")
+    except Exception as e:  # noqa: BLE001 - o PDF não pode derrubar a tela do resultado
+        c_pdf.error(f"Não deu para gerar o PDF: {e}")
+    if any(l["erros"] for l in linhas):
+        c_xml.button("Gerar XML da NF-e", disabled=True, use_container_width=True, key="rtc_xml_off",
+                     help="Corrija os itens com erro para gerar o XML.")
+    elif c_xml.button("Gerar XML da NF-e (grupo de tributação)", use_container_width=True, key="rtc_xml"):
+        try:
+            st.session_state["rtc_xml_gerado"] = calculadora_rtc.gerar_xml_nfe(operacao)
+        except calculadora_rtc.ErroCalculadora as e:
+            st.error(f"Não deu para gerar o XML: {e}")
+    if st.session_state.get("rtc_xml_gerado"):
+        c_xml.download_button("Baixar XML", st.session_state["rtc_xml_gerado"], file_name="grupo_ibscbs_nfe.xml",
+                              mime="application/xml", use_container_width=True, key="rtc_xml_baixar")
+
+
+def _rtc_aba_base() -> None:
+    st.caption("Monta a base de cálculo unificada da NF-e/NFC-e: a calculadora aplica a vigência de cada valor ao "
+               "ano (ex.: PIS e Cofins só existem em 2026; ICMS sai da base até ser extinto) e avisa o que ignorou.")
+    c1, c2, c3 = st.columns(3)
+    ano = c1.number_input("Ano do fato gerador", 2026, 2040, date.today().year, key="rtc_b_ano")
+    tipo = c2.selectbox("Documento", [55, 65], format_func=lambda t: "NF-e (55)" if t == 55 else "NFC-e (65)",
+                        key="rtc_b_tipo")
+    natureza = c3.selectbox("Natureza", ["bem", "servico"], format_func=lambda n: "Bem" if n == "bem" else "Serviço",
+                            key="rtc_b_nat")
+    campos = [("vProd", "Valor dos produtos"), ("vFrete", "Frete"), ("vSeg", "Seguro"), ("vOutro", "Outras despesas"),
+              ("vDesc", "Desconto"), ("vIS", "Imposto Seletivo"), ("vICMS", "ICMS"), ("vFCP", "FCP"),
+              ("vPIS", "PIS"), ("vCOFINS", "Cofins")]
+    valores = {}
+    cols = st.columns(5)
+    for i, (campo, rotulo) in enumerate(campos):
+        valores[campo] = cols[i % 5].number_input(rotulo, 0.0, None, 0.0, 0.01, format="%.2f", key=f"rtc_b_{campo}")
+    if st.button("Calcular base", key="rtc_b_calc", icon=":material/calculate:"):
+        try:
+            r = calculadora_rtc.base_calculo_unificada(
+                {"anoFatoGerador": int(ano), "tipoDocumento": int(tipo), "natureza": natureza, **valores})
+        except calculadora_rtc.ErroCalculadora as e:
+            st.error(f"A calculadora recusou os valores: {e}")
+        else:
+            m = st.columns(3)
+            m[0].metric("Base CBS/IBS (regime regular)", _rtc_moeda(r.get("baseRG")))
+            m[1].metric("Base do Imposto Seletivo", _rtc_moeda(r.get("baseIS")))
+            m[2].metric("Base do Simples Nacional", _rtc_moeda(r.get("baseSN")))
+            for a in r.get("avisos") or []:
+                st.caption(f"⚠️ {a}")
+
+
+def _rtc_aba_tabelas() -> None:
+    data_ref = st.date_input("Data de referência", value=date.today(), min_value=date(2026, 1, 1),
+                             format="DD/MM/YYYY", key="rtc_t_data")
+    st.markdown("**Classificações tributárias (cClassTrib) de CBS/IBS**")
+    busca = st.text_input("Buscar por código ou descrição", key="rtc_t_busca", placeholder="ex.: 200028, educação, cesta")
+    termo = (busca or "").strip().lower()
+    linhas = [{
+        "cClassTrib": c.get("codigo"), "Descrição": c.get("descricao"),
+        "Tratamento": c.get("descricaoTratamentoTributario"), "Tipo de alíquota": c.get("tipoAliquota"),
+        "Redução CBS %": c.get("percentualReducaoCbs"), "Redução IBS UF %": c.get("percentualReducaoIbsUf"),
+        "Redução IBS Mun %": c.get("percentualReducaoIbsMun"), "Crédito na entrada": c.get("creditoOperacaoAntecedente"),
+        "Exige": c.get("nomenclatura"),
+    } for c in _rtc_classificacoes_detalhe(data_ref.isoformat())
+        if not termo or termo in f"{c.get('codigo', '')} {c.get('descricao', '')}".lower()]
+    st.dataframe(linhas, use_container_width=True, hide_index=True, height=360)
+    st.caption(f"{len(linhas)} classificação(ões).")
+
+    st.markdown("**NCM ou NBS**")
+    c_cod, c_btn = st.columns([3, 1], vertical_alignment="bottom")
+    codigo = c_cod.text_input("Código (NCM com 8 dígitos ou NBS com 9)", key="rtc_t_cod")
+    if c_btn.button("Consultar", key="rtc_t_consultar", use_container_width=True):
+        dig = calculadora_rtc.so_digitos(codigo)
+        try:
+            if len(dig) == 8:
+                _rtc_cartao_ncm_nbs("NCM", dig, calculadora_rtc.consultar_ncm(dig, data_ref), data_ref)
+            elif len(dig) == 9:
+                _rtc_cartao_ncm_nbs("NBS", dig, calculadora_rtc.consultar_nbs(dig, data_ref), data_ref)
+            else:
+                st.warning("Digite um NCM (8 dígitos) ou uma NBS (9 dígitos).")
+        except calculadora_rtc.ErroCalculadora as e:
+            st.warning(str(e))
+
+
+def _rtc_cartao_ncm_nbs(tipo: str, codigo: str, dados: dict, data_ref: date) -> None:
+    """Resultado da consulta de NCM/NBS em cartão: código formatado, a
+    hierarquia da classificação (capítulo › ... › subitem) e se o item é
+    tributado pelo Imposto Seletivo."""
+    rotulo = calculadora_rtc.formatar_codigo(tipo, codigo)
+    niveis = calculadora_rtc.niveis_classificacao(dados)
+    titulo = niveis[-1][1] if niveis else "Sem descrição"
+    passos = "".join(
+        f'<div style="display:flex;gap:12px;align-items:flex-start;padding:9px 0;'
+        f'{"" if i == 0 else "border-top:1px solid rgba(255,255,255,0.06);"}">'
+        f'<div style="flex:none;width:96px;font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;'
+        f'color:#94a3b8;padding-top:2px">{html.escape(nome)}</div>'
+        f'<div style="flex:1;min-width:0;color:#e2e8f0;font-size:14px;line-height:1.45;'
+        f'padding-left:{min(i, 4) * 10}px">{"" if i == 0 else "› "}{html.escape(texto)}</div></div>'
+        for i, (nome, texto) in enumerate(niveis))
+
+    def selo(txt, ok):
+        cor, fundo = ("#fbbf24", "rgba(251,191,36,0.12)") if ok else ("#4ade80", "rgba(34,224,138,0.12)")
+        return (f'<span style="display:inline-block;font-size:12px;font-weight:600;padding:4px 10px;'
+                f'border-radius:20px;color:{cor};background:{fundo};border:1px solid {cor}55;'
+                f'margin:0 6px 6px 0">{html.escape(txt)}</span>')
+
+    tem_is = bool(dados.get("tributadoPeloImpostoSeletivo"))
+    selos = selo("Tributado pelo Imposto Seletivo" if tem_is else "Fora do Imposto Seletivo", tem_is)
+    if tem_is:
+        if dados.get("temAliquotaAdValorem"):
+            selos += selo("IS com alíquota ad valorem (%)", True)
+        if dados.get("temAliquotaAdRem"):
+            selos += selo("IS com alíquota ad rem (por unidade)", True)
+
+    st.markdown(
+        f'<div style="border:1px solid rgba(255,255,255,0.10);background:rgba(255,255,255,0.03);'
+        f'border-radius:16px;padding:18px 20px;margin-top:8px">'
+        f'<div style="display:flex;flex-wrap:wrap;gap:8px 14px;align-items:baseline;margin-bottom:6px">'
+        f'<span style="font-size:12px;font-weight:700;color:#38bdf8;background:rgba(56,189,248,0.12);'
+        f'border:1px solid rgba(56,189,248,0.35);padding:3px 9px;border-radius:8px">{tipo}</span>'
+        f'<span style="font-size:22px;font-weight:700;color:#f5f7fa;letter-spacing:.02em">{rotulo}</span>'
+        f'<span style="font-size:12.5px;color:#94a3b8">vigente em {data_ref.strftime("%d/%m/%Y")}</span></div>'
+        f'<div style="font-size:16px;font-weight:600;color:#f5f7fa;margin-bottom:12px">{html.escape(titulo)}</div>'
+        f'<div style="margin-bottom:12px">{selos}</div>'
+        f'<div style="font-size:12.5px;font-weight:600;color:#cbd5e1;margin-bottom:2px">Classificação</div>'
+        f'{passos}</div>',
+        unsafe_allow_html=True,
+    )
+
+
+# ---------------------------------------------------------------- Calculadora RTC - Simples Nacional
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _rtcsn_atividades(data_iso: str) -> list:
+    return calculadora_rtc_sn.atividades(date.fromisoformat(data_iso))
+
+
+def _rtcsn_opcoes(mapa: dict) -> list:
+    return [f"{k} — {v}" if k else v for k, v in mapa.items()]
+
+
+def _tela_calculadora_rtc_sn() -> None:
+    """Calculadora RTC - Simples Nacional: tela sobre a calculadora oficial
+    da Receita Federal para o Simples (serviço calculadora-rtc-sn do
+    docker-compose). O cálculo é todo da API da Receita; regras de
+    montagem/leitura em calculadora_rtc_sn.py."""
+    _cabecalho_app("🧮", "Calculadora RTC — Simples Nacional",
+                   "CBS e IBS do optante pelo Simples (LC 214/2025) pela calculadora oficial da Receita Federal.",
+                   pai=_PAI_RPA_FISCAL)
+    try:
+        v_rf = calculadora_rtc_sn.versao()
+        st.session_state["rtcsn_versao_rf"] = v_rf
+    except calculadora_rtc.ErroCalculadora as e:
+        v_rf = None
+        erro_conexao = str(e)
+    rotulo_rf = (f" · calculadora da Receita {v_rf.get('versaoApp', '?')}, tabelas {v_rf.get('versaoDb', '?')} "
+                 f"de {v_rf.get('dataVersaoDb', '?')}") if v_rf else ""
+    with st.expander(f"Versão {calculadora_rtc_sn.VERSAO}{rotulo_rf} — novidades"):
+        if v_rf and v_rf.get("descricaoVersaoDb"):
+            st.caption(f"Tabelas oficiais: {v_rf['descricaoVersaoDb']}")
+        for versao_, data_, itens in calculadora_rtc_sn.NOVIDADES:
+            st.markdown(f"**{versao_}** ({data_})" + chr(10) + chr(10).join(f"- {i}" for i in itens))
+    if not v_rf:
+        st.error(f"A calculadora da Receita não respondeu: {erro_conexao} Tente de novo em alguns minutos; "
+                 "se continuar, avise o suporte (serviço calculadora-rtc-sn na VPS).")
+        return
+
+    aba_calc, aba_ativ = st.tabs(["Cálculo da operação", "Atividades do Simples"])
+    with aba_calc:
+        _rtcsn_aba_calculo()
+    with aba_ativ:
+        _rtcsn_aba_atividades()
+
+
+def _rtcsn_aba_calculo() -> None:
+    sn = calculadora_rtc_sn
+    hoje = max(date.today(), sn.INICIO)
+    c_data, c_doc, c_gov = st.columns([1, 1, 1.4])
+    data_fato = c_data.date_input("Data do fato gerador", value=hoje, min_value=sn.INICIO,
+                                  max_value=date(2040, 12, 31), format="DD/MM/YYYY", key="rtcsn_data")
+    tp_doc = c_doc.selectbox("Documento", list(sn.DOCUMENTOS), format_func=sn.DOCUMENTOS.get, key="rtcsn_doc")
+    ente = c_gov.selectbox("Compra governamental", list(sn.ENTE_GOV), format_func=sn.ENTE_GOV.get,
+                           key="rtcsn_gov", help="Adquirente da administração pública (arts. 372 e 473 da LC 214/2025)")
+    nfse = tp_doc == sn.NFSE
+
+    if nfse:
+        r1, r2, r3 = st.columns(3)
+        regime = {
+            "opSimpNac": r1.selectbox("Situação no Simples (opSimpNac)", list(sn.OP_SIMP_NAC),
+                                      format_func=lambda k: f"{k} — {sn.OP_SIMP_NAC[k]}", key="rtcsn_opsn"),
+            "regApIBSCBSSN": r2.selectbox("IBS e CBS (regApIBSCBSSN)", list(sn.REG_AP_IBSCBS),
+                                          format_func=lambda k: f"{k} — {sn.REG_AP_IBSCBS[k]}", key="rtcsn_regib"),
+            "regApTribSN": r3.selectbox("Federais e ISS (regApTribSN)", list(sn.REG_AP_TRIB),
+                                        format_func=lambda k: f"{k} — {sn.REG_AP_TRIB[k]}", key="rtcsn_regtr"),
+        }
+    else:
+        rotulo = st.selectbox("Regime do emitente", list(sn.REGIMES_CRT), key="rtcsn_regime")
+        crt, tp_reg = sn.REGIMES_CRT[rotulo]
+        regime = {"CRT": crt, "tpRegimeIBSCBS": tp_reg}
+    calcula = sn.regime_calcula(regime)
+    sublimite = sn.regime_sublimite(regime)
+
+    catalogo = _rtcsn_atividades(data_fato.isoformat())
+    ativ_doc = sn.atividades_do_documento(catalogo, tp_doc)
+    op_ativ = [sn.rotulo_atividade(a) for a in ativ_doc]
+    try:
+        classif = _rtc_classificacoes(data_fato.isoformat())
+        op_class = [f"{c['cClassTrib']} — {c['descricao'][:110]}" for c in classif]
+    except calculadora_rtc.ErroCalculadora:
+        op_class = []  # calculadora do Regime Regular fora: cClassTrib digitado
+    padrao_class = next((o for o in op_class if o.startswith("000001")), "000001")
+
+    chave_itens = f"rtcsn_itens_{tp_doc}"
+    if chave_itens not in st.session_state:
+        linha = {"atividade": op_ativ[0] if op_ativ else "", "cClassTrib": padrao_class, "codigo": "",
+                 "base": 1000.0}
+        if nfse:
+            linha.update({"tribISSQN": "1 — " + sn.TRIB_ISSQN["1"], "tpRetISSQN": "1 — " + sn.TP_RET_ISSQN["1"],
+                          "tpBM": sn.TP_BM[""]})
+        else:
+            linha["vis"] = 0.0
+        st.session_state[chave_itens] = [linha]
+
+    st.markdown("**Itens da operação**" if not nfse else "**Serviço da NFS-e**")
+    st.caption("A atividade (cAtivSN) define o anexo; a lista mostra só as aceitas no documento escolhido. "
+               + ("A base é o valor do serviço menos os descontos incondicionados (vReceitaBrutaSN). A NFS-e tem "
+                  "um serviço só." if nfse else
+                  "A base é vProd + frete + seguro + outras − desconto, sem o Imposto Seletivo."))
+    colunas = {
+        "atividade": st.column_config.SelectboxColumn("Atividade (cAtivSN)", options=op_ativ, required=True,
+                                                      width="large"),
+        "cClassTrib": (st.column_config.SelectboxColumn("cClassTrib", options=op_class, required=True, width="large")
+                       if op_class else st.column_config.TextColumn("cClassTrib", required=True)),
+        "codigo": st.column_config.TextColumn("NCM / NBS", help="NCM (8 dígitos) do produto ou NBS (9) do serviço"),
+        "base": st.column_config.NumberColumn("Base (R$)", min_value=0.0, step=0.01, format="%.2f", required=True),
+    }
+    if nfse:
+        colunas.update({
+            "tribISSQN": st.column_config.SelectboxColumn("Tributação do ISS", options=_rtcsn_opcoes(sn.TRIB_ISSQN)),
+            "tpRetISSQN": st.column_config.SelectboxColumn("Retenção do ISS", options=_rtcsn_opcoes(sn.TP_RET_ISSQN)),
+            "tpBM": st.column_config.SelectboxColumn("Benefício municipal", options=_rtcsn_opcoes(sn.TP_BM)),
+        })
+    else:
+        colunas["vis"] = st.column_config.NumberColumn("IS já calculado (R$)", min_value=0.0, step=0.01,
+                                                       format="%.2f", help="Imposto Seletivo do item, se houver")
+    itens = st.data_editor(st.session_state[chave_itens], num_rows="fixed" if nfse else "dynamic",
+                           use_container_width=True, key=f"rtcsn_editor_{tp_doc}",
+                           column_order=list(colunas), column_config=colunas)
+    codigos = [sn.codigo_atividade(i.get("atividade")) for i in itens]
+
+    aliquotas, faltando = None, []
+    if not calcula:
+        st.info("Neste regime o optante apura o IBS e a CBS pelo regime regular: a calculadora devolve só a "
+                "receita bruta do Simples, sem tributos (use a Calculadora RTC — Regime Regular para o cálculo).")
+    else:
+        fator_r = None
+        if sn.ATIVIDADE_FATOR_R in codigos:
+            fator_r = st.radio("Fator \"r\" (folha ÷ receita dos últimos 12 meses)", [True, False], horizontal=True,
+                               format_func=lambda v: "28% ou mais — Anexo III" if v else "Menos de 28% — Anexo V",
+                               key="rtcsn_fator_r")
+        anexos = sn.anexos_usados(codigos, catalogo, fator_r)
+        st.markdown("**Alíquotas efetivas do período (PGDAS-D)**")
+        st.caption("Informe, em %, as alíquotas efetivas de CBS e IBS de cada anexo usado pelos itens, como no "
+                   "PGDAS-D do mês. Nos anexos III a V, o par \"sem redistribuição do ISS\" vale quando o ISS não "
+                   "entra no Simples (retido, isento, imune, fora do Simples); vazio, a calculadora usa o par normal."
+                   + (" Com sublimite excedido o IBS sai do Simples: só a CBS é pedida." if sublimite else ""))
+        valores = {}
+        for anexo in anexos:
+            com_iss = anexo in sn.ANEXOS_COM_ISS
+            cols = st.columns(4 if com_iss else 2)
+            v = {"cbs": cols[0].number_input(f"Anexo {anexo} — CBS (%)", 0.0, 100.0, None, 0.01, format="%.4f",
+                                             key=f"rtcsn_{anexo}_cbs")}
+            if not sublimite:
+                v["ibs"] = cols[1].number_input(f"Anexo {anexo} — IBS (%)", 0.0, 100.0, None, 0.01, format="%.4f",
+                                                key=f"rtcsn_{anexo}_ibs")
+            if com_iss:
+                v["cbs_sem"] = cols[2].number_input("CBS sem redistribuição (%)", 0.0, 100.0, None, 0.01,
+                                                    format="%.4f", key=f"rtcsn_{anexo}_cbs_sem")
+                if not sublimite:
+                    v["ibs_sem"] = cols[3].number_input("IBS sem redistribuição (%)", 0.0, 100.0, None, 0.01,
+                                                        format="%.4f", key=f"rtcsn_{anexo}_ibs_sem")
+            valores[anexo] = v
+            if v["cbs"] is None:
+                faltando.append(anexo)
+        aliquotas = sn.montar_aliquotas(valores, fator_r, sublimite)
+
+    chave_res = f"rtcsn_resultado_{tp_doc}"
+    b_calc, b_limpar, _ = st.columns([1, 1, 4])
+    b_limpar.button("Limpar", key="rtcsn_limpar", icon=":material/restart_alt:", use_container_width=True,
+                    on_click=_rtcsn_limpar, help="Apaga os itens, as alíquotas e o resultado para começar de novo")
+    if b_calc.button("Calcular", type="primary", key="rtcsn_calcular", icon=":material/calculate:",
+                     use_container_width=True):
+        operacao = sn.montar_operacao(data_fato, tp_doc, regime, itens, aliquotas, ente or None)
+        if not operacao["itens"]:
+            st.warning("Preencha ao menos um item com cClassTrib e base de cálculo.")
+        elif faltando:
+            st.warning("Informe a alíquota efetiva de CBS do(s) anexo(s) " + ", ".join(faltando) + ".")
+        else:
+            try:
+                with st.spinner("Calculando na calculadora da Receita..."):
+                    st.session_state[chave_res] = (operacao, sn.calcular(operacao))
+            except calculadora_rtc.ErroCalculadora as e:
+                st.session_state.pop(chave_res, None)
+                st.error(f"A calculadora recusou a operação: {e}")
+
+    if chave_res in st.session_state:
+        _rtcsn_resultado(*st.session_state[chave_res])
+
+
+def _rtcsn_limpar() -> None:
+    """Botão Limpar: volta a tela de cálculo ao início (itens, alíquotas e
+    resultado de todos os documentos)."""
+    for chave in [k for k in st.session_state if k.startswith(("rtcsn_itens_", "rtcsn_editor_", "rtcsn_resultado_"))]:
+        st.session_state.pop(chave, None)
+    for anexo in calculadora_rtc_sn.ANEXOS:  # campos de alíquota voltam a ficar vazios
+        for campo in ("cbs", "ibs", "cbs_sem", "ibs_sem"):
+            st.session_state[f"rtcsn_{anexo}_{campo}"] = None
+
+
+def _rtcsn_resultado(operacao: dict, resposta: dict) -> None:
+    sn = calculadora_rtc_sn
+    linhas = sn.linhas_resultado(resposta)
+    tot = sn.totais(resposta)
+    st.markdown('<div class="hh-sep" style="margin:14px 0"></div>', unsafe_allow_html=True)
+    m = st.columns(3)
+    m[0].metric("Receita bruta do Simples", _rtc_moeda(tot["receita"]))
+    m[1].metric("Base de cálculo", _rtc_moeda(tot["base"]))
+    m[2].metric("Total dos tributos", _rtc_moeda(tot["total"]))
+    m = st.columns(3)
+    m[0].metric("CBS", _rtc_moeda(tot["cbs"]))
+    m[1].metric("IBS", _rtc_moeda(tot["ibs"]))
+    nfse = operacao.get("tpDoc") == sn.NFSE
+    if nfse or tot["cbs_pend"] or tot["ibs_pend"]:
+        m[2].metric("Pendente/suspenso", _rtc_moeda(tot["cbs_pend"] + tot["ibs_pend"]),
+                    help=f"CBS {_rtc_moeda(tot['cbs_pend'])} · IBS {_rtc_moeda(tot['ibs_pend'])} "
+                         "(opção pelo Simples pendente ou exportação indireta)")
+    else:
+        m[2].metric("Imposto Seletivo", _rtc_moeda(tot["is"]))
+
+    tabela = [{
+        "Item": l["item"], "Situação": l["situacao"], "Atividade": l["atividade"], "Anexo": l["anexo"],
+        "Par de alíquotas": l["regra"], "Receita bruta": _rtc_moeda(l["receita"]), "Base": _rtc_moeda(l["base"]),
+        "CBS %": _rtc_pct(l["aliq_cbs"]), "CBS": _rtc_moeda(l["cbs"]),
+        "IBS %": _rtc_pct(l["aliq_ibs"]), "IBS": _rtc_moeda(l["ibs"]),
+        "Pendente/suspenso": _rtc_moeda(l["cbs_pend"] + l["ibs_pend"]),
+        "IS": _rtc_moeda(l["is"]), "Total": _rtc_moeda(l["total"]),
+    } for l in linhas]
+    if nfse:
+        for t in tabela:
+            t.pop("IS")
+    st.dataframe(tabela, use_container_width=True, hide_index=True)
+    for a in sn.avisos_gerais(resposta):
+        st.caption(f"⚠️ {a}")
+    for l in linhas:
+        if l["erros"]:
+            st.warning(f"Item {l['item']}: {l['erros']}")
+        if l["motivo"]:
+            st.info(f"Item {l['item']} não calculado: {l['motivo']}")
+        for a in l["avisos"]:
+            st.caption(f"⚠️ Item {l['item']}: {a}")
+    with st.expander("Memória de cálculo"):
+        for l in linhas:
+            if l["memoria"]:
+                st.markdown(f"**Item {l['item']}**" + chr(10) + chr(10).join(
+                    f"- **{rotulo}:** {texto}" for rotulo, texto in l["memoria"]))
+    c_pdf, _ = st.columns(2)
+    try:
+        pdf = sn.gerar_pdf(operacao, resposta, st.session_state.get("rtcsn_versao_rf"),
+                           st.session_state.get("escritorio_nome") or "")
+        c_pdf.download_button("Baixar relatório (PDF)", pdf, file_name="calculo_rtc_simples.pdf",
+                              mime="application/pdf", use_container_width=True, icon=":material/picture_as_pdf:",
+                              key="rtcsn_pdf")
+    except Exception as e:  # noqa: BLE001 - o PDF não pode derrubar a tela do resultado
+        c_pdf.error(f"Não deu para gerar o PDF: {e}")
+
+
+def _rtcsn_aba_atividades() -> None:
+    sn = calculadora_rtc_sn
+    data_ref = st.date_input("Data de referência", value=max(date.today(), sn.INICIO), min_value=sn.INICIO,
+                             format="DD/MM/YYYY", key="rtcsn_t_data")
+    busca = (st.text_input("Buscar por código ou descrição", key="rtcsn_t_busca",
+                           placeholder="ex.: 09, construção, transporte") or "").strip().lower()
+    linhas = [{
+        "Código": a.get("codigo"), "Atividade": a.get("descricao"), "Anexo": a.get("rotuloAnexo"),
+        "Fator \"r\"": "Sim (III ou V)" if a.get("sujeitaFatorR") else "",
+        "Documentos": ", ".join(sn.DOCUMENTOS.get(d, d) for d in a.get("tpDocsAdmissiveis") or []) or "Todos",
+    } for a in _rtcsn_atividades(data_ref.isoformat())
+        if not busca or busca in f"{a.get('codigo', '')} {a.get('descricao', '')}".lower()]
+    st.dataframe(linhas, use_container_width=True, hide_index=True, height=520)
+    st.caption(f"{len(linhas)} atividade(s). O código é o cAtivSN da NT 2026.005 (na DPS da NFS-e, cAtvSN).")
+
+
+# ---------------------------------------------------------------- Gerador de DANFSe
+
+def _tela_gerador_danfse() -> None:
+    """Gerador de DANFSe: PDF da NFS-e nacional pelo gerador oficial da
+    Receita (serviço gerador-danfse do docker-compose). O PDF é todo do
+    gerador; leitura dos XMLs e montagem do .zip em gerador_danfse.py."""
+    gd = gerador_danfse
+    _cabecalho_app("📄", "Gerador de DANFSe",
+                   "PDF da NFS-e nacional (NT 008 SE/CGNFS-e) pelo gerador oficial da Receita Federal.",
+                   pai=_PAI_RPA_FISCAL)
+    with st.expander(f"Versão {gd.VERSAO} · gerador da Receita {gd.MOTOR} — novidades"):
+        for versao_, data_, itens in gd.NOVIDADES:
+            st.markdown(f"**{versao_}** ({data_})" + chr(10) + chr(10).join(f"- {i}" for i in itens))
+    if not gd.disponivel():
+        st.error("O gerador de DANFSe da Receita não respondeu. Tente de novo em alguns minutos; "
+                 "se continuar, avise o suporte (serviço gerador-danfse na VPS).")
+        return
+
+    rodada = st.session_state.setdefault("gdanfse_rodada", 0)
+    enviados = st.file_uploader("XMLs das NFS-e (soltos ou em .zip)", type=["xml", "zip"],
+                                accept_multiple_files=True, key=f"gdanfse_up_{rodada}",
+                                help="XML da NFS-e nacional (raiz NFSe), como baixado do Emissor Nacional ou do "
+                                     f"Portal da NFS-e. Até {gd.MAX_ARQUIVOS} notas por vez.")
+    if not enviados:
+        st.caption("O DANFSe é a representação em PDF da NFS-e do padrão nacional. Ele não substitui a nota: "
+                   "vale o XML assinado.")
+        return
+
+    xmls, avisos = gd.ler_arquivos([(a.name, a.getvalue()) for a in enviados])
+    for a in avisos:
+        st.warning(a)
+    if not xmls:
+        return
+    resumos = [gd.resumo(x) for _, x in xmls]
+
+    c_sit, c_can, c_limpar = st.columns([1.3, 1, 1])
+    sit_padrao = c_sit.selectbox("Situação das notas", list(gd.SITUACOES), format_func=gd.SITUACOES.get,
+                                 key="gdanfse_sit", help="Substituída e Cancelada saem com a marca d'água no PDF. "
+                                                         "Dá para mudar nota a nota na tabela.")
+    canhoto = c_can.toggle("Imprimir o canhoto", value=True, key="gdanfse_canhoto")
+    c_limpar.button("Limpar", key="gdanfse_limpar", icon=":material/restart_alt:", use_container_width=True,
+                    on_click=_gdanfse_limpar, help="Tira os arquivos e o resultado para começar de novo")
+
+    linhas = [{
+        "Gerar": not r["erro"],
+        "Nota": r["numero"],
+        "Emissão": gd.data_br(r["emissao"]),
+        "Prestador": r["prestador"],
+        "Tomador": r["tomador"],
+        "Valor": gd.moeda(r["valor"]),
+        "Situação": gd.SITUACOES[sit_padrao],
+        "Arquivo": nome,
+        "Problema": r["erro"],
+    } for (nome, _), r in zip(xmls, resumos)]
+    editado = st.data_editor(
+        linhas, use_container_width=True, hide_index=True, num_rows="fixed",
+        key=f"gdanfse_tabela_{rodada}_{sit_padrao}",
+        disabled=["Nota", "Emissão", "Prestador", "Tomador", "Valor", "Arquivo", "Problema"],
+        column_config={
+            "Gerar": st.column_config.CheckboxColumn("Gerar", width="small"),
+            "Situação": st.column_config.SelectboxColumn("Situação", options=list(gd.SITUACOES.values()),
+                                                         required=True),
+            "Problema": st.column_config.TextColumn("Problema", width="medium"),
+        },
+    )
+    escolhidas = [i for i, l in enumerate(editado) if l["Gerar"]]
+    st.caption(f"{len(xmls)} XML(s) lido(s) · {len(escolhidas)} marcado(s) para gerar.")
+
+    if st.button("Gerar DANFSe", type="primary", key="gdanfse_gerar", icon=":material/picture_as_pdf:",
+                 disabled=not escolhidas):
+        por_rotulo = {v: k for k, v in gd.SITUACOES.items()}
+        pdfs, erros = [], []
+        barra = st.progress(0.0, text="Gerando no gerador da Receita...")
+        for n, i in enumerate(escolhidas, 1):
+            nome, xml = xmls[i]
+            try:
+                pdf = gd.gerar_pdf(xml, por_rotulo[editado[i]["Situação"]], canhoto)
+                pdfs.append((gd.nome_pdf(resumos[i], nome), pdf))
+            except gd.ErroDanfse as e:
+                erros.append((nome, str(e)))
+                if e.status is None:  # gerador caiu: não adianta tentar as outras
+                    break
+            barra.progress(n / len(escolhidas), text=f"Gerando no gerador da Receita... {n}/{len(escolhidas)}")
+        barra.empty()
+        nomes = gd.nomes_unicos([n for n, _ in pdfs])
+        st.session_state["gdanfse_resultado"] = ([(nm, p) for nm, (_, p) in zip(nomes, pdfs)], erros)
+
+    if "gdanfse_resultado" in st.session_state:
+        _gdanfse_resultado(*st.session_state["gdanfse_resultado"])
+
+
+def _gdanfse_limpar() -> None:
+    st.session_state["gdanfse_rodada"] = st.session_state.get("gdanfse_rodada", 0) + 1
+    st.session_state.pop("gdanfse_resultado", None)
+
+
+def _gdanfse_resultado(pdfs: list, erros: list) -> None:
+    st.markdown('<div class="hh-sep" style="margin:14px 0"></div>', unsafe_allow_html=True)
+    for nome, msg in erros:
+        st.error(f"{nome}: {msg}")
+    if not pdfs:
+        return
+    st.success(f"{len(pdfs)} DANFSe gerado(s).")
+    if len(pdfs) == 1:
+        nome, pdf = pdfs[0]
+        st.download_button(f"Baixar {nome}", pdf, file_name=nome, mime="application/pdf", type="primary",
+                           key="gdanfse_baixar_um", icon=":material/download:")
+        return
+    st.download_button(f"Baixar todos ({len(pdfs)} PDFs em .zip)", gerador_danfse.zip_pdfs(pdfs),
+                       file_name="DANFSe.zip", mime="application/zip", type="primary", key="gdanfse_baixar_zip",
+                       icon=":material/download:")
+    with st.expander("Baixar um por um"):
+        for n, (nome, pdf) in enumerate(pdfs):
+            st.download_button(nome, pdf, file_name=nome, mime="application/pdf", key=f"gdanfse_baixar_{n}")
+
+
 def _tela_logs_acesso() -> None:
     """Ultimos acessos (login no Hub e entrada no Marketing pelo card).
     super_admin_global ve todos os escritorios; admin de escritorio so o
     proprio."""
-    _cabecalho_app("📜", "Logs de Acesso", "Entradas no Hub e no Marketing & Comercial.")
+    _cabecalho_app("📜", "Logs de Acesso", "Entradas no Hub e nos apps que abrem em outra aba (Marketing, Honorários, INSS Obras, RH).")
     global_ = st.session_state.get("papel_usuario") == auth.PAPEL_SUPER_GLOBAL
     linhas = auth.listar_acessos(None if global_ else st.session_state.get("escritorio_id"))
     if not linhas:
@@ -2479,16 +3997,32 @@ if st.session_state.get("mostrar_trocar_senha"):
 
 # tela atual também na URL (?tela=...): F5 ou uma sessão nova do Streamlit
 # (reconexão, Hub reiniciado no deploy) voltava sempre pra tela inicial
-_TELAS_URL = {"home", "rpa_hub", "rpa_nfgo", "conciliacao", "historico", "gerenciar_clientes",
-              "gerenciar_escritorios", "gerenciar_usuarios", "logs_acesso"}
+_TELAS_URL = {"home", "obrigacoes", "societario", "rpa_fiscal", "rpa_hub", "rpa_nfgo", "calculadora_rtc", "calculadora_rtc_sn", "gerador_danfse", "rpa_folha", "admissoes", "conciliacao", "historico", "gerenciar_clientes",
+              "gerenciar_escritorios", "gerenciar_usuarios", "logs_acesso", "integracoes"}
 if "tela" not in st.session_state:
     _tela_url = st.query_params.get("tela", "home")
     st.session_state["tela"] = _tela_url if _tela_url in _TELAS_URL else "home"
 if st.session_state["tela"] in _TELAS_URL and st.query_params.get("tela") != st.session_state["tela"]:
     st.query_params["tela"] = st.session_state["tela"]
 
+# Controle de Obrigações sempre abre no Dashboard quando se entra nele vindo
+# de outra tela (lá dentro, a tela escolhida no menu lateral é mantida)
+if st.session_state.get("tela") == "obrigacoes" and st.session_state.get("_tela_anterior") != "obrigacoes":
+    st.session_state["ob_secao"] = "Dashboard"
+# Hub Societário: entrando vindo de outra tela, abre na Visão geral (a não ser
+# que o pop-up de lembrete tenha mandado abrir um processo)
+if st.session_state.get("tela") == "societario" and st.session_state.get("_tela_anterior") != "societario"         and not st.session_state.get("soc_proc"):
+    st.session_state["soc_secao"] = "Visão geral"
+st.session_state["_tela_anterior"] = st.session_state.get("tela")
+
 _estilo_home()
 _sidebar_hub(st.session_state.get("papel_usuario"))
+
+# lembretes do Hub Societário vencidos abrem em pop-up em qualquer tela do Hub
+# (a própria função limita a uma consulta por minuto)
+if "societario" in _apps_permitidos_efetivos(st.session_state.get("escritorio_id"),
+                                              st.session_state.get("usuario_logado")):
+    tela_societario.popup_lembretes(st.session_state.get("escritorio_id"), st.session_state.get("usuario_logado"))
 
 if st.session_state.get("tela") == "home":
     _tela_home()
@@ -2508,6 +4042,13 @@ if st.session_state.get("tela") == "gerenciar_usuarios":
         _tela_gerenciar_usuarios()
         st.stop()
 
+if st.session_state.get("tela") == "integracoes":
+    if st.session_state.get("papel_usuario") not in (auth.PAPEL_SUPER_GLOBAL, auth.PAPEL_ADMIN_ESCRITORIO):
+        st.session_state["tela"] = "home"
+    else:
+        _tela_integracoes()
+        st.stop()
+
 if st.session_state.get("tela") == "logs_acesso":
     if st.session_state.get("papel_usuario") not in (auth.PAPEL_SUPER_GLOBAL, auth.PAPEL_ADMIN_ESCRITORIO):
         st.session_state["tela"] = "home"
@@ -2525,13 +4066,17 @@ if st.session_state.get("tela") == "gerenciar_clientes":
     _tela_gerenciar_clientes()
     st.stop()
 
+if st.session_state.get("tela") == "rpa_fiscal":
+    _tela_grupo_apps("rpa_fiscal")
+    st.stop()
+
 if st.session_state.get("tela") == "rpa_hub":
     if "rpa_hub" not in _apps_permitidos_efetivos(
         st.session_state.get("escritorio_id"), st.session_state.get("usuario_logado")
     ):
         st.session_state["tela"] = "home"
         st.rerun()
-    _tela_rpa_hub()
+    _tela_rpa_hub(titulo="RPA — Fechamento REST/DMS", pai=_PAI_RPA_FISCAL)
     st.stop()
 
 if st.session_state.get("tela") == "rpa_nfgo":
@@ -2544,7 +4089,70 @@ if st.session_state.get("tela") == "rpa_nfgo":
         modulos=[m for m, info in rpa_registry.MODULOS.items() if info.get("app_home") == "rpa_nfgo"],
         titulo="RPA NF GO", icone="🧾",
         subtitulo="Download mensal dos XMLs de NF-e (Entrada e Saída) na SEFAZ-GO.",
+        pai=_PAI_RPA_FISCAL,
     )
+    st.stop()
+
+if st.session_state.get("tela") == "calculadora_rtc":
+    if "calculadora_rtc" not in _apps_permitidos_efetivos(
+        st.session_state.get("escritorio_id"), st.session_state.get("usuario_logado")
+    ):
+        st.session_state["tela"] = "home"
+        st.rerun()
+    _tela_calculadora_rtc()
+    st.stop()
+
+if st.session_state.get("tela") == "calculadora_rtc_sn":
+    if "calculadora_rtc_sn" not in _apps_permitidos_efetivos(
+        st.session_state.get("escritorio_id"), st.session_state.get("usuario_logado")
+    ):
+        st.session_state["tela"] = "home"
+        st.rerun()
+    _tela_calculadora_rtc_sn()
+    st.stop()
+
+if st.session_state.get("tela") == "gerador_danfse":
+    if "gerador_danfse" not in _apps_permitidos_efetivos(
+        st.session_state.get("escritorio_id"), st.session_state.get("usuario_logado")
+    ):
+        st.session_state["tela"] = "home"
+        st.rerun()
+    _tela_gerador_danfse()
+    st.stop()
+
+if st.session_state.get("tela") == "obrigacoes":
+    if "obrigacoes" not in _apps_permitidos_efetivos(
+        st.session_state.get("escritorio_id"), st.session_state.get("usuario_logado")
+    ):
+        st.session_state["tela"] = "home"
+        st.rerun()
+    tela_obrigacoes.render(_cabecalho_app, st.session_state.get("papel_usuario") in (
+        auth.PAPEL_SUPER_GLOBAL, auth.PAPEL_ADMIN_ESCRITORIO),
+        eh_global=st.session_state.get("papel_usuario") == auth.PAPEL_SUPER_GLOBAL)
+    st.stop()
+
+if st.session_state.get("tela") == "societario":
+    if "societario" not in _apps_permitidos_efetivos(
+        st.session_state.get("escritorio_id"), st.session_state.get("usuario_logado")
+    ):
+        st.session_state["tela"] = "home"
+        st.rerun()
+    tela_societario.render(_cabecalho_app, st.session_state.get("papel_usuario") in (
+        auth.PAPEL_SUPER_GLOBAL, auth.PAPEL_ADMIN_ESCRITORIO),
+        eh_global=st.session_state.get("papel_usuario") == auth.PAPEL_SUPER_GLOBAL)
+    st.stop()
+
+if st.session_state.get("tela") == "rpa_folha":
+    _tela_grupo_apps("rpa_folha")
+    st.stop()
+
+if st.session_state.get("tela") == "admissoes":
+    if "admissoes" not in _apps_permitidos_efetivos(
+        st.session_state.get("escritorio_id"), st.session_state.get("usuario_logado")
+    ):
+        st.session_state["tela"] = "home"
+        st.rerun()
+    _tela_admissoes()
     st.stop()
 
 if st.session_state.get("tela") == "conciliacao":
@@ -2703,9 +4311,7 @@ with st.sidebar:
                 else:
                     st.error(_msg)
 
-        if _lista_clientes and st.session_state.get("papel_usuario") in (
-            auth.PAPEL_SUPER_GLOBAL, auth.PAPEL_ADMIN_ESCRITORIO,
-        ):
+        if _lista_clientes:
             st.caption("Remover cliente cadastrado:")
             for _c in _lista_clientes:
                 _cc1, _cc2 = st.columns([4, 1])
@@ -2846,33 +4452,43 @@ else:
 # ---------------------------------------------------------------------------
 
 
+def _versao_arquivo(caminho: str) -> tuple:
+    """(mtime, tamanho) do arquivo, usado como parte da CHAVE dos caches. O
+    upload sempre grava no mesmo caminho (extrato.pdf, balancete.pdf...); se
+    esse valor nao entrar na chave - parametro com "_" na frente NAO entra no
+    Streamlit - trocar de extrato reaproveita a analise, a conta banco e a
+    conciliacao do extrato anterior."""
+    info = Path(caminho).stat()
+    return (info.st_mtime_ns, info.st_size)
+
+
 @st.cache_data(show_spinner=False)
-def _parse_balancete_cached(path: str, _mtime: float):
+def _parse_balancete_cached(path: str, versao: tuple):
     return cb.parse_balancete(path)
 
 
 @st.cache_data(show_spinner=False)
-def _detectar_conta_banco_cached(extrato_path: str, _extrato_mtime: float,
-                                  balancete_path: str, _balancete_mtime: float):
-    contas = _parse_balancete_cached(balancete_path, _balancete_mtime)
+def _detectar_conta_banco_cached(extrato_path: str, extrato_versao: tuple,
+                                  balancete_path: str, balancete_versao: tuple):
+    contas = _parse_balancete_cached(balancete_path, balancete_versao)
     return cb.detectar_conta_banco(extrato_path, contas)
 
 
 @st.cache_data(show_spinner=False)
-def _analisar_extrato_cached(extrato_path: str, _extrato_mtime: float):
+def _analisar_extrato_cached(extrato_path: str, extrato_versao: tuple):
     return cb.analisar_extrato(extrato_path)
 
 
 @st.cache_data(show_spinner=False)
-def _diagnostico_conta_cached(extrato_path: str, _extrato_mtime: float,
-                              balancete_path: str, _balancete_mtime: float):
-    contas = _parse_balancete_cached(balancete_path, _balancete_mtime)
+def _diagnostico_conta_cached(extrato_path: str, extrato_versao: tuple,
+                              balancete_path: str, balancete_versao: tuple):
+    contas = _parse_balancete_cached(balancete_path, balancete_versao)
     return cb.diagnosticar_conta_banco(extrato_path, contas)
 
 
 def _mostrar_analise_extrato(caminho: str) -> None:
     try:
-        a = _analisar_extrato_cached(caminho, Path(caminho).stat().st_mtime)
+        a = _analisar_extrato_cached(caminho, _versao_arquivo(caminho))
     except Exception as exc:
         st.warning(f"Não consegui ler o extrato para analisar: {exc}")
         return
@@ -2901,7 +4517,7 @@ if extrato_path:
 
 if balancete_path:
     try:
-        contas_balancete = _parse_balancete_cached(balancete_path, Path(balancete_path).stat().st_mtime)
+        contas_balancete = _parse_balancete_cached(balancete_path, _versao_arquivo(balancete_path))
     except Exception as exc:
         st.error(f"Erro ao ler o balancete: {exc}")
         contas_balancete = []
@@ -2925,8 +4541,8 @@ if balancete_path:
         conta_auto = None
         if extrato_path:
             conta_auto = _detectar_conta_banco_cached(
-                extrato_path, Path(extrato_path).stat().st_mtime,
-                balancete_path, Path(balancete_path).stat().st_mtime,
+                extrato_path, _versao_arquivo(extrato_path),
+                balancete_path, _versao_arquivo(balancete_path),
             )
 
         _assinatura_extrato = Path(extrato_path).stat().st_size if extrato_path else None
@@ -2951,8 +4567,8 @@ if balancete_path:
                             "confirme qual é, abaixo (o balancete continua sendo a fonte de verdade).")
                 try:
                     st.info(_diagnostico_conta_cached(
-                        extrato_path, Path(extrato_path).stat().st_mtime,
-                        balancete_path, Path(balancete_path).stat().st_mtime,
+                        extrato_path, _versao_arquivo(extrato_path),
+                        balancete_path, _versao_arquivo(balancete_path),
                     ))
                 except Exception:
                     pass
@@ -2990,14 +4606,14 @@ if not pronto:
 
 if pronto:
 
-    def _mtime(path: Optional[str]) -> float:
-        return Path(path).stat().st_mtime if path else 0.0
+    def _mtime(path: Optional[str]) -> tuple:
+        return _versao_arquivo(path) if path else (0, 0)
 
     @st.cache_data(show_spinner=False)
     def _processar_cached(
         extrato_path, razao_path, balancete_path, conta_contabil, competencia,
         saldo_inicial_razao, saldo_inicial_extrato, dias_tolerancia,
-        _extrato_mtime, _razao_mtime, _balancete_mtime, usar_sugestoes=True,
+        extrato_versao, razao_versao, balancete_versao, usar_sugestoes=True,
     ):
         log = []
         _print_original = print
