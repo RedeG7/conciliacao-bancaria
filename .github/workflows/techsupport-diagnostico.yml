@@ -1,0 +1,35 @@
+# TechSupportCRM: diagnostico SO DE LEITURA no VPS - estado do container,
+# saude e as linhas de erro/inicio do log (filtradas: o repo e publico, o log
+# completo poderia mostrar dados de clientes). Nao altera nada.
+name: TechSupportCRM - diagnostico
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/nifty-noether-51epxh]
+    paths: [.github/workflows/techsupport-diagnostico.yml]
+
+jobs:
+  diagnostico:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Estado do TechSupportCRM no VPS
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            cd /opt/conciliacao-bancaria
+            echo "== perfis ligados"; grep '^COMPOSE_PROFILES=' .env || true
+            echo "== container"; docker ps -a --filter name='^techsupport$' --format '{{.Names}} | {{.Status}} | {{.Image}}'
+            docker inspect techsupport --format 'reinicios={{.RestartCount}} saida={{.State.ExitCode}} saude={{if .State.Health}}{{.State.Health.Status}}{{end}}' 2>&1 || true
+            echo "== log (inicio e erros)"
+            docker logs --tail 300 techsupport 2>&1 \
+              | grep -iE "error|erro|fail|exit|cannot|not found|serving|banco|migration|drizzle|aviso|throw|at .*\(|listen|EADDR|ECONN|denied" \
+              | cut -c1-200 | tail -40
+            echo "== resposta local"
+            docker exec techsupport node -e "fetch('http://127.0.0.1:5000/').then(r=>console.log('HTTP',r.status)).catch(e=>console.log('falhou',e.message))" 2>&1 || true
+            echo "== caddy -> techsupport"
+            docker logs --since 30m conciliacao-caddy 2>&1 | grep -i "suporte\|techsupport" | cut -c1-300 | tail -5
