@@ -836,6 +836,13 @@ export default function WhatsAppContacts() {
                     </Button>
                   </div>
                 </div>
+                {/* quem responde esta conversa: G7Bot (IA) ou uma pessoa */}
+                <div className={`mt-2 rounded-md px-3 py-1.5 text-xs ${selectedConversation.status === 'atendendo' ? 'bg-amber-50 text-amber-800' : 'bg-primary/5 text-primary'}`}>
+                  {selectedConversation.status === 'atendendo'
+                    ? "👤 Atendimento humano: o G7Bot não responde esta conversa até você clicar em Finalizar."
+                    : "🤖 O G7Bot (IA) responde esta conversa e abre o chamado sozinho. Clique em Iniciar Atendimento (ou responda) para assumir."}
+                  {(selectedConversation as any).ticket_id ? ` · Chamado #${(selectedConversation as any).ticket_id}` : ""}
+                </div>
               </CardHeader>
               
               <CardContent className="flex-1 overflow-hidden p-0" style={{ minHeight: "400px", maxHeight: "calc(100vh - 320px)" }}>

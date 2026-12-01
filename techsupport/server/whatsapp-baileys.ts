@@ -75,6 +75,13 @@ class WhatsAppBaileysService {
   private lastError: string | null = null;
   // Conversation context per JID (phone number) for AI flow
   private waContexts: Map<string, WhatsAppConversationContext> = new Map();
+  // Mensagens enviadas pelo próprio sistema (bot, avisos): o eco delas não
+  // conta como "atendente respondeu"
+  private systemSentIds: Set<string> = new Set();
+  // Conversas em que uma pessoa respondeu (tela do chat ou celular): o G7Bot
+  // fica quieto até este horário
+  private botPausedUntil: Map<string, number> = new Map();
+  private static BOT_PAUSE_MS = 2 * 60 * 60 * 1000;
 
   constructor() {
     console.log('WhatsApp Baileys Service inicializado');
@@ -233,16 +240,34 @@ class WhatsAppBaileysService {
               this.updateContact(msg.key.remoteJid, msg.pushName || '', storedMessage.timestamp, !msg.key.fromMe);
               this.onMessageCallbacks.forEach(cb => cb(storedMessage));
               
+              // Resposta de uma pessoa pelo celular/WhatsApp Web: o G7Bot sai da conversa
+              if (msg.key.fromMe && !isHistory && msg.key.id && !this.systemSentIds.has(msg.key.id)) {
+                this.pauseBot(msg.key.remoteJid);
+              }
+
               // Só responde via bot para mensagens NOVAS (não histórico) recebidas de terceiros
               if (!msg.key.fromMe && !isHistory) {
                 const jid = msg.key.remoteJid!;
                 console.log(`[WA-BOT] Mensagem recebida de ${storedMessage.contactName} (${jid}): "${messageText.substring(0, 80)}"`);
                 try {
-                  const context: WhatsAppConversationContext = this.waContexts.get(jid) || {
-                    history: [],
-                    identifiedClientId: null,
-                    identifiedClientName: null,
-                  };
+                  const botBlock = await this.botBlockReason(jid);
+                  if (botBlock) {
+                    console.log(`[WA-BOT] Bot não responde ${jid}: ${botBlock}`);
+                    continue;
+                  }
+
+                  let context: WhatsAppConversationContext | undefined = this.waContexts.get(jid);
+                  if (!context) {
+                    // número cadastrado como contato de um cliente: já sabe a empresa
+                    const known = await this.findClientContactByJid(jid);
+                    context = {
+                      history: [],
+                      identifiedClientId: known?.clientId ?? null,
+                      identifiedClientName: known?.clientName ?? null,
+                      identifiedContactId: known?.contactId ?? null,
+                    };
+                    if (known) console.log(`[WA-BOT] Número reconhecido: contato #${known.contactId} da empresa #${known.clientId}`);
+                  }
 
                   console.log(`[WA-BOT] Contexto: empresa=${context.identifiedClientName || 'não identificada'}, histórico=${context.history.length} msgs`);
                   console.log(`[WA-BOT] Chamando IA...`);
@@ -271,6 +296,12 @@ class WhatsAppBaileysService {
 
                   if (ticketCreated) {
                     console.log(`[WA-BOT] Chamado #${ticketCreated.id} criado via WhatsApp para ${storedMessage.contactName}`);
+                    // liga a conversa do Chat WhatsApp ao chamado e à empresa
+                    await pool.query(
+                      `UPDATE whatsapp_conversations SET ticket_id = $1, client_id = COALESCE($2, client_id), updated_at = NOW()
+                        WHERE id = (SELECT id FROM whatsapp_conversations WHERE phone_number = $3 ORDER BY created_at DESC LIMIT 1)`,
+                      [ticketCreated.id, updatedContext.identifiedClientId, this.formatPhoneNumber(jid)]
+                    ).catch((err) => console.error('[WA-BOT] Erro ao ligar a conversa ao chamado:', err));
                   }
                   if (updatedContext.identifiedClientId && !context.identifiedClientId) {
                     console.log(`[WA-BOT] Empresa identificada: ${updatedContext.identifiedClientName} (ID: ${updatedContext.identifiedClientId})`);
@@ -315,6 +346,53 @@ class WhatsAppBaileysService {
     if (message.contactMessage?.displayName) return `[Contato] ${message.contactMessage.displayName}`;
     if (message.locationMessage) return '[Localização]';
     return null;
+  }
+
+  // G7Bot pausado nesta conversa (uma pessoa respondeu) ou voltando a responder
+  pauseBot(jidOrPhone: string, ms: number = WhatsAppBaileysService.BOT_PAUSE_MS): void {
+    const jid = jidOrPhone.includes('@') ? jidOrPhone : `${jidOrPhone.replace(/\D/g, '')}@s.whatsapp.net`;
+    this.botPausedUntil.set(jid, Date.now() + ms);
+    console.log(`[WA-BOT] Atendente respondeu em ${jid}: G7Bot pausado nesta conversa`);
+  }
+
+  resumeBot(jidOrPhone: string): void {
+    const jid = jidOrPhone.includes('@') ? jidOrPhone : `${jidOrPhone.replace(/\D/g, '')}@s.whatsapp.net`;
+    this.botPausedUntil.delete(jid);
+  }
+
+  // Motivo para o G7Bot NÃO responder esta conversa (null = pode responder)
+  private async botBlockReason(jid: string): Promise<string | null> {
+    if (!jid.endsWith('@s.whatsapp.net') && !jid.endsWith('@lid')) return 'grupo, lista ou canal';
+    const pausedUntil = this.botPausedUntil.get(jid);
+    if (pausedUntil && pausedUntil > Date.now()) return 'atendente respondeu há pouco';
+    if (pausedUntil) this.botPausedUntil.delete(jid);
+    const conv = await pool.query(
+      `SELECT status FROM whatsapp_conversations WHERE phone_number = $1 ORDER BY created_at DESC LIMIT 1`,
+      [this.formatPhoneNumber(jid)]
+    );
+    if (conv.rows[0]?.status === 'atendendo') return 'conversa em atendimento por uma pessoa';
+    return null;
+  }
+
+  // Contato de cliente com este WhatsApp (DDD + 8 últimos dígitos: com ou sem
+  // 55 e com ou sem o 9 extra do celular)
+  private async findClientContactByJid(jid: string): Promise<{ contactId: number; clientId: number; clientName: string } | null> {
+    const key = (raw: string | null | undefined) => {
+      let d = (raw || '').replace(/\D/g, '');
+      if (d.length >= 12 && d.startsWith('55')) d = d.slice(2);
+      return d.length >= 10 ? d.slice(0, 2) + d.slice(-8) : null;
+    };
+    const target = key(this.formatPhoneNumber(jid));
+    if (!target) return null;
+    const result = await pool.query(
+      `SELECT cc.id, cc.client_id, cc.whatsapp, cc.phone, c.trade_name, c.business_name
+         FROM client_contacts cc JOIN clients c ON c.id = cc.client_id
+        WHERE COALESCE(cc.is_active, true) AND COALESCE(c.is_active, true)
+          AND (COALESCE(cc.whatsapp, '') <> '' OR COALESCE(cc.phone, '') <> '')
+        ORDER BY cc.is_primary DESC NULLS LAST, cc.id`
+    );
+    const row = result.rows.find((r: any) => key(r.whatsapp) === target || key(r.phone) === target);
+    return row ? { contactId: row.id, clientId: row.client_id, clientName: row.trade_name || row.business_name } : null;
   }
 
   private formatPhoneNumber(jid: string): string {
@@ -587,6 +665,12 @@ class WhatsAppBaileysService {
       }
 
       const sentMsg = await this.socket.sendMessage(formattedNumber, { text: message });
+      if (sentMsg?.key?.id) {
+        this.systemSentIds.add(sentMsg.key.id);
+        if (this.systemSentIds.size > 1000) {
+          this.systemSentIds.delete(this.systemSentIds.values().next().value as string);
+        }
+      }
       
       if (storeInternally) {
         const storedMessage: StoredMessage = {

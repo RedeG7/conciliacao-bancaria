@@ -2900,6 +2900,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       const result = await whatsappBaileysService.sendMessage(to, message);
+      // atendente respondeu pela tela: o G7Bot sai desta conversa
+      if (result.success) whatsappBaileysService.pauseBot(String(to));
       res.json(result);
     } catch (error) {
       console.error('Erro ao enviar mensagem:', error);
@@ -3082,6 +3084,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const conv = convRow.rows[0] || {};
       const ticketId: number | null = conv.ticket_id || null;
       const phoneNumber: string = conv.phone_number || '';
+      // atendimento encerrado: o G7Bot volta a responder este cliente
+      if (phoneNumber) whatsappBaileysService.resumeBot(phoneNumber);
       const contactName: string = clientName || conv.contact_name || 'Cliente';
 
       // Passa sendFarewellMessage=false para finishConversation; a despedida é controlada aqui
