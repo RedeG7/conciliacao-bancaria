@@ -1,4 +1,5 @@
 import { checkDatabaseConnection, pool } from './db';
+import { mergeLidGhostConversations } from './whatsapp-conversations';
 
 async function createTables() {
   console.log('Skipping table creation - using existing database structure');
@@ -10,6 +11,8 @@ async function createTables() {
   await pool.query(
     'ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS tenant_id INTEGER'
   );
+  const merged = await mergeLidGhostConversations();
+  if (merged) console.log(`Conversas duplicadas do WhatsApp juntadas: ${merged}`);
   return true;
 }
 

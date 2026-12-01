@@ -14,6 +14,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { pool } from './db';
+import { mergeWhatsAppConversations } from './whatsapp-conversations';
 import { aiService, WhatsAppConversationContext } from './aiService';
 import { storage } from './storage';
 
@@ -227,27 +228,31 @@ class WhatsAppBaileysService {
           if (msg.message && msg.key.remoteJid) {
             const messageText = this.extractMessageText(msg.message);
             if (messageText) {
+              // contato "@lid": usa o número real (remoteJidAlt) como chave da
+              // conversa - o mesmo cliente não vira duas conversas
+              const chatJid = await this.resolveChatJid(msg.key.remoteJid, (msg.key as any).remoteJidAlt);
               const storedMessage: StoredMessage = {
                 id: msg.key.id || Date.now().toString(),
-                remoteJid: msg.key.remoteJid,
+                remoteJid: chatJid,
                 fromMe: msg.key.fromMe || false,
                 body: messageText,
                 timestamp: (msg.messageTimestamp as number) * 1000 || Date.now(),
-                contactName: msg.pushName || this.formatPhoneNumber(msg.key.remoteJid)
+                // em mensagem nossa o pushName é o nosso, não o do cliente
+                contactName: (!msg.key.fromMe && msg.pushName) || this.formatPhoneNumber(chatJid)
               };
               
-              this.storeMessage(storedMessage);
-              this.updateContact(msg.key.remoteJid, msg.pushName || '', storedMessage.timestamp, !msg.key.fromMe);
+              await this.storeMessage(storedMessage);
+              this.updateContact(chatJid, msg.key.fromMe ? '' : msg.pushName || '', storedMessage.timestamp, !msg.key.fromMe);
               this.onMessageCallbacks.forEach(cb => cb(storedMessage));
               
               // Resposta de uma pessoa pelo celular/WhatsApp Web: o G7Bot sai da conversa
               if (msg.key.fromMe && !isHistory && msg.key.id && !this.systemSentIds.has(msg.key.id)) {
-                this.pauseBot(msg.key.remoteJid);
+                this.pauseBot(chatJid);
               }
 
               // Só responde via bot para mensagens NOVAS (não histórico) recebidas de terceiros
               if (!msg.key.fromMe && !isHistory) {
-                const jid = msg.key.remoteJid!;
+                const jid = chatJid;
                 console.log(`[WA-BOT] Mensagem recebida de ${storedMessage.contactName} (${jid}): "${messageText.substring(0, 80)}"`);
                 try {
                   const botBlock = await this.botBlockReason(jid);
@@ -346,6 +351,25 @@ class WhatsAppBaileysService {
     if (message.contactMessage?.displayName) return `[Contato] ${message.contactMessage.displayName}`;
     if (message.locationMessage) return '[Localização]';
     return null;
+  }
+
+  // "@lid" -> número real ("...@s.whatsapp.net"), aprendido do remoteJidAlt
+  private lidToPhone: Map<string, string> = new Map();
+
+  // JID usado como chave da conversa: o número real quando o WhatsApp mandou
+  // o identificador "@lid". Ao descobrir o número, junta a conversa antiga do
+  // "@lid" na do número.
+  private async resolveChatJid(remoteJid: string, remoteJidAlt?: string | null): Promise<string> {
+    if (!remoteJid.endsWith('@lid')) return remoteJid;
+    if (remoteJidAlt && remoteJidAlt.endsWith('@s.whatsapp.net')) {
+      if (this.lidToPhone.get(remoteJid) !== remoteJidAlt) {
+        this.lidToPhone.set(remoteJid, remoteJidAlt);
+        await mergeWhatsAppConversations(this.formatPhoneNumber(remoteJid), this.formatPhoneNumber(remoteJidAlt))
+          .catch((err) => console.error('[WA] Erro ao juntar conversas do mesmo contato:', err));
+      }
+      return remoteJidAlt;
+    }
+    return this.lidToPhone.get(remoteJid) || remoteJid;
   }
 
   // G7Bot pausado nesta conversa (uma pessoa respondeu) ou voltando a responder
