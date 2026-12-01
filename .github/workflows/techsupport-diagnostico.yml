@@ -45,5 +45,26 @@ jobs:
                where regexp_replace(coalesce(c.cnpj, ''), '\\D', '', 'g') = '18831489000109'
                   or c.business_name ilike '%elaine%' or c.trade_name ilike '%elaine%'" 2>&1 || true
             echo "total de clientes: $(docker compose exec -T db psql -U conciliacao -d techsupport -tAc 'select count(*) from clients' 2>&1)"
+            echo "== contatos com 'elaine' no nome ou no usuario (so ids e sim/nao)"
+            docker compose exec -T db psql -U conciliacao -d techsupport -tA -F ' | ' -c "
+              select 'contato id=' || cc.id, 'cliente id=' || cc.client_id,
+                     'cliente_existe=' || (c.id is not null),
+                     'cnpj_do_cliente_gravado=' || coalesce(c.cnpj is not null and c.cnpj <> '', false),
+                     'tem_usuario=' || (cc.username is not null and cc.username <> ''),
+                     'has_credentials=' || coalesce(cc.has_credentials, false),
+                     'ativo=' || coalesce(cc.is_active, true)
+                from client_contacts cc left join clients c on c.id = cc.client_id
+               where cc.name ilike '%elaine%' or cc.username ilike '%elaine%' or cc.email ilike '%elaine%'" 2>&1 || true
+            echo "== todos os clientes (so ids e sim/nao)"
+            docker compose exec -T db psql -U conciliacao -d techsupport -tA -F ' | ' -c "
+              select 'cliente id=' || c.id, 'escritorio=' || coalesce(c.tenant_id::text, 'global'), 'cnpj_gravado=' || (c.cnpj is not null and c.cnpj <> ''),
+                     'contatos=' || (select count(*) from client_contacts cc where cc.client_id = c.id),
+                     'com_login=' || (select count(*) from client_contacts cc where cc.client_id = c.id and cc.has_credentials and cc.username is not null and coalesce(cc.is_active, true))
+                from clients c order by c.id" 2>&1 || true
+            echo "== usuarios internos (so id, perfil e escritorio)"
+            docker compose exec -T db psql -U conciliacao -d techsupport -tA -F ' | ' -c "
+              select 'usuario id=' || id, 'perfil=' || role, 'escritorio=' || coalesce(tenant_id::text, '-'),
+                     'ativo=' || coalesce(is_active, true), 'login_admin=' || (username = 'admin')
+                from users order by id" 2>&1 || true
             echo "== caddy -> techsupport"
             docker logs --since 30m conciliacao-caddy 2>&1 | grep -i "suporte\|techsupport" | cut -c1-300 | tail -5

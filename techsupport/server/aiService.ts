@@ -109,6 +109,8 @@ export interface WhatsAppConversationContext {
   history: { role: "user" | "assistant"; content: string }[];
   identifiedClientId: number | null;
   identifiedClientName: string | null;
+  // contato do cliente reconhecido pelo número do WhatsApp (vira o solicitante)
+  identifiedContactId?: number | null;
 }
 
 function clientDisplayName(c: { businessName?: string | null; tradeName?: string | null; id: number }) {
@@ -120,7 +122,12 @@ async function executeCommonTool(
   name: string,
   input: Record<string, any>,
   storage: IStorage,
-  ticketDefaults: { clientId?: number | null; createdBy: number | null; tenantId: number | null },
+  ticketDefaults: {
+    clientId?: number | null;
+    createdBy: number | null;
+    tenantId: number | null;
+    createdByContactId?: number | null;
+  },
   onTicketCreated: (ticket: { id: number; title: string }) => void
 ): Promise<string> {
   if (name === "listar_clientes") {
@@ -147,6 +154,8 @@ async function executeCommonTool(
   if (name === "criar_chamado") {
     const clientId = Number(input.clientId || ticketDefaults.clientId);
     if (!clientId) return JSON.stringify({ erro: "Informe o cliente do chamado." });
+    const client = await storage.getClient(clientId);
+    if (!client) return JSON.stringify({ erro: `Cliente #${clientId} não encontrado.` });
     const ticket = await storage.createTicket({
       clientId,
       title: input.title,
@@ -156,8 +165,14 @@ async function executeCommonTool(
       category: input.category,
       assignedTo: input.assignedTo || null,
       createdBy: ticketDefaults.createdBy,
-      tenantId: ticketDefaults.tenantId,
-    });
+      // sem escritório definido (WhatsApp, super admin): o da empresa cliente
+      tenantId: ticketDefaults.tenantId ?? client.tenantId ?? null,
+      // o contato só vale para a empresa em que ele está cadastrado
+      createdByContactId:
+        ticketDefaults.createdByContactId && clientId === ticketDefaults.clientId
+          ? ticketDefaults.createdByContactId
+          : null,
+    } as any);
     onTicketCreated({ id: ticket.id, title: ticket.title });
     // avisa o técnico responsável (ou o administrador) pelo WhatsApp
     // (import sob demanda: whatsapp-ticket-notifications -> whatsapp-baileys -> aiService)
@@ -233,7 +248,7 @@ ${
 - Se encontrar: chame identificar_empresa com o clientId e clientName corretos
 - Se não encontrar: peça para confirmar o nome da empresa e tente novamente
 - NUNCA pule este passo`
-    : `PASSO 2 — ATENDIMENTO (empresa já identificada: ${identifiedClientName}):
+    : `PASSO 2 — ATENDIMENTO (empresa já identificada: ${identifiedClientName}${context.identifiedContactId ? ", pelo número cadastrado - não pergunte a empresa de novo" : ""}):
 - Use o clientId ${identifiedClientId} ao criar chamados
 - Entenda o problema do cliente
 - Colete título e descrição do problema
@@ -267,7 +282,12 @@ REGRAS:
           name,
           input,
           storage,
-          { clientId: newClientId, createdBy: null, tenantId: null },
+          {
+            clientId: newClientId,
+            createdBy: null,
+            tenantId: null,
+            createdByContactId: newClientId === identifiedClientId ? context.identifiedContactId ?? null : null,
+          },
           (t) => (ticketCreated = t)
         );
       },
@@ -284,6 +304,7 @@ REGRAS:
         ],
         identifiedClientId: newClientId,
         identifiedClientName: newClientName,
+        identifiedContactId: newClientId === identifiedClientId ? context.identifiedContactId ?? null : null,
       },
     };
   }

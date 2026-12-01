@@ -1,10 +1,18 @@
 import { checkDatabaseConnection, pool } from './db';
+import { mergeLidGhostConversations } from './whatsapp-conversations';
 
 async function createTables() {
   console.log('Skipping table creation - using existing database structure');
   await pool.query(
     'ALTER TABLE tickets ADD COLUMN IF NOT EXISTS reminder_notified_at TIMESTAMP'
   );
+  // usada ao assumir/listar conversas do Chat WhatsApp; bancos criados pelo
+  // schema antigo não tinham a coluna ("Iniciar Atendimento" falhava)
+  await pool.query(
+    'ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS tenant_id INTEGER'
+  );
+  const merged = await mergeLidGhostConversations();
+  if (merged) console.log(`Conversas duplicadas do WhatsApp juntadas: ${merged}`);
   return true;
 }
 

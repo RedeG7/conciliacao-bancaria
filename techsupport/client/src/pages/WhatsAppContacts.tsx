@@ -413,7 +413,9 @@ export default function WhatsAppContacts() {
       if (response.ok) {
         const newMsg: ChatMessage = {
           id: `local-${Date.now()}`,
-          remoteJid: `${selectedConversation.phone_number}@s.whatsapp.net`,
+          remoteJid: selectedConversation.phone_number.includes('@')
+            ? selectedConversation.phone_number
+            : `${selectedConversation.phone_number}@s.whatsapp.net`,
           body: newMessage.trim(),
           fromMe: true,
           timestamp: Date.now(),
@@ -422,6 +424,10 @@ export default function WhatsAppContacts() {
         
         setChatMessages(prev => [...prev, newMsg]);
         setNewMessage("");
+        // respondeu uma conversa "aguardando": ela passa a ser sua (Em atendimento)
+        setSelectedConversation(prev =>
+          prev && prev.status === 'aguardando' ? { ...prev, status: 'atendendo' } : prev
+        );
         
         toast({
           title: "Sucesso",
@@ -825,7 +831,8 @@ export default function WhatsAppContacts() {
                         Iniciar Atendimento
                       </Button>
                     )}
-                    {selectedConversation.status === 'atendendo' && (
+                    {/* Finalizar: em atendimento ou direto do "aguardando" (ex.: o G7Bot já resolveu) */}
+                    {(selectedConversation.status === 'atendendo' || selectedConversation.status === 'aguardando') && (
                       <Button size="sm" variant="outline" onClick={openFinishDialog}>
                         <Square className="h-4 w-4 mr-1" />
                         Finalizar
@@ -835,6 +842,13 @@ export default function WhatsAppContacts() {
                       <RefreshCw className={`h-4 w-4 ${loadingMessages ? 'animate-spin' : ''}`} />
                     </Button>
                   </div>
+                </div>
+                {/* quem responde esta conversa: G7Bot (IA) ou uma pessoa */}
+                <div className={`mt-2 rounded-md px-3 py-1.5 text-xs ${selectedConversation.status === 'atendendo' ? 'bg-amber-50 text-amber-800' : 'bg-primary/5 text-primary'}`}>
+                  {selectedConversation.status === 'atendendo'
+                    ? "👤 Atendimento humano: o G7Bot não responde esta conversa até você clicar em Finalizar."
+                    : "🤖 O G7Bot (IA) responde esta conversa e abre o chamado sozinho. Clique em Iniciar Atendimento (ou responda) para assumir."}
+                  {(selectedConversation as any).ticket_id ? ` · Chamado #${(selectedConversation as any).ticket_id}` : ""}
                 </div>
               </CardHeader>
               

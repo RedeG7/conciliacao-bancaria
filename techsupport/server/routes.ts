@@ -530,7 +530,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         username,
         name,
         email,
-        role
+        // Super Admin não é rebaixado por esta tela (o formulário de edição
+        // não tem essa opção e acabava trocando o perfil sem querer)
+        role: existingUser.role === 'super_admin' ? 'super_admin' : role
       };
       
       if (isActive !== undefined) userData.isActive = isActive;
@@ -2898,6 +2900,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       const result = await whatsappBaileysService.sendMessage(to, message);
+      // atendente respondeu pela tela: a conversa passa a ser dele e o G7Bot sai
+      if (result.success) {
+        whatsappBaileysService.pauseBot(String(to));
+        const user = req.user as any;
+        if (user?.id) {
+          await whatsappBaileysService
+            .claimConversation(String(to), user.id, getActiveTenantId(req))
+            .catch((err) => console.error('Erro ao assumir a conversa:', err));
+        }
+      }
       res.json(result);
     } catch (error) {
       console.error('Erro ao enviar mensagem:', error);
@@ -3080,6 +3092,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const conv = convRow.rows[0] || {};
       const ticketId: number | null = conv.ticket_id || null;
       const phoneNumber: string = conv.phone_number || '';
+      // atendimento encerrado: o G7Bot volta a responder este cliente
+      if (phoneNumber) whatsappBaileysService.resumeBot(phoneNumber);
       const contactName: string = clientName || conv.contact_name || 'Cliente';
 
       // Passa sendFarewellMessage=false para finishConversation; a despedida é controlada aqui
