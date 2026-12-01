@@ -53,12 +53,13 @@ export default function Dashboard() {
   };
   
   return (
-    <section className="p-4 md:p-8">
-      <div className="flex justify-between items-center mb-6">
+    <section className="p-0 md:p-8">
+      {/* no celular: título em cima, período e exportar embaixo */}
+      <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <h2 className="text-2xl font-semibold text-neutral-700">Dashboard</h2>
-        <div className="flex space-x-2">
+        <div className="flex gap-2">
           <Select value={timeframe} onValueChange={setTimeframe}>
-            <SelectTrigger className="bg-white border border-neutral-300 rounded-md text-sm w-40">
+            <SelectTrigger className="bg-white border border-neutral-300 rounded-md text-sm w-full sm:w-40">
               <SelectValue placeholder="Selecione período" />
             </SelectTrigger>
             <SelectContent>
@@ -68,7 +69,7 @@ export default function Dashboard() {
               <SelectItem value="year">Este ano</SelectItem>
             </SelectContent>
           </Select>
-          <Button onClick={handleExport} className="flex items-center">
+          <Button onClick={handleExport} className="flex shrink-0 items-center">
             <Download className="h-4 w-4 mr-2" /> Exportar
           </Button>
         </div>
@@ -129,7 +130,7 @@ export default function Dashboard() {
 
       {/* Recent Tickets */}
       <Card className="mb-8">
-        <div className="p-6 border-b border-neutral-200">
+        <div className="p-4 md:p-6 border-b border-neutral-200">
           <div className="flex justify-between items-center">
             <h3 className="text-lg font-semibold text-neutral-700">Chamados Recentes</h3>
             <Link href="/tickets">
@@ -139,7 +140,9 @@ export default function Dashboard() {
             </Link>
           </div>
         </div>
-        <TicketTable limit={5} />
+        <div className="px-4 md:px-0">
+          <TicketTable limit={5} />
+        </div>
       </Card>
     </section>
   );
