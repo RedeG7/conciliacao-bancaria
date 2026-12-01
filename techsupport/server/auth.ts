@@ -5,9 +5,9 @@ import session from "express-session";
 import { scrypt, randomBytes, timingSafeEqual } from "crypto";
 import { promisify } from "util";
 import { users, User } from "@shared/schema";
-import { db } from "./db";
+import { db, pool } from "./db";
 import { eq } from "drizzle-orm";
-import MemoryStore from "memorystore";
+import connectPgSimple from "connect-pg-simple";
 
 declare global {
   namespace Express {
@@ -37,15 +37,19 @@ export async function comparePasswords(supplied: string, stored: string) {
 }
 
 export function setupAuth(app: Express) {
-  // Configurar memorystore para sessão
-  const MemStore = MemoryStore(session);
+  // Sessões no Postgres (tabela "session", criada sozinha): sobrevivem ao
+  // reinício do container - na memória, cada deploy deslogava todo mundo
+  const PgStore = connectPgSimple(session);
   
   const sessionSettings: session.SessionOptions = {
     secret: process.env.SESSION_SECRET || 'redeG7_support_system_secret',
     resave: false,
     saveUninitialized: false,
-    store: new MemStore({
-      checkPeriod: 86400000 // limpar sessões expiradas a cada 24h
+    store: new PgStore({
+      pool,
+      tableName: "session",
+      createTableIfMissing: true,
+      pruneSessionInterval: 60 * 60, // limpa sessões expiradas a cada hora
     }),
     cookie: {
       maxAge: 8 * 60 * 60 * 1000 // 8 horas
