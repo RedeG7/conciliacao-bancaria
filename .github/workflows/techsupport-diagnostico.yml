@@ -31,5 +31,19 @@ jobs:
               | cut -c1-200 | tail -40
             echo "== resposta local"
             docker exec techsupport node -e "fetch('http://127.0.0.1:5000/').then(r=>console.log('HTTP',r.status)).catch(e=>console.log('falhou',e.message))" 2>&1 || true
+            echo "== cadastro da empresa do CNPJ 18.831.489/0001-09 / nome com 'elaine' (so ids e sim/nao)"
+            docker compose exec -T db psql -U conciliacao -d techsupport -tA -F ' | ' -c "
+              select 'cliente id=' || c.id, 'tenant=' || coalesce(c.tenant_id::text, 'global'),
+                     'cnpj_gravado=' || (c.cnpj is not null and c.cnpj <> ''),
+                     'cnpj_confere=' || (regexp_replace(coalesce(c.cnpj, ''), '\\D', '', 'g') = '18831489000109'),
+                     'ativo=' || coalesce(c.is_active, true),
+                     'contatos=' || (select count(*) from client_contacts cc where cc.client_id = c.id),
+                     'com_login=' || (select count(*) from client_contacts cc where cc.client_id = c.id and cc.has_credentials and cc.username is not null),
+                     'login_ativo=' || (select count(*) from client_contacts cc where cc.client_id = c.id and cc.has_credentials and cc.is_active),
+                     'com_whatsapp=' || (select count(*) from client_contacts cc where cc.client_id = c.id and coalesce(cc.whatsapp, '') <> '')
+                from clients c
+               where regexp_replace(coalesce(c.cnpj, ''), '\\D', '', 'g') = '18831489000109'
+                  or c.business_name ilike '%elaine%' or c.trade_name ilike '%elaine%'" 2>&1 || true
+            echo "total de clientes: $(docker compose exec -T db psql -U conciliacao -d techsupport -tAc 'select count(*) from clients' 2>&1)"
             echo "== caddy -> techsupport"
             docker logs --since 30m conciliacao-caddy 2>&1 | grep -i "suporte\|techsupport" | cut -c1-300 | tail -5
