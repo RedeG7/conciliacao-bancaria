@@ -1,0 +1,55 @@
+# TechSupportCRM: cria (ou atualiza) o usuario "admin" como super_admin no
+# VPS, com a senha do secret TECHSUPPORT_ADMIN_PASSWORD (nunca aparece no log
+# nem no codigo). Rodar de novo troca a senha e desbloqueia o usuario.
+name: TechSupportCRM - criar admin
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/nifty-noether-51epxh]
+    paths: [.github/workflows/techsupport-criar-admin.yml]
+
+jobs:
+  criar-admin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Conferir a senha
+        env:
+          SENHA: ${{ secrets.TECHSUPPORT_ADMIN_PASSWORD }}
+        run: |
+          if [ "${#SENHA}" -lt 8 ]; then
+            echo "::error::Cadastre o secret TECHSUPPORT_ADMIN_PASSWORD (Settings > Secrets > Actions) com pelo menos 8 caracteres e rode de novo."
+            exit 1
+          fi
+
+      - name: Criar o admin no VPS
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          SENHA: ${{ secrets.TECHSUPPORT_ADMIN_PASSWORD }}
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          envs: SENHA
+          script: |
+            set -e
+            cd /opt/conciliacao-bancaria
+            # mesmo formato de senha do app (server/auth.ts: scrypt 64 bytes, "hash.salt")
+            docker compose exec -T -e SENHA="$SENHA" techsupport node -e '
+              const { scryptSync, randomBytes } = require("crypto");
+              const { Client } = require("pg");
+              const salt = randomBytes(16).toString("hex");
+              const hash = scryptSync(process.env.SENHA, salt, 64).toString("hex") + "." + salt;
+              const c = new Client({ connectionString: process.env.DATABASE_URL });
+              c.connect()
+                .then(() => c.query(
+                  `INSERT INTO users (username, password, name, email, role, is_active, is_blocked)
+                   VALUES ($1, $2, $3, $4, $5, true, false)
+                   ON CONFLICT (username) DO UPDATE SET password = EXCLUDED.password,
+                     role = EXCLUDED.role, is_active = true, is_blocked = false
+                   RETURNING id, (xmax = 0) AS novo`,
+                  ["admin", hash, "Administrador", "admin@suporte.redeg7.com", "super_admin"]))
+                .then(r => { console.log(r.rows[0].novo ? "admin criado" : "admin atualizado", "(id " + r.rows[0].id + ", super_admin)"); return c.end(); })
+                .catch(e => { console.error("ERRO:", e.message); process.exit(1); });
+            '
