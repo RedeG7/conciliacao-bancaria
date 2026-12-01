@@ -27,8 +27,8 @@ def montar_zip(notas: list[dict], arquivos: dict, empresas: dict, competencia: s
                separar_por_tipo: bool = True) -> bytes:
     """Emitidas e recebidas juntas (separar_por_tipo=True):
     <código->/<MMAAAA>/EMITIDAS|RECEBIDAS/<número>_<chave>.xml e .pdf.
-    Só um tipo (False): <código->/<MMAAAA>/XML/<número>_<chave>.xml e
-    <código->/<MMAAAA>/PDF/<número>_<chave>.pdf."""
+    Só um tipo (False): direto em <código->/<MMAAAA>/<número>_<chave>.xml
+    e .pdf."""
     comp = competencia.replace("/", "")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -45,9 +45,9 @@ def montar_zip(notas: list[dict], arquivos: dict, empresas: dict, competencia: s
                 if pdf:
                     zf.writestr(base + ".pdf", pdf)
             else:
-                zf.writestr(f"{pasta}/XML/{nome}.xml", xml)
+                zf.writestr(f"{pasta}/{nome}.xml", xml)
                 if pdf:
-                    zf.writestr(f"{pasta}/PDF/{nome}.pdf", pdf)
+                    zf.writestr(f"{pasta}/{nome}.pdf", pdf)
     return buf.getvalue()
 
 
