@@ -86,13 +86,19 @@ def montar_excel(notas: list[dict], empresas: dict, competencia: str) -> bytes:
     aba(wb.active, "Notas",
         ["Código", "Empresa", "CNPJ", "Tipo", "Número", "Emissão", "Competência", "Prestador", "CNPJ/CPF prestador",
          "Tomador", "CNPJ/CPF tomador", "cTribNac", "Serviço (lista nacional)", "NBS", "Descrição do serviço",
-         "Valor do serviço", "ISS", "Regime", "Município", "Situação", "Eventos", "Alerta NBS", "Chave de acesso"],
+         "Valor do serviço", "ISS", "Regime do prestador", "Município", "Situação", "Eventos", "Alerta NBS", "Chave de acesso"],
         [[*nome_emp(n["cnpj_empresa"]), n["cnpj_empresa"], PAPEL_PASTA.get(n["papel"], n["papel"]).title(),
           n["numero"], (n["dh_emissao"] or "")[:10], competencia, n["prestador_nome"], n["prestador_doc"],
           n["tomador_nome"], n["tomador_doc"], n["ctribnac"], leitura.descricao_ctribnac(n["ctribnac"]), n["nbs"],
           n["descricao"], float(n["valor_servico"] or 0), float(n["valor_iss"] or 0), leitura.regime(n),
           n["municipio"], SITUACAO_ROTULO.get(n["situacao"], n["situacao"]), n["eventos"] or None,
           leitura.alerta_nbs(n) or None, n["chave"]] for n in notas])
+
+    # Regime da própria empresa: o da nota mais recente que ela emitiu
+    regime_emp = {}
+    for n in sorted(notas, key=lambda n: n["dh_emissao"] or ""):
+        if n["papel"] == "EMITIDA" and n["prestador_doc"] == n["cnpj_empresa"]:
+            regime_emp[n["cnpj_empresa"]] = leitura.regime(n)
 
     # Totais por empresa
     tot = defaultdict(lambda: [0, 0.0, 0.0, 0, 0.0, 0.0, 0])
@@ -107,8 +113,8 @@ def montar_excel(notas: list[dict], empresas: dict, competencia: str) -> bytes:
         t[i + 2] += float(n["valor_iss"] or 0)
     aba(wb.create_sheet(), "Totais por empresa",
         ["Código", "Empresa", "CNPJ", "Emitidas", "Valor emitidas", "ISS emitidas", "Recebidas",
-         "Valor recebidas", "ISS recebidas", "Canceladas/substituídas"],
-        [[*nome_emp(c), c, *t] for c, t in sorted(tot.items(), key=lambda x: nome_emp(x[0]))])
+         "Valor recebidas", "ISS recebidas", "Canceladas/substituídas", "Regime da empresa"],
+        [[*nome_emp(c), c, *t, regime_emp.get(c, "")] for c, t in sorted(tot.items(), key=lambda x: nome_emp(x[0]))])
 
     def agrupar(chave_fn, rotulo_fn) -> list:
         g = defaultdict(lambda: [0, 0.0, 0.0])

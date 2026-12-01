@@ -230,7 +230,7 @@ def _bloco_notas(escritorio_id: str, empresas: list[dict]) -> None:
                    f"{mapa.get(n['cnpj_empresa'], {}).get('razao_social', n['cnpj_empresa'])}",
         "Tipo": "Emitida" if n["papel"] == "EMITIDA" else "Recebida",
         "Número": n["numero"], "Emissão": (n["dh_emissao"] or "")[:10],
-        "Prestador": n["prestador_nome"], "Tomador": n["tomador_nome"],
+        "Prestador": n["prestador_nome"], "Regime (prestador)": leitura.regime(n), "Tomador": n["tomador_nome"],
         "cTribNac": n["ctribnac"], "NBS": n["nbs"],
         "Valor": _moeda(n["valor_servico"]), "ISS": _moeda(n["valor_iss"]),
         "Situação": SITUACAO_ICONE.get(n["situacao"], n["situacao"]) or "Normal",

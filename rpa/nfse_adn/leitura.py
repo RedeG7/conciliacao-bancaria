@@ -125,6 +125,7 @@ def ler_nfse(xml: bytes, cnpj_empresa: str = "") -> dict:
         "valor_servico": _numero(_texto(dps, "valores", "vServPrest", "vServ")) or _numero(_texto(inf, "valores", "vLiq")),
         "valor_iss": _numero(_texto(inf, "valores", "vISSQN")),
         "op_simples": _texto(prest, "regTrib", "opSimpNac"),
+        "reg_ap_ibscbs": _texto(prest, "regTrib", "regApIBSCBSSN"),
         "reg_especial": _texto(prest, "regTrib", "regEspTrib"),
         "municipio": _texto(inf, "xLocIncid") or _texto(inf, "xLocEmi"),
     }
@@ -180,7 +181,22 @@ def descricao_nbs(codigo: str) -> str:
 
 
 def regime(nota: dict) -> str:
-    return OPCAO_SIMPLES.get(nota.get("op_simples") or "", "Não informado")
+    """Regime do prestador, pelo grupo regTrib da DPS:
+    opSimpNac 1 = R Normal; 2 = SN MEI; 3 = Simples, e aí regApIBSCBSSN diz
+    se IBS/CBS vão pelo Simples (SN Normal), pelo regime regular por opção
+    (SN Híbrido) ou o IBS por fora por excesso de sublimite (SN Sublimite);
+    4 = opção pelo Simples pendente. Notas antes da Reforma (sem
+    regApIBSCBSSN) do Simples contam como SN Normal."""
+    op = nota.get("op_simples") or ""
+    if op == "1":
+        return "R Normal"
+    if op == "2":
+        return "SN MEI"
+    if op == "3":
+        return {"3": "SN Híbrido", "2": "SN Sublimite"}.get(nota.get("reg_ap_ibscbs") or "", "SN Normal")
+    if op == "4":
+        return "SN Pendente"
+    return "Não informado"
 
 
 def para_json(v: Any) -> str:
