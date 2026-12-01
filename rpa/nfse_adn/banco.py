@@ -41,6 +41,8 @@ def garantir_schema() -> None:
                 PRIMARY KEY (escritorio_id, cnpj)
             )
         """)
+        # removida pelo usuário: a busca nos clientes do Hub não traz de volta
+        conn.execute("ALTER TABLE nfse_empresas ADD COLUMN IF NOT EXISTS ignorar BOOLEAN NOT NULL DEFAULT false")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS nfse_cursor (
                 escritorio_id TEXT NOT NULL,
@@ -121,11 +123,12 @@ def salvar_empresas(escritorio_id: str, empresas: list[dict], substituir: bool =
     validas = [e for e in empresas if len(_digitos(e.get("cnpj"))) == 14]
     with auth.conectar() as conn:
         if substituir:
-            conn.execute("DELETE FROM nfse_empresas WHERE escritorio_id = %s", (escritorio_id,))
+            conn.execute("UPDATE nfse_empresas SET ignorar = true WHERE escritorio_id = %s", (escritorio_id,))
         for e in validas:
             conn.execute("""
                 INSERT INTO nfse_empresas (escritorio_id, cnpj, codigo, razao_social) VALUES (%s, %s, %s, %s)
-                ON CONFLICT (escritorio_id, cnpj) DO UPDATE SET codigo = EXCLUDED.codigo, razao_social = EXCLUDED.razao_social
+                ON CONFLICT (escritorio_id, cnpj) DO UPDATE SET codigo = EXCLUDED.codigo,
+                    razao_social = EXCLUDED.razao_social, ignorar = false
             """, (escritorio_id, _digitos(e["cnpj"]), str(e.get("codigo") or "").strip(),
                   str(e.get("razao_social") or "").strip()))
         conn.commit()
@@ -133,9 +136,38 @@ def salvar_empresas(escritorio_id: str, empresas: list[dict], substituir: bool =
 
 
 def remover_empresa(escritorio_id: str, cnpj: str) -> None:
+    """Tira da lista (e a busca nos clientes do Hub não traz de volta; enviar
+    a empresa de novo na planilha devolve)."""
     with auth.conectar() as conn:
-        conn.execute("DELETE FROM nfse_empresas WHERE escritorio_id = %s AND cnpj = %s", (escritorio_id, _digitos(cnpj)))
+        conn.execute("UPDATE nfse_empresas SET ignorar = true WHERE escritorio_id = %s AND cnpj = %s",
+                     (escritorio_id, _digitos(cnpj)))
         conn.commit()
+
+
+def importar_clientes_hub(escritorio_id: str) -> int:
+    """Põe na lista todos os clientes do cadastro do Hub com CNPJ (14
+    dígitos) que ainda não estão nela. Quem não deu procuração ao escritório
+    aparece depois como 'sem procuração' (E2245). Devolve quantas entraram."""
+    with auth.conectar() as conn:
+        try:
+            clientes = conn.execute(
+                "SELECT nome, codigo_dominio, cnpj FROM clientes WHERE escritorio_id = %s", (escritorio_id,)
+            ).fetchall()
+        except Exception:  # sem a tabela de clientes
+            conn.rollback()
+            return 0
+        novos = 0
+        for c in clientes:
+            cnpj = _digitos(c["cnpj"])
+            if len(cnpj) != 14:
+                continue
+            r = conn.execute("""
+                INSERT INTO nfse_empresas (escritorio_id, cnpj, codigo, razao_social) VALUES (%s, %s, %s, %s)
+                ON CONFLICT (escritorio_id, cnpj) DO NOTHING
+            """, (escritorio_id, cnpj, str(c["codigo_dominio"] or "").strip(), str(c["nome"] or "").strip()))
+            novos += r.rowcount
+        conn.commit()
+    return novos
 
 
 def listar_empresas(escritorio_id: str) -> list[dict]:
@@ -144,7 +176,7 @@ def listar_empresas(escritorio_id: str) -> list[dict]:
             SELECT e.cnpj, e.codigo, e.razao_social, c.ult_nsu, c.sincronizado_em, c.ultimo_erro, c.tipo_consulta
             FROM nfse_empresas e
             LEFT JOIN nfse_cursor c ON c.escritorio_id = e.escritorio_id AND c.cnpj = e.cnpj
-            WHERE e.escritorio_id = %s
+            WHERE e.escritorio_id = %s AND NOT e.ignorar
             ORDER BY NULLIF(regexp_replace(e.codigo, '\\D', '', 'g'), '')::BIGINT NULLS LAST, e.razao_social
         """, (escritorio_id,)).fetchall()
 
@@ -246,7 +278,7 @@ def sincronizar_empresa(cli: ClienteADN, escritorio_id: str, cnpj: str, log_fn: 
         erro = ""
     except ErroADN as exc:
         erro = str(exc)
-        log_fn(f"   ❌ {erro}")
+        log_fn("   ⛔ sem procuração" if exc.codigo == "E2245" else f"   ❌ {erro}")
     with auth.conectar() as conn:
         conn.execute("""
             INSERT INTO nfse_cursor (escritorio_id, cnpj, ult_nsu, sincronizado_em, ultimo_erro, tipo_consulta)
@@ -302,11 +334,15 @@ def sincronizar(escritorio_id: str, cnpjs: Optional[list[str]] = None,
     cred = rpa_core.obter_credencial_certificado(escritorio_id, SISTEMA_CERTIFICADO)
     if not cred or not cred.get("pfx_bytes"):
         raise ErroADN("", "Cadastre o certificado A1 do escritório na tela NFS-e Nacional antes de sincronizar.")
+    if not cnpjs:
+        novos = importar_clientes_hub(escritorio_id)
+        if novos:
+            log_fn(f"{novos} cliente(s) do cadastro do Hub incluído(s) para testar a procuração")
     empresas = listar_empresas(escritorio_id)
     if cnpjs:
         alvo = {_digitos(c) for c in cnpjs}
         empresas = [e for e in empresas if e["cnpj"] in alvo]
-    total, erros = 0, 0
+    total, erros, sem_proc = 0, 0, 0
     with ClienteADN(cred["pfx_bytes"], cred["senha"]) as cli:
         log_fn(f"Certificado: {cli.titular or cred['cnpj']} · {len(empresas)} empresa(s)")
         for e in empresas:
@@ -316,12 +352,16 @@ def sincronizar(escritorio_id: str, cnpjs: Optional[list[str]] = None,
             with auth.conectar() as conn:
                 erro = conn.execute("SELECT ultimo_erro FROM nfse_cursor WHERE escritorio_id = %s AND cnpj = %s",
                                     (escritorio_id, e["cnpj"])).fetchone()
-            if erro and erro["ultimo_erro"]:
+            if erro and erro["ultimo_erro"].startswith("E2245"):
+                sem_proc += 1
+            elif erro and erro["ultimo_erro"]:
                 erros += 1
             else:
                 log_fn(f"   ✅ {total - antes} documento(s) novo(s)")
     pdfs = gerar_pdfs_pendentes(escritorio_id, log_fn)
-    return {"novos": total, "erros": erros, "pdfs": pdfs}
+    if sem_proc:
+        log_fn(f"{sem_proc} empresa(s) sem procuração para o certificado do escritório")
+    return {"novos": total, "erros": erros, "sem_procuracao": sem_proc, "pdfs": pdfs}
 
 
 def situacao_sync(escritorio_id: str) -> Optional[dict]:
@@ -360,7 +400,7 @@ def iniciar_sincronizacao(escritorio_id: str, usuario: str, cnpjs: Optional[list
         try:
             r = sincronizar(escritorio_id, cnpjs, _log)
             _log(f"\nTerminado: {r['novos']} documento(s) novo(s), {r['pdfs']} PDF(s) gerado(s), "
-                 f"{r['erros']} empresa(s) com erro.")
+                 f"{r['sem_procuracao']} empresa(s) sem procuração, {r['erros']} empresa(s) com erro.")
             if r["erros"]:
                 status = "ERRO"
         except Exception as exc:

@@ -18,7 +18,9 @@ def _limpo(txt: str) -> str:
 
 
 def pasta_empresa(empresa: dict) -> str:
-    return _limpo(f"{empresa.get('codigo') or ''} - {empresa.get('razao_social') or empresa.get('cnpj')}".strip(" -"))
+    """Pasta da empresa no ZIP: código e hífen (ex.: '21-'); sem código, o CNPJ."""
+    codigo = _limpo(empresa.get("codigo") or "")
+    return f"{codigo}-" if codigo else _limpo(empresa.get("cnpj") or "sem-codigo")
 
 
 def montar_zip(notas: list[dict], arquivos: dict, empresas: dict, competencia: str) -> bytes:

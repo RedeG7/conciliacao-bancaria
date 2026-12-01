@@ -196,8 +196,8 @@ def test_zip_em_pastas():
     z = zipfile.ZipFile(io.BytesIO(relatorios.montar_zip(notas, arqs, {EMPRESA: {"codigo": "21", "razao_social": "ABC"}},
                                                          "10/2026")))
     nomes = sorted(z.namelist())
-    assert nomes == [f"21 - ABC/102026/EMITIDAS/11_{CH1}.pdf", f"21 - ABC/102026/EMITIDAS/11_{CH1}.xml",
-                     f"21 - ABC/102026/RECEBIDAS/22_{CH2}.xml"]
+    assert nomes == [f"21-/102026/EMITIDAS/11_{CH1}.pdf", f"21-/102026/EMITIDAS/11_{CH1}.xml",
+                     f"21-/102026/RECEBIDAS/22_{CH2}.xml"]
 
 
 # ---------------------------------------------------------------------------
@@ -266,3 +266,55 @@ def test_sincronizacao_sem_certificado_avisa(banco_nfse):
     with pytest.raises(cliente.ErroADN) as e:
         banco.sincronizar("esc-a")
     assert "certificado" in str(e.value).lower()
+
+
+def test_sincronizar_busca_clientes_do_hub_e_separa_sem_procuracao(banco_nfse, monkeypatch):
+    """Clicar em Sincronizar com o certificado cadastrado testa todos os
+    clientes do Hub com CNPJ: quem tem procuração baixa, quem não tem fica
+    como 'sem procuração'. Empresa removida não volta."""
+    import clientes
+    from rpa import core as rpa_core
+    banco = banco_nfse
+    clientes.garantir_schema()
+    clientes.criar_cliente("esc-a", "Padaria Alfa", "21", "11.222.333/0001-81")
+    clientes.criar_cliente("esc-a", "Mercado Beta", "40", OUTRA)
+    clientes.criar_cliente("esc-a", "Sem CNPJ", "50")
+    monkeypatch.setattr(rpa_core, "obter_credencial_certificado",
+                        lambda *_: {"pfx_bytes": b"x", "senha": "s", "cnpj": "00"})
+    monkeypatch.setattr(banco, "gerar_pdfs_pendentes", lambda *a, **k: 0)
+
+    class _Cli:
+        titular = "ESCRITORIO"
+
+        def __init__(self, *a):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def distribuir(self, nsu, cnpj):
+            if cnpj == OUTRA:
+                raise cliente.ErroADN("E2245", "sem procuração")
+            if nsu == 1:
+                return {"docs": [{"nsu": 1, "chave": CH1, "tipo": "NFSE", "xml": _nfse(CH1, "1", EMPRESA, OUTRA)}],
+                        "tipo_consulta": "Procuracao"}
+            return {"docs": [], "tipo_consulta": ""}
+
+    monkeypatch.setattr(banco, "ClienteADN", _Cli)
+    logs = []
+    r = banco.sincronizar("esc-a", log_fn=logs.append)
+    assert (r["novos"], r["erros"], r["sem_procuracao"]) == (1, 0, 1)
+    emp = {e["cnpj"]: e for e in banco.listar_empresas("esc-a")}
+    assert set(emp) == {EMPRESA, OUTRA}
+    assert (emp[EMPRESA]["codigo"], emp[EMPRESA]["razao_social"]) == ("21", "Padaria Alfa")
+    assert emp[OUTRA]["ultimo_erro"].startswith("E2245") and "   ⛔ sem procuração" in logs
+
+    banco.remover_empresa("esc-a", OUTRA)
+    banco.sincronizar("esc-a", log_fn=logs.append)
+    assert [e["cnpj"] for e in banco.listar_empresas("esc-a")] == [EMPRESA]
+    # enviar na planilha devolve
+    banco.salvar_empresas("esc-a", [{"cnpj": OUTRA, "codigo": "40", "razao_social": "Mercado Beta"}])
+    assert len(banco.listar_empresas("esc-a")) == 2

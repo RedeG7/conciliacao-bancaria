@@ -139,18 +139,30 @@ def _bloco_sincronizar(escritorio_id: str, usuario: str, empresas: list[dict], t
             st.rerun()
 
     c1, c2 = st.columns([1, 3])
-    pode = tem_cert and empresas and not rodando
+    pode = tem_cert and not rodando
     if c1.button("🔄 Sincronizar agora", type="primary", disabled=not pode):
         if banco.iniciar_sincronizacao(escritorio_id, usuario):
             st.rerun()
         else:
             st.info("Já há uma sincronização em andamento.")
-    c2.caption("Baixa só o que é novo desde a última vez (por NSU), para todas as empresas da lista: notas "
+    c2.caption("Busca sozinho todos os clientes do cadastro do Hub que têm CNPJ, além das empresas da planilha, "
+               "e testa no ADN quais deram procuração ao certificado do escritório. "
+               "Baixa só o que é novo desde a última vez (por NSU): notas "
                "emitidas, recebidas e eventos (cancelamento, substituição, manifestação). A primeira vez pode "
                "demorar. Os PDFs (DANFSe) são gerados pelo gerador oficial da Receita.")
     _andamento()
 
-    erros = [e for e in empresas if e.get("ultimo_erro")]
+    sem_proc = [e for e in empresas if (e.get("ultimo_erro") or "").startswith("E2245")]
+    erros = [e for e in empresas if e.get("ultimo_erro") and e not in sem_proc]
+    com_proc = [e for e in empresas if e.get("sincronizado_em") and not e.get("ultimo_erro")]
+    if com_proc or sem_proc:
+        st.caption(f"✅ {len(com_proc)} empresa(s) com procuração · ⛔ {len(sem_proc)} sem procuração")
+    if sem_proc:
+        with st.expander(f"⛔ {len(sem_proc)} empresa(s) sem procuração para o certificado do escritório"):
+            st.caption("Peça a procuração no Portal de Serviços da Receita Federal (serviço NFS-e). Assim que for "
+                       "cadastrada, a empresa passa a baixar na próxima sincronização.")
+            st.dataframe([{"Código": e["codigo"], "Empresa": e["razao_social"], "CNPJ": e["cnpj"]} for e in sem_proc],
+                         use_container_width=True, hide_index=True)
     if erros:
         with st.expander(f"⚠️ {len(erros)} empresa(s) com erro na última sincronização"):
             for e in erros:
