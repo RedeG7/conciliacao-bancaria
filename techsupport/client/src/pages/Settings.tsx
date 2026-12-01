@@ -310,6 +310,11 @@ export default function Settings() {
   const handleTestAI = async () => {
     setAiTest({ loading: true });
     try {
+      // salva o que está na tela antes (provedor, chave, modelo, prompt)
+      if (!(await handleIntegrationSave())) {
+        setAiTest({ loading: false, error: "Não foi possível salvar as configurações antes do teste." });
+        return;
+      }
       const response = await fetch("/api/settings/ai/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -472,7 +477,7 @@ export default function Settings() {
     }));
   };
   
-  const handleIntegrationSave = async () => {
+  const handleIntegrationSave = async (): Promise<boolean> => {
     try {
       const response = await fetch("/api/settings/integration", {
         method: "POST",
@@ -491,6 +496,7 @@ export default function Settings() {
           title: "Configurações de integração salvas",
           description: "Suas configurações de integração foram atualizadas com sucesso.",
         });
+        return true;
       } else {
         throw new Error(data.message || "Erro ao salvar configurações");
       }
@@ -501,6 +507,7 @@ export default function Settings() {
         description: "Não foi possível salvar as configurações de integração. Tente novamente.",
         variant: "destructive",
       });
+      return false;
     }
   };
 
@@ -2110,7 +2117,7 @@ export default function Settings() {
                       Testar IA
                     </Button>
                     <div className="text-xs text-muted-foreground sm:pt-2">
-                      Usa a configuração já salva (salve antes de testar). Nenhuma mensagem é enviada a clientes.
+                      Salva as configurações desta tela e envia uma mensagem de teste para a IA. Nenhuma mensagem é enviada a clientes.
                     </div>
                   </div>
                   {aiTest.error && (
@@ -2162,7 +2169,7 @@ export default function Settings() {
                 <Mail className="h-4 w-4 mr-2" /> 
                 {loading ? "Enviando..." : "Testar Email"}
               </Button>
-              <Button onClick={handleIntegrationSave} className="flex items-center">
+              <Button onClick={() => handleIntegrationSave()} className="flex items-center">
                 <Save className="h-4 w-4 mr-2" /> Salvar Configurações
               </Button>
             </div>
