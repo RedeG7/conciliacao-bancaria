@@ -419,7 +419,8 @@ class WhatsAppBaileysService {
     }
 
     try {
-      let conversation = await this.getOrCreateConversation(phoneNumber, message.contactName);
+      // mensagem nossa não dá nome ao cliente (antes a conversa virava "Você")
+      let conversation = await this.getOrCreateConversation(phoneNumber, message.fromMe ? undefined : message.contactName);
       
       await pool.query(
         `INSERT INTO whatsapp_messages (conversation_id, phone_number, message_id, body, from_me, timestamp)
@@ -519,6 +520,19 @@ class WhatsAppBaileysService {
       `SELECT * FROM whatsapp_conversations ORDER BY last_message_at DESC`
     );
     return result.rows as Conversation[];
+  }
+
+  // Atendente respondeu pela tela do Chat: a conversa "aguardando" passa a ser
+  // dele ("Em atendimento"), sem mensagem de apresentação
+  async claimConversation(to: string, attendantId: number, tenantId?: number | null): Promise<void> {
+    const phoneNumber = to.includes('@') ? this.formatPhoneNumber(to) : to.replace(/\D/g, '');
+    await pool.query(
+      `UPDATE whatsapp_conversations
+          SET status = 'atendendo', attendant_id = $1, tenant_id = COALESCE(tenant_id, $3), started_at = NOW(), updated_at = NOW()
+        WHERE id = (SELECT id FROM whatsapp_conversations WHERE phone_number = $2 ORDER BY created_at DESC LIMIT 1)
+          AND status <> 'atendendo'`,
+      [attendantId, phoneNumber, tenantId ?? null]
+    );
   }
 
   async startAttending(conversationId: number, attendantId: number, attendantName: string, tenantId?: number | null): Promise<{ success: boolean; message: string }> {
@@ -658,11 +672,11 @@ class WhatsAppBaileysService {
     }
 
     try {
-      let formattedNumber = to.replace(/\D/g, '');
-      
-      if (!formattedNumber.includes('@')) {
-        formattedNumber = `${formattedNumber}@s.whatsapp.net`;
-      }
+      // JID completo (ex.: "...@lid", identificador que o WhatsApp usa no lugar
+      // do número em alguns contatos) vai como está; só dígitos = número
+      const formattedNumber = to.includes('@')
+        ? to.trim()
+        : `${to.replace(/\D/g, '')}@s.whatsapp.net`;
 
       const sentMsg = await this.socket.sendMessage(formattedNumber, { text: message });
       if (sentMsg?.key?.id) {

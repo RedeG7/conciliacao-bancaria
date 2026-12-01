@@ -272,6 +272,7 @@ export const whatsappConversations = pgTable("whatsapp_conversations", {
   attendantId: integer("attendant_id").references(() => users.id),
   clientId: integer("client_id").references(() => clients.id),
   ticketId: integer("ticket_id").references(() => tickets.id),
+  tenantId: integer("tenant_id"), // escritório de quem assumiu o atendimento
   lastMessageAt: timestamp("last_message_at").defaultNow(),
   startedAt: timestamp("started_at"),
   finishedAt: timestamp("finished_at"),

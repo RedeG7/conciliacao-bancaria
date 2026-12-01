@@ -2900,8 +2900,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       const result = await whatsappBaileysService.sendMessage(to, message);
-      // atendente respondeu pela tela: o G7Bot sai desta conversa
-      if (result.success) whatsappBaileysService.pauseBot(String(to));
+      // atendente respondeu pela tela: a conversa passa a ser dele e o G7Bot sai
+      if (result.success) {
+        whatsappBaileysService.pauseBot(String(to));
+        const user = req.user as any;
+        if (user?.id) {
+          await whatsappBaileysService
+            .claimConversation(String(to), user.id, getActiveTenantId(req))
+            .catch((err) => console.error('Erro ao assumir a conversa:', err));
+        }
+      }
       res.json(result);
     } catch (error) {
       console.error('Erro ao enviar mensagem:', error);

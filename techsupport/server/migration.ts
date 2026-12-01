@@ -5,6 +5,11 @@ async function createTables() {
   await pool.query(
     'ALTER TABLE tickets ADD COLUMN IF NOT EXISTS reminder_notified_at TIMESTAMP'
   );
+  // usada ao assumir/listar conversas do Chat WhatsApp; bancos criados pelo
+  // schema antigo não tinham a coluna ("Iniciar Atendimento" falhava)
+  await pool.query(
+    'ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS tenant_id INTEGER'
+  );
   return true;
 }
 
