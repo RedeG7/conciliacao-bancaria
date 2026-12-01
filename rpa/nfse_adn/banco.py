@@ -117,19 +117,49 @@ def _digitos(v) -> str:
 # ---------------------------------------------------------------------------
 
 def salvar_empresas(escritorio_id: str, empresas: list[dict], substituir: bool = False) -> int:
-    """empresas: [{'cnpj', 'codigo', 'razao_social'}]. Só CNPJ (14 dígitos)."""
+    """empresas: [{'cnpj', 'codigo', 'razao_social'?}]. Só CNPJ (14 dígitos).
+    Sem razão social, usa a do cadastro de clientes do Hub (pelo CNPJ ou pelo
+    código) e, depois, a que vier nas notas baixadas."""
     validas = [e for e in empresas if len(_digitos(e.get("cnpj"))) == 14]
     with auth.conectar() as conn:
         if substituir:
             conn.execute("DELETE FROM nfse_empresas WHERE escritorio_id = %s", (escritorio_id,))
         for e in validas:
+            cnpj, codigo = _digitos(e["cnpj"]), str(e.get("codigo") or "").strip()
+            razao = str(e.get("razao_social") or "").strip() or _nome_no_cadastro(conn, escritorio_id, cnpj, codigo)
             conn.execute("""
                 INSERT INTO nfse_empresas (escritorio_id, cnpj, codigo, razao_social) VALUES (%s, %s, %s, %s)
-                ON CONFLICT (escritorio_id, cnpj) DO UPDATE SET codigo = EXCLUDED.codigo, razao_social = EXCLUDED.razao_social
-            """, (escritorio_id, _digitos(e["cnpj"]), str(e.get("codigo") or "").strip(),
-                  str(e.get("razao_social") or "").strip()))
+                ON CONFLICT (escritorio_id, cnpj) DO UPDATE SET codigo = EXCLUDED.codigo,
+                    razao_social = COALESCE(NULLIF(EXCLUDED.razao_social, ''), nfse_empresas.razao_social)
+            """, (escritorio_id, cnpj, codigo, razao))
         conn.commit()
     return len(validas)
+
+
+def _nome_no_cadastro(conn, escritorio_id: str, cnpj: str, codigo: str) -> str:
+    """Nome da empresa no cadastro de clientes do Hub (vazio se não houver)."""
+    try:
+        r = conn.execute("""
+            SELECT nome FROM clientes WHERE escritorio_id = %s
+              AND (regexp_replace(COALESCE(cnpj, ''), '\\D', '', 'g') = %s OR (%s <> '' AND codigo_dominio = %s))
+            ORDER BY (regexp_replace(COALESCE(cnpj, ''), '\\D', '', 'g') = %s) DESC LIMIT 1
+        """, (escritorio_id, cnpj, codigo, codigo, cnpj)).fetchone()
+    except Exception:  # sem a tabela de clientes
+        conn.rollback()
+        return ""
+    return (r["nome"] or "").strip() if r else ""
+
+
+def _nome_pelas_notas(conn, escritorio_id: str, cnpj: str) -> None:
+    """Empresa sem razão social: pega o nome dela numa nota baixada."""
+    conn.execute("""
+        UPDATE nfse_empresas e SET razao_social = n.nome
+        FROM (SELECT CASE WHEN prestador_doc = %(c)s THEN prestador_nome ELSE tomador_nome END AS nome
+              FROM nfse_docs WHERE escritorio_id = %(e)s AND cnpj_empresa = %(c)s
+                AND (prestador_doc = %(c)s OR tomador_doc = %(c)s)
+              ORDER BY nsu DESC LIMIT 1) n
+        WHERE e.escritorio_id = %(e)s AND e.cnpj = %(c)s AND COALESCE(e.razao_social, '') = '' AND n.nome <> ''
+    """, {"e": escritorio_id, "c": cnpj})
 
 
 def remover_empresa(escritorio_id: str, cnpj: str) -> None:
@@ -234,6 +264,7 @@ def sincronizar_empresa(cli: ClienteADN, escritorio_id: str, cnpj: str, log_fn: 
                     except Exception as exc:  # um documento ruim não para a empresa
                         log_fn(f"   documento NSU {d['nsu']} ignorado: {exc}")
                 atualizar_situacao(conn, escritorio_id, mexidas)
+                _nome_pelas_notas(conn, escritorio_id, cnpj)
                 ult = max([ult] + [d["nsu"] for d in docs])
                 conn.execute("""
                     INSERT INTO nfse_cursor (escritorio_id, cnpj, ult_nsu, sincronizado_em, ultimo_erro, tipo_consulta)

@@ -204,7 +204,7 @@ def planilha_modelo(modulo: str) -> bytes:
     from openpyxl import Workbook
 
     if modulo == "nfse_adn":  # app NFS-e Nacional: só a lista de empresas
-        info = {"colunas_planilha": ["Código da Empresa", "Razão Social", "CNPJ"], "municipio_alvo": ""}
+        info = {"colunas_planilha": ["Código da Empresa", "CNPJ"], "municipio_alvo": ""}
     else:
         info = MODULOS[modulo]
     colunas = [c.replace(" (opcional)", "") for c in info["colunas_planilha"]]
