@@ -57,9 +57,14 @@ jobs:
                where cc.name ilike '%elaine%' or cc.username ilike '%elaine%' or cc.email ilike '%elaine%'" 2>&1 || true
             echo "== todos os clientes (so ids e sim/nao)"
             docker compose exec -T db psql -U conciliacao -d techsupport -tA -F ' | ' -c "
-              select 'cliente id=' || c.id, 'cnpj_gravado=' || (c.cnpj is not null and c.cnpj <> ''),
+              select 'cliente id=' || c.id, 'escritorio=' || coalesce(c.tenant_id::text, 'global'), 'cnpj_gravado=' || (c.cnpj is not null and c.cnpj <> ''),
                      'contatos=' || (select count(*) from client_contacts cc where cc.client_id = c.id),
                      'com_login=' || (select count(*) from client_contacts cc where cc.client_id = c.id and cc.has_credentials and cc.username is not null and coalesce(cc.is_active, true))
                 from clients c order by c.id" 2>&1 || true
+            echo "== usuarios internos (so id, perfil e escritorio)"
+            docker compose exec -T db psql -U conciliacao -d techsupport -tA -F ' | ' -c "
+              select 'usuario id=' || id, 'perfil=' || role, 'escritorio=' || coalesce(tenant_id::text, '-'),
+                     'ativo=' || coalesce(is_active, true), 'login_admin=' || (username = 'admin')
+                from users order by id" 2>&1 || true
             echo "== caddy -> techsupport"
             docker logs --since 30m conciliacao-caddy 2>&1 | grep -i "suporte\|techsupport" | cut -c1-300 | tail -5
