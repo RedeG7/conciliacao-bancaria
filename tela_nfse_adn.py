@@ -210,10 +210,14 @@ def _bloco_notas(escritorio_id: str, empresas: list[dict]) -> None:
     with a1:
         if st.button("📦 Preparar ZIP (XML + PDF)", key="nfse_zip_prep"):
             arqs = banco.arquivos(escritorio_id, [(n["cnpj_empresa"], n["chave"]) for n in lista])
-            st.session_state["nfse_zip"] = (comp, relatorios.montar_zip(lista, arqs, mapa, comp))
+            st.session_state["nfse_zip"] = ((comp, papel, tuple(escolha)),
+                                             relatorios.montar_zip(lista, arqs, mapa, comp,
+                                                                   separar_por_tipo=papel == "Todas"))
         z = st.session_state.get("nfse_zip")
-        if z and z[0] == comp:
-            st.download_button("⬇️ Baixar ZIP", z[1], file_name=f"NFS-e {nome_comp}.zip", mime="application/zip")
+        if z and z[0] == (comp, papel, tuple(escolha)):
+            sufixo = "" if papel == "Todas" else f" {papel}"
+            st.download_button("⬇️ Baixar ZIP", z[1], file_name=f"NFS-e {nome_comp}{sufixo}.zip",
+                               mime="application/zip")
     with a2:
         st.download_button(
             "📊 Exportar Excel (totais, NBS, cTribNac, regime, alertas)",

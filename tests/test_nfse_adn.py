@@ -200,6 +200,15 @@ def test_zip_em_pastas():
                      f"21-/102026/RECEBIDAS/22_{CH2}.xml"]
 
 
+def test_zip_so_emitidas_ou_so_recebidas_separa_xml_e_pdf():
+    notas = [_linha(CH1, "EMITIDA"), _linha(CH3, "EMITIDA")]
+    arqs = {(EMPRESA, CH1): (b"<x/>", b"%PDF"), (EMPRESA, CH3): (b"<z/>", b"%PDF")}
+    z = zipfile.ZipFile(io.BytesIO(relatorios.montar_zip(notas, arqs, {EMPRESA: {"codigo": "21"}}, "10/2026",
+                                                         separar_por_tipo=False)))
+    assert sorted(z.namelist()) == [f"21-/102026/PDF/11_{CH1}.pdf", f"21-/102026/PDF/33_{CH3}.pdf",
+                                    f"21-/102026/XML/11_{CH1}.xml", f"21-/102026/XML/33_{CH3}.xml"]
+
+
 # ---------------------------------------------------------------------------
 # banco + sincronização (Postgres de teste)
 # ---------------------------------------------------------------------------

@@ -23,8 +23,12 @@ def pasta_empresa(empresa: dict) -> str:
     return f"{codigo}-" if codigo else _limpo(empresa.get("cnpj") or "sem-codigo")
 
 
-def montar_zip(notas: list[dict], arquivos: dict, empresas: dict, competencia: str) -> bytes:
-    """<código - empresa>/<MMAAAA>/EMITIDAS|RECEBIDAS/<número>_<chave>.xml e .pdf."""
+def montar_zip(notas: list[dict], arquivos: dict, empresas: dict, competencia: str,
+               separar_por_tipo: bool = True) -> bytes:
+    """Emitidas e recebidas juntas (separar_por_tipo=True):
+    <código->/<MMAAAA>/EMITIDAS|RECEBIDAS/<número>_<chave>.xml e .pdf.
+    Só um tipo (False): <código->/<MMAAAA>/XML/<número>_<chave>.xml e
+    <código->/<MMAAAA>/PDF/<número>_<chave>.pdf."""
     comp = competencia.replace("/", "")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -33,10 +37,17 @@ def montar_zip(notas: list[dict], arquivos: dict, empresas: dict, competencia: s
             if xml is None:
                 continue
             emp = empresas.get(n["cnpj_empresa"], {"cnpj": n["cnpj_empresa"]})
-            base = f"{pasta_empresa(emp)}/{comp}/{PAPEL_PASTA.get(n['papel'], n['papel'])}/{n['numero'] or 'sem-numero'}_{n['chave']}"
-            zf.writestr(base + ".xml", xml)
-            if pdf:
-                zf.writestr(base + ".pdf", pdf)
+            pasta = f"{pasta_empresa(emp)}/{comp}"
+            nome = f"{n['numero'] or 'sem-numero'}_{n['chave']}"
+            if separar_por_tipo:
+                base = f"{pasta}/{PAPEL_PASTA.get(n['papel'], n['papel'])}/{nome}"
+                zf.writestr(base + ".xml", xml)
+                if pdf:
+                    zf.writestr(base + ".pdf", pdf)
+            else:
+                zf.writestr(f"{pasta}/XML/{nome}.xml", xml)
+                if pdf:
+                    zf.writestr(f"{pasta}/PDF/{nome}.pdf", pdf)
     return buf.getvalue()
 
 
