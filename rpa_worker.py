@@ -26,6 +26,7 @@ from playwright.sync_api import sync_playwright
 
 import auth
 from rpa import core, registry
+from rpa.juceg import tarefa as juceg
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("rpa_worker")
@@ -43,6 +44,11 @@ INTERVALO_POLLING_S = 15
 _MODULOS_PERMITIDOS = [
     m.strip() for m in os.environ.get("WORKER_MODULOS", "").split(",") if m.strip()
 ] or None
+
+# Consulta da JUCEG com o certificado do escritório (rpa/juceg/tarefa.py):
+# roda quando a fila está vazia, se este worker pega todos os módulos ou se
+# "juceg_acompanhamento" está em WORKER_MODULOS.
+_JUCEG_LIGADO = _MODULOS_PERMITIDOS is None or juceg.MODULO in _MODULOS_PERMITIDOS
 
 # RPA_SALVAR_EM_DISCO=1 (opcional): além de gravar no banco, grava os
 # arquivos que o módulo devolver em resultado["arquivos"] ({caminho
@@ -220,6 +226,11 @@ def loop_principal() -> None:
                         core.atualizar_empresa(empresa["id"], status=core.STATUS_ERRO, erro=str(exc))
                 core.marcar_execucao_concluida(execucao["id"], competencia="", status=core.STATUS_ERRO)
         else:
+            if _JUCEG_LIGADO:
+                try:
+                    juceg.rodar_pendentes(lambda pw: _abrir_navegador(pw, {}))
+                except Exception:
+                    log.exception("JUCEG: consulta no portal falhou")
             time.sleep(INTERVALO_POLLING_S)
 
 

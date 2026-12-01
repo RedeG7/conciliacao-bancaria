@@ -38,8 +38,16 @@ import minuta_layout
 
 # Versão do app, mostrada na tela. A cada atualização: suba VERSAO e
 # acrescente a entrada no topo de NOVIDADES (o teste confere que batem).
-VERSAO = "2.1"
+VERSAO = "2.2"
 NOVIDADES = [
+    ("2.2", "01/12/2026", [
+        "Acompanhamento automático na JUCEG: todo dia o Hub consulta os processos protocolados e, quando a situação "
+        "muda (em análise, exigência, indeferido, deferido), registra o andamento e muda a etapa sozinho.",
+        "Dois caminhos em Configurações › Acompanhamento automático na JUCEG: o robô do servidor entra no portal com "
+        "o certificado digital A1 do escritório (com o botão Testar agora e o print do que ele viu) e a leitura dos "
+        "e-mails de aviso do portal.",
+        "A última situação lida aparece em Protocolos e na aba do portal de cada processo.",
+    ]),
     ("2.1", "27/11/2026", [
         "Nova etapa \"Pronto para protocolar\", entre Em elaboração e Protocolado: a minuta está pronta e falta "
         "lançar no portal.",

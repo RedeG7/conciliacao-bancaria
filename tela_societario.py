@@ -16,6 +16,7 @@ import streamlit.components.v1 as components
 
 import auth
 import clientes
+import soc_acompanhamento as acomp
 import societario as so
 
 _COR_NIVEL = {so.CRITICO: "#ef4444", so.ATENCAO: "#f59e0b", so.INFO: "#3b82f6"}
@@ -709,6 +710,7 @@ def _aba_portal(esc: str, usuario: str, p: dict, portal: str) -> None:
     ficha = so.ultima_ficha(esc, pid)
     if ficha:
         _mostrar_ficha(p, ficha)
+    _leituras_juceg(esc, p)
 
     if p["etapa"] in (so.A_INICIAR, so.EM_ELABORACAO, so.PRONTO_PROTOCOLAR):
         with st.form(f"soc_prot_{pid}", border=True):
@@ -722,6 +724,24 @@ def _aba_portal(esc: str, usuario: str, p: dict, portal: str) -> None:
                 else:
                     _recarregar()
                     st.rerun()
+
+
+def _leituras_juceg(esc: str, p: dict) -> None:
+    eventos = acomp.listar_eventos(esc, p["id"], limite=30)
+    if not eventos:
+        return
+    with st.expander(f"Acompanhamento automático na JUCEG ({len(eventos)} leitura(s))"):
+        for ev in eventos:
+            st.markdown(_chip(acomp.SITUACOES[ev["situacao"]], "#14b8a6")
+                        + f" <span class='soc-muted'>{so.data_br(ev['criado_em'])} · "
+                        f"{_e(acomp.FONTES.get(ev['fonte'], ev['fonte']))}"
+                        + (" · mudou a etapa" if ev.get("mudou_etapa") else "")
+                        + (f" · {_e(ev['assunto'])}" if ev.get("assunto") else "") + "</span>",
+                        unsafe_allow_html=True)
+            if ev.get("resumo"):
+                st.caption(ev["resumo"])
+            if ev.get("texto") and st.toggle("Ver o texto lido", key=f"soc_acev_{ev['id']}"):
+                st.code(ev["texto"], language=None, wrap_lines=True)
 
 
 def _mostrar_ficha(p: dict, ficha: dict) -> None:
@@ -1311,6 +1331,14 @@ def _protocolos(esc: str, usuario: str) -> None:
            ("Verificar hoje", len(verif), "#f59e0b"), ("Em exigência", len(exig), "#ef4444")])
     st.caption(f"Sem data marcada, o protocolado deve ser verificado a cada {rg['protocolado_dias_uteis']} dia(s) "
                "útil(eis) depois da última movimentação (ajustável em Configurações).")
+    acfg = acomp.obter_config(esc)
+    if acfg.get("portal_ativo") or acfg.get("email_ativo"):
+        fontes = [n for ligado, n in ((acfg.get("portal_ativo"), f"portal com o certificado, às {acfg['portal_hora']}h"),
+                                      (acfg.get("email_ativo"), f"e-mail, às {acfg['hora']}h")) if ligado]
+        st.caption("Acompanhamento automático na JUCEG ligado: " + "; ".join(fontes) + ".")
+    else:
+        st.caption("Dica: em Configurações › Acompanhamento automático na JUCEG o Hub consulta os protocolos todo dia.")
+    leituras = acomp.ultimas_leituras(esc)
     for x in lista:
         if x["etapa"] == so.EM_EXIGENCIA:
             situ = _chip("Responder exigência", "#ef4444")
@@ -1318,6 +1346,10 @@ def _protocolos(esc: str, usuario: str) -> None:
             situ = _chip("Verificar hoje", "#f59e0b")
         else:
             situ = _chip(f"Verificar em {so.data_br(x['verificar_em'])}", "#94a3b8")
+        lido = leituras.get(x["id"])
+        if lido:
+            situ += _chip(f"JUCEG: {acomp.SITUACOES[lido['situacao']]} · lido {so.data_br(lido['criado_em'])}",
+                          "#14b8a6")
         with st.container(border=True):
             c1, c2 = st.columns([5, 1])
             c1.markdown(
@@ -1742,6 +1774,151 @@ def _config_modelos(esc: str, usuario: str) -> None:
     st.divider()
 
 
+def _quando(valor) -> str:
+    return valor.astimezone(so.FUSO).strftime("%d/%m/%Y %H:%M") if valor else "—"
+
+
+def _config_acompanhamento(esc: str, usuario: str) -> None:
+    st.markdown("**Acompanhamento automático na JUCEG**")
+    st.caption("Todo dia o Hub olha os processos Pronto para protocolar, Protocolado, Em análise e Em exigência que têm "
+               "número de protocolo. Quando a situação muda, registra o andamento e muda a etapa sozinho (exigência e "
+               "indeferimento → Em exigência; em análise → Em análise; deferido/registrado → Concluído).")
+    try:
+        acomp.processar_fila(esc)  # telas que o robô já leu e a API ainda não classificou
+    except Exception:  # noqa: BLE001 - a API faz de novo em 1 minuto
+        pass
+    cfg = acomp.obter_config(esc)
+
+    # --- portal com o certificado A1
+    with st.container(border=True):
+        st.markdown("**1. Portal do Empreendedor Goiano com o certificado digital do escritório**")
+        st.caption("O robô do servidor entra no gov.br com o certificado A1 (o mesmo arquivo .pfx que vocês usam no "
+                   "computador), abre o acompanhamento de cada protocolo e lê a situação. O certificado e a senha "
+                   "ficam guardados cifrados no Hub e só o robô os usa. Nada é alterado no portal: só leitura.")
+        cert = acomp.certificado_salvo(esc)
+        if cert:
+            st.success(f"Certificado salvo: {cert['titular']} (por {cert.get('atualizado_por') or '—'} em "
+                       f"{so.data_br(cert['atualizado_em'])}).")
+        with st.form("soc_acomp_cert", clear_on_submit=True):
+            arq = st.file_uploader("Certificado A1 (.pfx ou .p12)", type=["pfx", "p12"])
+            senha = st.text_input("Senha do certificado", type="password")
+            if st.form_submit_button("Trocar certificado" if cert else "Salvar certificado", type="primary"):
+                if not arq or not senha:
+                    st.error("Escolha o arquivo e digite a senha do certificado.")
+                else:
+                    try:
+                        info = acomp.salvar_certificado(esc, usuario, arq.getvalue(), senha)
+                    except ValueError as exc:
+                        st.error(str(exc))
+                    else:
+                        st.success(f"Certificado de {info['titular']} salvo (vale até {so.data_br(info['validade'])}).")
+                        st.rerun()
+        if cert:
+            with st.form("soc_acomp_portal"):
+                c1, c2 = st.columns([2, 1])
+                ativo = c1.toggle("Consultar o portal todo dia", value=bool(cfg.get("portal_ativo")))
+                hora = c2.number_input("A partir de (hora)", 0, 23, int(cfg.get("portal_hora") or 7))
+                if st.form_submit_button("Salvar"):
+                    try:
+                        acomp.salvar_config_portal(esc, usuario, ativo=ativo, hora=int(hora))
+                    except ValueError as exc:
+                        st.error(str(exc))
+                    else:
+                        st.success("Salvo.")
+                        st.rerun()
+            c1, c2, c3 = st.columns(3)
+            if c1.button("Testar agora", key="soc_acomp_testar", type="primary", icon=":material/play_arrow:",
+                         use_container_width=True):
+                acomp.pedir_consulta_portal(esc)
+                st.rerun()
+            if c2.button("Atualizar", key="soc_acomp_atu", icon=":material/refresh:", use_container_width=True):
+                st.rerun()
+            if c3.button("Remover certificado", key="soc_acomp_rm", icon=":material/delete:",
+                         use_container_width=True):
+                acomp.remover_certificado(esc)
+                st.rerun()
+            pedido, ultima = cfg.get("portal_pedido_em"), cfg.get("portal_ultima")
+            if pedido and (not ultima or pedido > ultima):
+                st.info(f"Consulta pedida às {_quando(pedido)}: o robô começa em até 1 minuto (se não estiver rodando "
+                        "outra automação). Clique em Atualizar para ver o resultado.")
+            if ultima:
+                st.markdown(f"Última consulta: **{_quando(ultima)}** · {_e(cfg.get('portal_resultado') or '')}")
+            if cfg.get("portal_erro"):
+                st.error(cfg["portal_erro"])
+            if cfg.get("tem_print") or cfg.get("portal_texto"):
+                with st.expander("O que o robô viu na última consulta"):
+                    png = acomp.print_do_portal(esc) if cfg.get("tem_print") else None
+                    if png:
+                        st.image(png)
+                    if cfg.get("portal_texto"):
+                        st.code(cfg["portal_texto"], language=None, wrap_lines=True)
+
+    # --- e-mail
+    with st.container(border=True):
+        st.markdown("**2. E-mail que recebe os avisos do portal**")
+        st.caption("O portal manda as mudanças do processo para o e-mail do solicitante. O Hub lê essa caixa uma vez "
+                   "por dia (só leitura: não marca nada como lido nem apaga), acha o processo pelo número do protocolo "
+                   "e registra a situação. No Gmail/Outlook use uma senha de app.")
+        with st.form("soc_acomp_email"):
+            ativo = st.toggle("Ler os e-mails todo dia", value=bool(cfg.get("email_ativo")))
+            c1, c2, c3 = st.columns([2, 1, 1])
+            host = c1.text_input("Servidor IMAP", value=cfg.get("imap_host") or "", placeholder="imap.gmail.com")
+            porta = c2.number_input("Porta", 1, 65535, int(cfg.get("imap_porta") or 993))
+            hora = c3.number_input("A partir de (hora)", 0, 23, int(cfg.get("hora") or 7))
+            c1, c2 = st.columns(2)
+            usuario_imap = c1.text_input("E-mail", value=cfg.get("imap_usuario") or "")
+            senha = c2.text_input("Senha" + (" (em branco mantém a salva)" if cfg.get("senha_salva") else ""),
+                                  type="password")
+            c1, c2 = st.columns(2)
+            pasta = c1.text_input("Pasta", value=cfg.get("imap_pasta") or "INBOX")
+            filtro = c2.text_input("Remetente/assunto contém (separado por vírgula)", value=cfg.get("filtro") or "")
+            b1, b2 = st.columns(2)
+            salvar = b1.form_submit_button("Salvar", type="primary")
+            testar = b2.form_submit_button("Testar conexão")
+        if salvar:
+            try:
+                acomp.salvar_config(esc, usuario, email_ativo=ativo, imap_host=host, imap_usuario=usuario_imap,
+                                    senha=senha, imap_porta=int(porta), imap_pasta=pasta, filtro=filtro,
+                                    hora=int(hora))
+            except ValueError as exc:
+                st.error(str(exc))
+            else:
+                st.success("Salvo.")
+        if testar:
+            teste = {"imap_host": host.strip(), "imap_usuario": usuario_imap.strip(), "imap_porta": int(porta),
+                     "imap_pasta": pasta.strip() or "INBOX"}
+            with st.spinner("Conectando…"):
+                try:
+                    st.success(acomp.testar_conexao(teste, senha, esc))
+                except ValueError as exc:
+                    st.error(str(exc))
+        if cfg.get("ultima_leitura") or cfg.get("ultimo_erro"):
+            st.markdown(f"Última leitura: **{_quando(cfg.get('ultima_leitura'))}** · "
+                        f"{_e(cfg.get('ultimo_resultado') or '')}")
+            if cfg.get("ultimo_erro"):
+                st.error(cfg["ultimo_erro"])
+        if cfg.get("email_ativo") and st.button("Ler os e-mails agora", key="soc_acomp_ler"):
+            with st.spinner("Lendo a caixa…"):
+                try:
+                    r = acomp.ler_emails(esc)
+                except Exception as exc:  # noqa: BLE001
+                    st.error(acomp._mensagem_erro(exc))
+                else:
+                    st.success(f"{r['lidas']} e-mail(s) lido(s), {r['do_registro']} do registro, "
+                               f"{r['andamentos']} andamento(s) registrado(s).")
+                    _recarregar()
+
+    eventos = acomp.listar_eventos(esc, limite=30)
+    if eventos:
+        with st.expander(f"Últimas leituras ({len(eventos)})"):
+            for ev in eventos:
+                st.markdown(f"**{_e(ev['numero'])}** · {_e(ev['empresa_nome'])} · protocolo {_e(ev['protocolo'])} "
+                            + _chip(acomp.SITUACOES[ev["situacao"]], "#14b8a6")
+                            + f" <span class='soc-muted'>{_quando(ev['criado_em'])} · "
+                            f"{_e(acomp.FONTES.get(ev['fonte'], ev['fonte']))}</span>", unsafe_allow_html=True)
+    st.divider()
+
+
 def _configuracoes(esc: str, usuario: str) -> None:
     rg = so.obter_regras(esc)
     st.caption("Intervalos dos alertas automáticos e dos avisos. Valem para todo o escritório.")
@@ -1762,6 +1939,7 @@ def _configuracoes(esc: str, usuario: str) -> None:
                 _recarregar()
                 st.success("Configuração salva.")
     _config_modelos(esc, usuario)
+    _config_acompanhamento(esc, usuario)
     st.markdown("**Assistente IA**")
     if so.chave_claude(esc):
         st.success("Chave da Claude configurada (a mesma de Administração › Integrações › IA).")
