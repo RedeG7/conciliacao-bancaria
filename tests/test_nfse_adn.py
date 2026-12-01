@@ -318,3 +318,34 @@ def test_sincronizar_busca_clientes_do_hub_e_separa_sem_procuracao(banco_nfse, m
     # enviar na planilha devolve
     banco.salvar_empresas("esc-a", [{"cnpj": OUTRA, "codigo": "40", "razao_social": "Mercado Beta"}])
     assert len(banco.listar_empresas("esc-a")) == 2
+
+
+def test_sincronizacao_automatica_a_cada_15_minutos(banco_nfse, monkeypatch):
+    import auth
+    from rpa import core as rpa_core
+    banco = banco_nfse
+    monkeypatch.setattr(rpa_core, "tem_credencial", lambda esc, sis: esc == "esc-a")
+    rodou = []
+    monkeypatch.setattr(banco, "sincronizar", lambda esc, cnpjs, log_fn: rodou.append(esc) or
+                        {"novos": 0, "erros": 0, "sem_procuracao": 0, "pdfs": 0})
+
+    # sem a primeira sincronização (manual), nada roda sozinho
+    assert banco.sincronizar_automaticos() == 0 and banco.proxima_automatica("esc-a") is None
+
+    assert banco.iniciar_sincronizacao("esc-a", "dp_user", em_segundo_plano=False)
+    assert rodou == ["esc-a"] and banco.situacao_sync("esc-a")["status"] == "CONCLUIDO"
+    assert banco.sincronizar_automaticos() == 0  # ainda não deu 15 minutos
+
+    with auth.conectar() as conn:
+        conn.execute("UPDATE nfse_sync SET iniciado_em = now() - interval '16 minutes'")
+        conn.commit()
+    assert banco.sincronizar_automaticos() == 1 and rodou == ["esc-a", "esc-a"]
+    s = banco.situacao_sync("esc-a")
+    assert s["pedido_por"] == banco.USUARIO_AUTO and s["status"] == "CONCLUIDO"
+
+    # rodando agora: não começa outra
+    with auth.conectar() as conn:
+        conn.execute("UPDATE nfse_sync SET status = 'RODANDO', iniciado_em = now() - interval '20 minutes', "
+                     "atualizado_em = now()")
+        conn.commit()
+    assert banco.sincronizar_automaticos() == 0

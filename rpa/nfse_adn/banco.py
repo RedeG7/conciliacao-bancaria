@@ -373,8 +373,10 @@ def situacao_sync(escritorio_id: str) -> Optional[dict]:
         """, (escritorio_id,)).fetchone()
 
 
-def iniciar_sincronizacao(escritorio_id: str, usuario: str, cnpjs: Optional[list[str]] = None) -> bool:
-    """Dispara a sincronização numa thread. False se já há uma rodando."""
+def iniciar_sincronizacao(escritorio_id: str, usuario: str, cnpjs: Optional[list[str]] = None,
+                          em_segundo_plano: bool = True) -> bool:
+    """Dispara a sincronização (numa thread, ou aqui mesmo com
+    em_segundo_plano=False). False se já há uma rodando."""
     with auth.conectar() as conn:
         atual = conn.execute(
             "SELECT status, EXTRACT(EPOCH FROM now() - atualizado_em)::int AS parado_ha FROM nfse_sync "
@@ -412,7 +414,10 @@ def iniciar_sincronizacao(escritorio_id: str, usuario: str, cnpjs: Optional[list
                          (status, escritorio_id))
             conn.commit()
 
-    threading.Thread(target=_rodar, name=f"nfse-sync-{escritorio_id}", daemon=True).start()
+    if em_segundo_plano:
+        threading.Thread(target=_rodar, name=f"nfse-sync-{escritorio_id}", daemon=True).start()
+    else:
+        _rodar()
     return True
 
 
@@ -482,3 +487,48 @@ def tem_notas(escritorio_id: str) -> bool:
 
 def esperar(segundos: float) -> None:  # pragma: no cover - separado pra teste
     time.sleep(segundos)
+
+
+# ---------------------------------------------------------------------------
+# Sincronização automática (laço na API, ver api.py)
+# ---------------------------------------------------------------------------
+
+INTERVALO_AUTO_S = 15 * 60
+USUARIO_AUTO = "automático (a cada 15 min)"
+
+
+def escritorios_para_sincronizar() -> list[str]:
+    """Escritórios que já sincronizaram uma vez, têm o certificado cadastrado
+    e cuja última sincronização começou há 15 minutos ou mais (e não está
+    rodando)."""
+    with auth.conectar() as conn:
+        linhas = conn.execute("""
+            SELECT escritorio_id FROM nfse_sync
+            WHERE iniciado_em <= now() - make_interval(secs => %s)
+              AND (status <> 'RODANDO' OR atualizado_em <= now() - make_interval(secs => %s))
+            ORDER BY iniciado_em
+        """, (INTERVALO_AUTO_S, TRAVA_EXPIRA_S)).fetchall()
+    return [l["escritorio_id"] for l in linhas if rpa_core.tem_credencial(l["escritorio_id"], SISTEMA_CERTIFICADO)]
+
+
+def sincronizar_automaticos() -> int:
+    """Uma rodada do laço: sincroniza, um de cada vez, os escritórios
+    vencidos. Devolve quantos rodaram."""
+    garantir_schema()
+    feitos = 0
+    for esc in escritorios_para_sincronizar():
+        try:
+            if iniciar_sincronizacao(esc, USUARIO_AUTO, em_segundo_plano=False):
+                feitos += 1
+        except Exception:  # um escritório com problema não para os outros
+            log.exception("sincronização automática NFS-e %s", esc)
+    return feitos
+
+
+def proxima_automatica(escritorio_id: str):
+    """Quando roda a próxima sincronização automática (None se ainda não
+    houve a primeira)."""
+    with auth.conectar() as conn:
+        r = conn.execute("SELECT iniciado_em + make_interval(secs => %s) AS prox FROM nfse_sync WHERE escritorio_id = %s",
+                         (INTERVALO_AUTO_S, escritorio_id)).fetchone()
+    return r["prox"] if r else None

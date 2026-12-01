@@ -120,6 +120,11 @@ def _bloco_empresas(escritorio_id: str) -> list[dict]:
     return empresas
 
 
+def _hora_local(quando):
+    from zoneinfo import ZoneInfo
+    return quando.astimezone(ZoneInfo("America/Sao_Paulo"))
+
+
 def _bloco_sincronizar(escritorio_id: str, usuario: str, empresas: list[dict], tem_cert: bool) -> None:
     st.subheader("3. Baixar notas do ADN")
     sync = banco.situacao_sync(escritorio_id)
@@ -132,9 +137,13 @@ def _bloco_sincronizar(escritorio_id: str, usuario: str, empresas: list[dict], t
             st.caption("Nenhuma sincronização ainda.")
             return
         rot = {"RODANDO": "🔄 Baixando…", "CONCLUIDO": "✅ Concluído", "ERRO": "⚠️ Terminou com erro"}
-        st.caption(f"{rot.get(s['status'], s['status'])} · iniciado em {s['iniciado_em']:%d/%m/%Y %H:%M} "
+        st.caption(f"{rot.get(s['status'], s['status'])} · iniciado em {_hora_local(s['iniciado_em']):%d/%m/%Y %H:%M} "
                    f"por {s['pedido_por']}")
         st.code(s["mensagem"] or "", language=None)
+        prox = banco.proxima_automatica(escritorio_id)
+        if prox and s["status"] != "RODANDO":
+            st.caption(f"⏱️ Sincroniza sozinho a cada 15 minutos · próxima por volta de "
+                       f"{_hora_local(prox):%d/%m %H:%M}")
         if s["status"] != "RODANDO" and rodando:
             st.rerun()
 
@@ -145,7 +154,7 @@ def _bloco_sincronizar(escritorio_id: str, usuario: str, empresas: list[dict], t
             st.rerun()
         else:
             st.info("Já há uma sincronização em andamento.")
-    c2.caption("Busca sozinho todos os clientes do cadastro do Hub que têm CNPJ, além das empresas da planilha, "
+    c2.caption("Depois da primeira vez, sincroniza sozinho a cada 15 minutos. Busca sozinho todos os clientes do cadastro do Hub que têm CNPJ, além das empresas da planilha, "
                "e testa no ADN quais deram procuração ao certificado do escritório. "
                "Baixa só o que é novo desde a última vez (por NSU): notas "
                "emitidas, recebidas e eventos (cancelamento, substituição, manifestação). A primeira vez pode "

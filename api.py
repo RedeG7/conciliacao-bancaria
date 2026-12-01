@@ -67,6 +67,7 @@ def _startup() -> None:
     obrigacoes.garantir_schema()
     _iniciar_sinc_canais()
     _iniciar_sinc_obrigacoes()
+    _iniciar_sinc_nfse()
 
 
 # Admissões: o Acessórias não avisa quando chega solicitação (sem webhook),
@@ -107,6 +108,28 @@ def _laco_sinc_obrigacoes() -> None:
 def _iniciar_sinc_obrigacoes() -> None:
     if _OBR_INTERVALO_S > 0:
         threading.Thread(target=_laco_sinc_obrigacoes, name="obrigacoes-sinc", daemon=True).start()
+
+
+# NFS-e Nacional (ADN): depois da primeira sincronização feita na tela, o
+# escritório passa a sincronizar sozinho a cada 15 minutos (ver
+# rpa/nfse_adn/banco.py). O laço olha a cada minuto quem está vencido.
+# NFSE_ADN_AUTO_VERIFICA_S=0 desliga (os testes desligam).
+_NFSE_VERIFICA_S = int(os.environ.get("NFSE_ADN_AUTO_VERIFICA_S", "60") or 0)
+
+
+def _laco_sinc_nfse() -> None:
+    from rpa.nfse_adn import banco as nfse_banco
+    while True:
+        time.sleep(_NFSE_VERIFICA_S)
+        try:
+            nfse_banco.sincronizar_automaticos()
+        except Exception as e:  # noqa: BLE001 - o laço nunca pode morrer
+            print(f"[nfse-adn] sincronização automática falhou: {type(e).__name__}", flush=True)
+
+
+def _iniciar_sinc_nfse() -> None:
+    if _NFSE_VERIFICA_S > 0:
+        threading.Thread(target=_laco_sinc_nfse, name="nfse-adn-sinc", daemon=True).start()
 
 
 # ---------------------------------------------------------------------------
