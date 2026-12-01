@@ -530,7 +530,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         username,
         name,
         email,
-        role
+        // Super Admin não é rebaixado por esta tela (o formulário de edição
+        // não tem essa opção e acabava trocando o perfil sem querer)
+        role: existingUser.role === 'super_admin' ? 'super_admin' : role
       };
       
       if (isActive !== undefined) userData.isActive = isActive;

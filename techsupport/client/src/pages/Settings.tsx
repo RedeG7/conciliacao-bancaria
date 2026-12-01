@@ -2404,6 +2404,9 @@ export default function Settings() {
                   <SelectValue placeholder="Selecione" />
                 </SelectTrigger>
                 <SelectContent>
+                  {editUserForm.role === "super_admin" && (
+                    <SelectItem value="super_admin">Super Admin</SelectItem>
+                  )}
                   <SelectItem value="admin">Administrador</SelectItem>
                   <SelectItem value="support">Suporte</SelectItem>
                   <SelectItem value="client">Portal do Cliente</SelectItem>
