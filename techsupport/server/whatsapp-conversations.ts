@@ -26,6 +26,16 @@ export async function mergeWhatsAppConversations(fromPhone: string, toPhone: str
     const withTicket = from.rows.find((r: any) => r.ticket_id);
     const withClient = from.rows.find((r: any) => r.client_id);
     const lastAt = from.rows.reduce((a: any, r: any) => (r.last_message_at > a ? r.last_message_at : a), target.last_message_at);
+    // a mesma mensagem pode estar nas duas conversas: fica uma só
+    await client.query(
+      `DELETE FROM whatsapp_messages m WHERE m.conversation_id = ANY($2)
+         AND EXISTS (SELECT 1 FROM whatsapp_messages t WHERE t.conversation_id = $1 AND t.message_id = m.message_id)`,
+      [target.id, ids]);
+    await client.query(
+      `DELETE FROM whatsapp_messages a USING whatsapp_messages b
+        WHERE a.conversation_id = ANY($1) AND b.conversation_id = ANY($1)
+          AND a.message_id = b.message_id AND a.id > b.id`,
+      [ids]);
     await client.query('UPDATE whatsapp_messages SET conversation_id = $1, phone_number = $2 WHERE conversation_id = ANY($3)', [target.id, toPhone, ids]);
     await client.query('UPDATE service_ratings SET conversation_id = $1 WHERE conversation_id = ANY($2)', [target.id, ids]);
     await client.query(

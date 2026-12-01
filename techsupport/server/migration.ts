@@ -11,6 +11,14 @@ async function createTables() {
   await pool.query(
     'ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS tenant_id INTEGER'
   );
+  // mensagem gravada duas vezes (no envio e no eco do WhatsApp): apaga as
+  // repetidas e impede de novo (o "ON CONFLICT DO NOTHING" passa a valer)
+  await pool.query(`
+    DELETE FROM whatsapp_messages a USING whatsapp_messages b
+     WHERE a.conversation_id = b.conversation_id AND a.message_id = b.message_id AND a.id > b.id`);
+  await pool.query(
+    'CREATE UNIQUE INDEX IF NOT EXISTS whatsapp_messages_conversation_message_uniq ON whatsapp_messages (conversation_id, message_id)'
+  );
   const merged = await mergeLidGhostConversations();
   if (merged) console.log(`Conversas duplicadas do WhatsApp juntadas: ${merged}`);
   return true;

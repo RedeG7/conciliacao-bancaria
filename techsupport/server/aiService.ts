@@ -29,7 +29,16 @@ const HUMANIZED_STYLE = `COMO CONVERSAR:
 - Mensagens curtas, como no WhatsApp: no máximo 2 parágrafos pequenos, sem listas longas nem textos formais
 - Faça uma pergunta por vez
 - Use no máximo um emoji por mensagem, e só quando combinar com o momento
-- Nunca invente informação: se não souber, diga que vai verificar com um técnico`;
+- Nunca invente informação: se não souber, diga que vai verificar com um técnico
+- Formatação do WhatsApp: negrito com UM asterisco (*assim*); nunca use ** nem títulos com #`;
+
+// WhatsApp não entende Markdown: **negrito** vira *negrito* e "# título" vira texto
+function toWhatsAppFormatting(text: string): string {
+  return text
+    .replace(/\*\*(.+?)\*\*/g, "*$1*")
+    .replace(/__(.+?)__/g, "_$1_")
+    .replace(/^#{1,6}\s+/gm, "");
+}
 
 const TOOLS: AITool[] = [
   {
@@ -266,7 +275,7 @@ REGRAS:
     let newClientId = identifiedClientId;
     let newClientName = identifiedClientName;
 
-    const reply = await runAI(config, {
+    const rawReply = await runAI(config, {
       system: withCustomPrompt(systemPrompt, config.customPrompt),
       history: context.history,
       userMessage,
@@ -292,6 +301,7 @@ REGRAS:
         );
       },
     });
+    const reply = toWhatsAppFormatting(rawReply);
 
     return {
       reply,
