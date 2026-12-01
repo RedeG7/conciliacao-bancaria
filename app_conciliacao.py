@@ -38,6 +38,8 @@ import calculadora_rtc_sn
 import gerador_danfse
 import obrigacoes
 import tela_obrigacoes
+import tela_nfse_adn
+from rpa.nfse_adn import banco as nfse_banco
 import societario
 import tela_societario
 import json
@@ -115,6 +117,7 @@ def _garantir_schema_extra() -> bool:
     admissoes_canais.garantir_schema()
     obrigacoes.garantir_schema()
     societario.garantir_schema()
+    nfse_banco.garantir_schema()
     return True
 
 
@@ -1891,6 +1894,40 @@ def _tela_rpa_manual(modulo_id: str, modulo_info: dict, escritorio_id: str, usua
                     if cols[6].button("✔️", key=f"concluir_manual_{empresa['id']}", help="Marcar como feito"):
                         rpa_core.marcar_empresa_status(empresa["id"], rpa_core.STATUS_CONCLUIDO)
                         st.rerun()
+            _conferencia_nfse_adn(escritorio_id, execucao, empresas_exec)
+
+
+def _conferencia_nfse_adn(escritorio_id: str, execucao: dict, empresas_exec: list[dict]) -> None:
+    """Na lista do REST/DMS: totais da NFS-e Nacional (ADN) de cada empresa na
+    competência da execução, pra conferir com a DMS da prefeitura. Só aparece
+    se o escritório já baixou notas no app NFS-e Nacional (ADN)."""
+    competencia = execucao.get("competencia") or ""
+    try:
+        if not competencia or not nfse_banco.tem_notas(escritorio_id):
+            return
+        cnpjs = sorted({re.sub(r"\D", "", e.get("cnpj_cpf") or "") for e in empresas_exec})
+        resumo = nfse_banco.resumo_por_cnpj(escritorio_id, cnpjs, competencia)
+    except Exception:
+        return
+    st.markdown(f"**Conferência com a NFS-e Nacional (ADN) — {competencia}**")
+    def _m(v):
+        return f"R$ {v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    vistos, linhas = set(), []
+    for e in empresas_exec:
+        cnpj = re.sub(r"\D", "", e.get("cnpj_cpf") or "")
+        if not cnpj or cnpj in vistos:
+            continue
+        vistos.add(cnpj)
+        r = resumo.get(cnpj)
+        linhas.append({
+            "Código": e["codigo"], "CNPJ": e["cnpj_cpf"],
+            "Prestadas (ADN)": r["emitidas"] if r else 0, "Valor prestadas": _m(r["valor_emitidas"]) if r else "—",
+            "Tomadas (ADN)": r["recebidas"] if r else 0, "Valor tomadas": _m(r["valor_recebidas"]) if r else "—",
+            "Canceladas/substituídas": r["canceladas"] if r else 0,
+        })
+    st.dataframe(linhas, use_container_width=True, hide_index=True)
+    st.caption("Notas baixadas no app 🧾 NFS-e Nacional (ADN). Sem notas = empresa sem NFS-e nacional no mês "
+               "ou ainda não sincronizada.")
 
 
 _STATUS_NFGO = {
@@ -2555,6 +2592,7 @@ def _tela_rpa_hub(modulos: list | None = None, titulo: str = "Hub de RPAs", icon
                                 st.image(bytes(empresa["screenshot_erro"]))
                     else:
                         cols[4].write("—")
+                _conferencia_nfse_adn(escritorio_id, execucao, empresas_exec)
 
     _lista_execucoes()
 
@@ -2620,6 +2658,15 @@ _APPS_HOME = [
         "descricao": "CBS e IBS do optante pelo Simples pela calculadora oficial da Receita Federal (LC 214/2025).",
         "departamento": "Fiscal",
         "tela": "calculadora_rtc_sn",
+        "grupo": "rpa_fiscal",
+    },
+    {
+        "id": "nfse_adn",
+        "icone": "🧾",
+        "titulo": "NFS-e Nacional (ADN)",
+        "descricao": "Baixa as NFS-e emitidas e recebidas das empresas no Ambiente de Dados Nacional, com XML, PDF e Excel.",
+        "departamento": "Fiscal",
+        "tela": "nfse_adn",
         "grupo": "rpa_fiscal",
     },
     {
@@ -2936,7 +2983,7 @@ def _iniciais(nome: str) -> str:
     return (partes[0][0] + partes[-1][0]).upper()
 
 
-_TELAS_APPS = {"conciliacao", "obrigacoes", "societario", "rpa_fiscal", "rpa_hub", "rpa_nfgo", "calculadora_rtc", "calculadora_rtc_sn", "gerador_danfse", "rpa_folha", "admissoes", "historico",
+_TELAS_APPS = {"conciliacao", "obrigacoes", "societario", "rpa_fiscal", "rpa_hub", "rpa_nfgo", "calculadora_rtc", "calculadora_rtc_sn", "gerador_danfse", "nfse_adn", "rpa_folha", "admissoes", "historico",
                "gerenciar_clientes"}
 
 
@@ -3997,7 +4044,7 @@ if st.session_state.get("mostrar_trocar_senha"):
 
 # tela atual também na URL (?tela=...): F5 ou uma sessão nova do Streamlit
 # (reconexão, Hub reiniciado no deploy) voltava sempre pra tela inicial
-_TELAS_URL = {"home", "obrigacoes", "societario", "rpa_fiscal", "rpa_hub", "rpa_nfgo", "calculadora_rtc", "calculadora_rtc_sn", "gerador_danfse", "rpa_folha", "admissoes", "conciliacao", "historico", "gerenciar_clientes",
+_TELAS_URL = {"home", "obrigacoes", "societario", "rpa_fiscal", "rpa_hub", "rpa_nfgo", "calculadora_rtc", "calculadora_rtc_sn", "gerador_danfse", "nfse_adn", "rpa_folha", "admissoes", "conciliacao", "historico", "gerenciar_clientes",
               "gerenciar_escritorios", "gerenciar_usuarios", "logs_acesso", "integracoes"}
 if "tela" not in st.session_state:
     _tela_url = st.query_params.get("tela", "home")
@@ -4109,6 +4156,16 @@ if st.session_state.get("tela") == "calculadora_rtc_sn":
         st.session_state["tela"] = "home"
         st.rerun()
     _tela_calculadora_rtc_sn()
+    st.stop()
+
+if st.session_state.get("tela") == "nfse_adn":
+    if "nfse_adn" not in _apps_permitidos_efetivos(
+        st.session_state.get("escritorio_id"), st.session_state.get("usuario_logado")
+    ):
+        st.session_state["tela"] = "home"
+        st.rerun()
+    tela_nfse_adn.render(_cabecalho_app, _PAI_RPA_FISCAL, st.session_state.get("escritorio_id"),
+                         st.session_state.get("usuario_logado"))
     st.stop()
 
 if st.session_state.get("tela") == "gerador_danfse":
