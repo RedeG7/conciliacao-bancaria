@@ -1,6 +1,8 @@
 # TechSupportCRM: cria (ou atualiza) o usuario "admin" como super_admin no
-# VPS, com a senha do secret TECHSUPPORT_ADMIN_PASSWORD (nunca aparece no log
-# nem no codigo). Rodar de novo troca a senha e desbloqueia o usuario.
+# VPS. Senha: a do secret TECHSUPPORT_ADMIN_PASSWORD, se existir; senao, a
+# senha inicial cujo HASH (scrypt, nunca a senha) esta em SENHA_INICIAL_HASH
+# - troque a senha pelo proprio sistema depois do primeiro acesso. Rodar de
+# novo restaura a senha e desbloqueia o usuario.
 name: TechSupportCRM - criar admin
 
 on:
@@ -14,33 +16,27 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Conferir a senha
-        env:
-          SENHA: ${{ secrets.TECHSUPPORT_ADMIN_PASSWORD }}
-        run: |
-          if [ "${#SENHA}" -lt 8 ]; then
-            echo "::error::Cadastre o secret TECHSUPPORT_ADMIN_PASSWORD (Settings > Secrets > Actions) com pelo menos 8 caracteres e rode de novo."
-            exit 1
-          fi
-
       - name: Criar o admin no VPS
         uses: appleboy/ssh-action@v1.0.3
         env:
           SENHA: ${{ secrets.TECHSUPPORT_ADMIN_PASSWORD }}
+          SENHA_INICIAL_HASH: 748ca403d52d0b67b562977f80f36698c780ba1c81f5010170fba3c788f6c3e0ae34210b141efb663973f65e2d81b8ec7d765c8cdfba31187f5ec06985bd95f3.97218fb469845b7ca5c35db8bbeb1c9b
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          envs: SENHA
+          envs: SENHA,SENHA_INICIAL_HASH
           script: |
             set -e
             cd /opt/conciliacao-bancaria
             # mesmo formato de senha do app (server/auth.ts: scrypt 64 bytes, "hash.salt")
-            docker compose exec -T -e SENHA="$SENHA" techsupport node -e '
+            docker compose exec -T -e SENHA="$SENHA" -e SENHA_INICIAL_HASH="$SENHA_INICIAL_HASH" techsupport node -e '
               const { scryptSync, randomBytes } = require("crypto");
               const { Client } = require("pg");
               const salt = randomBytes(16).toString("hex");
-              const hash = scryptSync(process.env.SENHA, salt, 64).toString("hex") + "." + salt;
+              const hash = process.env.SENHA
+                ? scryptSync(process.env.SENHA, salt, 64).toString("hex") + "." + salt
+                : process.env.SENHA_INICIAL_HASH;
               const c = new Client({ connectionString: process.env.DATABASE_URL });
               c.connect()
                 .then(() => c.query(
