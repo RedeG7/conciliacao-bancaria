@@ -64,7 +64,7 @@ def test_ler_nfse_emitida_e_recebida():
     n = leitura.ler_nfse(_nfse(CH1, "15", EMPRESA, OUTRA), EMPRESA)
     assert n["chave"] == CH1 and n["numero"] == "15" and n["papel"] == "EMITIDA"
     assert n["competencia"] == "10/2026" and n["ctribnac"] == "010101" and n["nbs"] == "101011100"
-    assert n["valor_servico"] == 1500.0 and n["valor_iss"] == 75.0 and leitura.regime(n) == "Simples Nacional (ME/EPP)"
+    assert n["valor_servico"] == 1500.0 and n["valor_iss"] == 75.0 and leitura.regime(n) == "SN Normal"
     assert leitura.ler_nfse(_nfse(CH2, "9", OUTRA, EMPRESA), EMPRESA)["papel"] == "RECEBIDA"
 
 
@@ -358,3 +358,33 @@ def test_sincronizacao_automatica_a_cada_15_minutos(banco_nfse, monkeypatch):
                      "atualizado_em = now()")
         conn.commit()
     assert banco.sincronizar_automaticos() == 0
+
+
+def test_regime_sn_normal_hibrido_r_normal():
+    r = leitura.regime
+    assert r({"op_simples": "1"}) == "R Normal"
+    assert r({"op_simples": "2"}) == "SN MEI"
+    assert r({"op_simples": "3", "reg_ap_ibscbs": ""}) == "SN Normal"
+    assert r({"op_simples": "3", "reg_ap_ibscbs": "1"}) == "SN Normal"
+    assert r({"op_simples": "3", "reg_ap_ibscbs": "3"}) == "SN Híbrido"
+    assert r({"op_simples": "3", "reg_ap_ibscbs": "2"}) == "SN Sublimite"
+    assert r({"op_simples": ""}) == "Não informado"
+    xml = _nfse(CH1, "1", EMPRESA, OUTRA).replace(b"<opSimpNac>3</opSimpNac>",
+                                                   b"<opSimpNac>3</opSimpNac><regApIBSCBSSN>3</regApIBSCBSSN>")
+    assert r(leitura.ler_nfse(xml, EMPRESA)) == "SN Híbrido"
+
+
+def test_regime_gravado_e_preenchido_nas_notas_antigas(banco_nfse, monkeypatch):
+    import auth
+    banco = banco_nfse
+    xml = _nfse(CH1, "1", EMPRESA, OUTRA).replace(b"<opSimpNac>3</opSimpNac>",
+                                                   b"<opSimpNac>3</opSimpNac><regApIBSCBSSN>3</regApIBSCBSSN>")
+    cli, _ = _cliente_fake(monkeypatch, {1: (200, {"LoteDFe": [_item(1, CH1, "NFSE", xml)]})})
+    banco.salvar_empresas("esc-a", [{"cnpj": EMPRESA, "codigo": "21"}])
+    banco.sincronizar_empresa(cli, "esc-a", EMPRESA, lambda _: None)
+    assert leitura.regime(banco.notas("esc-a", "10/2026")[0]) == "SN Híbrido"
+    with auth.conectar() as conn:  # nota gravada antes da coluna existir
+        conn.execute("UPDATE nfse_docs SET reg_ap_ibscbs = NULL")
+        conn.commit()
+    banco.garantir_schema()
+    assert banco.notas("esc-a", "10/2026")[0]["reg_ap_ibscbs"] == "3"
