@@ -4,7 +4,8 @@ import { storage } from "./storage";
 import { notificationService } from "./notificationService";
 import { aiService } from "./aiService";
 import { whatsappBaileysService } from "./whatsapp-baileys";
-import { notifyTicketOpened } from "./whatsapp-ticket-notifications";
+import { notifyNewTicket } from "./whatsapp-ticket-notifications";
+import { AI_SECRET_KEYS, DEFAULT_MODELS } from "./aiProvider";
 import { db } from "./db";
 import axios from "axios";
 import { eq, and, sql, desc, lte, gte, isNull, isNotNull, inArray, notInArray } from "drizzle-orm";
@@ -1644,10 +1645,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         console.error('Erro ao enviar notificação por WhatsApp:', whatsappError);
       }
       
-      const whatsappSent = await notifyTicketOpened(newTicket).catch((error) => {
-        console.error('Erro ao enviar mensagem para o cliente:', error);
-        return false;
-      });
+      // avisa o cliente e o técnico responsável pelo WhatsApp
+      const { client: whatsappSent } = await notifyNewTicket(newTicket);
       
       res.status(201).json({ ...newTicket, whatsappSent });
     } catch (error) {
@@ -1755,10 +1754,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         console.error('Erro ao enviar notificação por WhatsApp:', whatsappError);
       }
       
-      const whatsappSent = await notifyTicketOpened(newTicket).catch((error) => {
-        console.error('Erro ao enviar mensagem para o cliente:', error);
-        return false;
-      });
+      // avisa o cliente e o técnico responsável pelo WhatsApp
+      const { client: whatsappSent } = await notifyNewTicket(newTicket);
       
       res.status(201).json({ ...newTicket, whatsappSent });
     } catch (error) {
@@ -3174,11 +3171,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const settings = req.body;
       
-      console.log('Configurações de integração recebidas:', settings);
-      
-      // Salvar cada configuração no banco de dados
+      // Salvar cada configuração no banco de dados. Chaves de IA: campo vazio
+      // mantém a chave já salva (a tela nunca recebe o valor de volta) e
+      // "__REMOVER__" apaga; os indicadores "...Configured" não são salvos.
       const { pool } = await import('./db');
-      for (const [key, value] of Object.entries(settings)) {
+      const canEditAI = ['admin', 'super_admin'].includes((req.user as any)?.role);
+      for (const [key, rawValue] of Object.entries(settings)) {
+        let value = rawValue;
+        if (key.endsWith('Configured') || key.endsWith('FromEnv')) continue;
+        // IA (chaves, modelo, prompt): só administradores alteram
+        if (key.startsWith('ai') && !canEditAI) continue;
+        if ((AI_SECRET_KEYS as readonly string[]).includes(key)) {
+          if (value === undefined || value === null || String(value).trim() === '') continue;
+          value = value === '__REMOVER__' ? '' : String(value).trim();
+        }
         await pool.query(`
           INSERT INTO system_settings (key, value, updated_at) 
           VALUES ($1, $2, NOW()) 
@@ -3232,11 +3238,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
         whatsappAdminNumber: "",
         callmebotApiKey: "",
         cnpjApiEnabled: true,
-        cnpjApiKey: ""
+        cnpjApiKey: "",
+        aiProvider: "anthropic",
+        aiAnthropicModel: DEFAULT_MODELS.anthropic,
+        aiOpenaiModel: DEFAULT_MODELS.openai,
+        aiCustomPrompt: "",
+        aiWhatsappAutoReply: true,
       };
       
       // Mesclar configurações do banco com padrões
-      const finalSettings = { ...defaultSettings, ...settings };
+      const finalSettings: Record<string, any> = { ...defaultSettings, ...settings };
+      
+      // Chaves de IA nunca voltam para a tela: só se estão configuradas
+      for (const key of AI_SECRET_KEYS) {
+        finalSettings[`${key}Configured`] = Boolean(settings[key]);
+        finalSettings[key] = "";
+      }
+      finalSettings.aiAnthropicApiKeyFromEnv = !settings.aiAnthropicApiKey && Boolean(process.env.ANTHROPIC_API_KEY);
       
       res.json(finalSettings);
     } catch (error) {
@@ -3245,6 +3263,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
         success: false, 
         message: 'Erro ao carregar configurações de integração' 
       });
+    }
+  });
+
+  // Testa a IA com a configuração salva (provedor, chave, modelo e prompt)
+  app.post('/api/settings/ai/test', isAuthenticated, async (req: Request, res: Response) => {
+    const message = typeof req.body?.message === 'string' && req.body.message.trim()
+      ? req.body.message.trim()
+      : 'Oi, bom dia! Meu computador não está ligando e preciso dele para trabalhar.';
+    try {
+      const config = await aiService.getConfig();
+      const reply = await aiService.generateResponse(message, [], 'Cliente Teste');
+      res.json({ success: true, provider: config.provider, model: config.model, message, reply });
+    } catch (error: any) {
+      console.error('Erro no teste da IA:', error?.message || error);
+      res.status(400).json({ success: false, message: error?.message || 'Erro ao chamar a IA' });
     }
   });
 
