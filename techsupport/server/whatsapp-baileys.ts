@@ -254,6 +254,11 @@ class WhatsAppBaileysService {
                     storedMessage.contactName
                   );
 
+                  // IA desligada ou sem chave (Configurações > Integrações): não responde
+                  if (!reply) {
+                    console.log('[WA-BOT] IA desligada ou sem chave - mensagem fica para o atendente');
+                    continue;
+                  }
                   console.log(`[WA-BOT] Resposta da IA: "${reply.substring(0, 100)}"`);
 
                   if (updatedContext.history.length > 20) {

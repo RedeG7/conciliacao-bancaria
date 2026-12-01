@@ -32,27 +32,114 @@ async function resolveRecipient(ticket: Pick<Ticket, "clientId" | "createdByCont
     : null;
 }
 
+// Número no formato do WhatsApp: só dígitos, com o 55 do Brasil quando a
+// pessoa cadastrou só DDD + número
+export function normalizeWhatsAppNumber(phone: string): string {
+  const digits = phone.replace(/\D/g, "");
+  return digits.length === 10 || digits.length === 11 ? `55${digits}` : digits;
+}
+
+const PRIORITY_LABELS: Record<string, string> = {
+  low: "Baixa", baixa: "Baixa",
+  medium: "Média", media: "Média", normal: "Média",
+  high: "Alta", alta: "Alta",
+  urgent: "Urgente", urgente: "Urgente",
+};
+
+function firstName(name: string) {
+  return (name || "").trim().split(/\s+/)[0] || name;
+}
+
+// Mensagem para o cliente: chamado aberto, em tom de conversa
 export async function notifyTicketOpened(ticket: Ticket): Promise<boolean> {
   const recipient = await resolveRecipient(ticket);
   const status = await whatsappBaileysService.getStatus();
   if (!recipient || !status.isConnected) return false;
 
   const message =
-    `✅ *CHAMADO ABERTO COM SUCESSO*\n\n` +
-    `Olá, ${recipient.name}!\n\n` +
-    `📋 *Número do Chamado:* #${ticket.id}\n` +
-    `📌 *Título:* ${ticket.title}\n` +
-    `📁 *Categoria:* ${ticket.category}\n` +
-    `⚡ *Prioridade:* ${ticket.priority}\n` +
-    `📅 *Data:* ${new Date(ticket.createdAt).toLocaleString("pt-BR")}\n\n` +
-    `📝 *Descrição:*\n${ticket.description.substring(0, 300)}${ticket.description.length > 300 ? "..." : ""}\n\n` +
-    `Nossa equipe entrará em contato em breve.`;
+    `Oi, ${firstName(recipient.name)}! Tudo bem? 😊\n\n` +
+    `Recebemos o seu chamado e ele já está com a nossa equipe:\n` +
+    `*#${ticket.id} - ${ticket.title}*\n\n` +
+    `Fique tranquilo(a): em breve um dos nossos técnicos vai falar com você para resolver isso. ` +
+    `Se quiser acrescentar alguma informação, é só responder por aqui.\n\n` +
+    `Equipe de Suporte RedeG7`;
 
-  const result = await whatsappBaileysService.sendMessage(recipient.phone, message, false);
+  const result = await whatsappBaileysService.sendMessage(normalizeWhatsAppNumber(recipient.phone), message, false);
   if (result.success) {
     console.log(`[WHATSAPP-NOTIFY] Abertura do chamado #${ticket.id} enviada para o contato vinculado`);
   }
   return result.success;
+}
+
+// Mensagem para o técnico responsável pelo chamado (WhatsApp do cadastro do
+// usuário). Sem responsável ou sem WhatsApp cadastrado, vai para o número do
+// administrador (Configurações > Integrações) só quando fallbackToAdmin -
+// nas rotas da tela esse número já recebe o aviso por conta própria.
+export async function notifySupportTicketOpened(
+  ticket: Ticket,
+  options: { fallbackToAdmin?: boolean } = { fallbackToAdmin: true }
+): Promise<boolean> {
+  const status = await whatsappBaileysService.getStatus();
+  if (!status.isConnected) return false;
+
+  const settings = await pool.query(
+    "SELECT value FROM system_settings WHERE key = 'whatsappAdminNumber'"
+  );
+  const adminPhone = normalizeWhatsAppNumber(settings.rows[0]?.value || "");
+
+  let phone = "";
+  let name = "";
+  if (ticket.assignedTo) {
+    const user = await storage.getUser(ticket.assignedTo);
+    if (user?.phone && user.isActive !== false) {
+      phone = normalizeWhatsAppNumber(user.phone);
+      name = user.name;
+    }
+  }
+  if (!phone) {
+    if (!options.fallbackToAdmin || !adminPhone) return false;
+    phone = adminPhone;
+  } else if (!options.fallbackToAdmin && phone === adminPhone) {
+    // o administrador já recebeu o aviso geral de novo chamado
+    return false;
+  }
+
+  const client = await storage.getClient(ticket.clientId);
+  const contact = ticket.createdByContactId ? await storage.getClientContact(ticket.createdByContactId) : null;
+  const clientName = client ? client.tradeName || client.businessName : `Cliente #${ticket.clientId}`;
+  const appUrl = (process.env.APP_URL || "").replace(/\/$/, "");
+  const description = ticket.description || "";
+
+  const message =
+    `${name ? `Oi, ${firstName(name)}! ` : ""}Chegou um novo chamado pra você 🛠️\n\n` +
+    `*#${ticket.id} - ${ticket.title}*\n` +
+    `🏢 Cliente: ${clientName}\n` +
+    (contact ? `👤 Contato: ${contact.name}${contact.whatsapp || contact.phone ? ` (${contact.whatsapp || contact.phone})` : ""}\n` : "") +
+    `📁 Categoria: ${ticket.category}\n` +
+    `⚡ Prioridade: ${PRIORITY_LABELS[(ticket.priority || "").toLowerCase()] || ticket.priority}\n\n` +
+    `📝 ${description.substring(0, 300)}${description.length > 300 ? "..." : ""}` +
+    (appUrl ? `\n\nAbrir no sistema: ${appUrl}/tickets` : "");
+
+  const result = await whatsappBaileysService.sendMessage(phone, message, false);
+  if (result.success) {
+    console.log(`[WHATSAPP-NOTIFY] Chamado #${ticket.id} avisado ao suporte${name ? ` (${name})` : ""}`);
+  }
+  return result.success;
+}
+
+// Novo chamado aberto pela tela ou pelo portal: avisa o cliente e o técnico
+export async function notifyNewTicket(ticket: Ticket): Promise<{ client: boolean; support: boolean }> {
+  const [client, support] = await Promise.all([
+    notifyTicketOpened(ticket).catch((error) => {
+      console.error("Erro ao enviar mensagem para o cliente:", error);
+      return false;
+    }),
+    notifySupportTicketOpened(ticket, { fallbackToAdmin: false }).catch((error) => {
+      console.error("Erro ao avisar o técnico responsável:", error);
+      return false;
+    }),
+  ]);
+  return { client, support };
 }
 
 async function processDueReminders() {
@@ -86,7 +173,7 @@ async function processDueReminders() {
       (row.reminder_note ? `📝 *Observação:* ${row.reminder_note}\n` : "") +
       `\nEsta é uma notificação automática do Suporte RedeG7.`;
 
-    const result = await whatsappBaileysService.sendMessage(recipient.phone, message, false);
+    const result = await whatsappBaileysService.sendMessage(normalizeWhatsAppNumber(recipient.phone), message, false);
     if (result.success) {
       await pool.query(
         `UPDATE tickets SET reminder_notified_at = NOW() WHERE id = $1 AND reminder_notified_at IS NULL`,

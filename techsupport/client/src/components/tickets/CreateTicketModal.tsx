@@ -9,8 +9,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
-import { Loader2, FileText, FileImage, File, FileSpreadsheet, X } from "lucide-react";
+import { Loader2, FileText, FileImage, File, FileSpreadsheet, X, UserPlus } from "lucide-react";
 import { InsertTicket } from "@shared/schema";
+import ClientModal from "@/components/clients/ClientModal";
 
 interface CreateTicketModalProps {
   isOpen: boolean;
@@ -29,6 +30,8 @@ export default function CreateTicketModal({ isOpen, onClose }: CreateTicketModal
   const [fileAttachment, setFileAttachment] = useState<File | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [contactsLoaded, setContactsLoaded] = useState(false);
+  const [assignedTo, setAssignedTo] = useState<number | null>(null);
+  const [showClientModal, setShowClientModal] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   
   const { toast } = useToast();
@@ -105,16 +108,28 @@ export default function CreateTicketModal({ isOpen, onClose }: CreateTicketModal
     }
   };
   
-  // Fetch current user information
+  // Usuário logado (padrão de "técnico responsável")
   const { data: currentUser } = useQuery({
-    queryKey: ["/api/users/1"], // Assumindo que o usuário admin tem ID 1
+    queryKey: ["/api/user"],
     queryFn: async () => {
-      const response = await fetch("/api/users/1");
+      const response = await fetch("/api/user", { credentials: "include" });
       if (!response.ok) throw new Error("Failed to fetch current user");
       return response.json();
     },
     enabled: isOpen,
   });
+
+  // Equipe de suporte (técnico responsável recebe o aviso no WhatsApp)
+  const { data: staff = [] } = useQuery({
+    queryKey: ["/api/users"],
+    queryFn: async () => {
+      const response = await fetch("/api/users", { credentials: "include" });
+      if (!response.ok) throw new Error("Failed to fetch users");
+      return response.json();
+    },
+    enabled: isOpen,
+  });
+  const supportStaff = (staff as any[]).filter((u) => u.isActive !== false && u.role !== "client");
 
   // Fetch clients for dropdown
   const { data: clients = [] } = useQuery({
@@ -175,6 +190,7 @@ export default function CreateTicketModal({ isOpen, onClose }: CreateTicketModal
       setContactsLoaded(false);
       setFileAttachment(null);
       setIsUploading(false);
+      setShowClientModal(false);
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
       }
@@ -185,6 +201,18 @@ export default function CreateTicketModal({ isOpen, onClose }: CreateTicketModal
       }
     }
   }, [isOpen, categories]);
+
+  // Técnico responsável: começa com o usuário logado
+  useEffect(() => {
+    if (isOpen) setAssignedTo(currentUser?.id ?? null);
+  }, [isOpen, currentUser?.id]);
+
+  // Cliente cadastrado pelo botão "Novo cliente": já fica selecionado
+  const handleClientCreated = async (client: any) => {
+    await queryClient.invalidateQueries({ queryKey: ["/api/clients"] });
+    setClientId(client.id);
+    loadClientContacts(client.id);
+  };
   
   const createTicketMutation = useMutation({
     mutationFn: async (ticketData: Partial<InsertTicket>) => {
@@ -197,7 +225,9 @@ export default function CreateTicketModal({ isOpen, onClose }: CreateTicketModal
         formData.append('priority', ticketData.priority || 'medium');
         formData.append('category', ticketData.category || '');
         formData.append('clientId', ticketData.clientId?.toString() || '');
-        formData.append('assignedTo', ticketData.assignedTo?.toString() || '1');
+        if (ticketData.assignedTo) {
+          formData.append('assignedTo', ticketData.assignedTo.toString());
+        }
         if (clientContactId) {
           formData.append('contactId', clientContactId.toString());
         }
@@ -295,73 +325,118 @@ export default function CreateTicketModal({ isOpen, onClose }: CreateTicketModal
       priority,
       category,
       clientId,
-      assignedTo: currentUser?.id || 1,
+      assignedTo: assignedTo || null,
       contactId: clientContactId || null,
     } as any);
   };
   
+  const selectedStaff = supportStaff.find((u: any) => u.id === assignedTo);
+
   return (
+    <>
     <Dialog open={isOpen} onOpenChange={() => onClose()}>
-      <DialogContent className="max-w-2xl">
-        <DialogHeader>
+      {/* altura limitada à tela: o conteúdo rola e os botões ficam sempre visíveis */}
+      <DialogContent className="flex max-h-[92vh] w-[calc(100vw-1.5rem)] max-w-2xl flex-col gap-0 p-0 sm:w-full">
+        <DialogHeader className="border-b px-4 py-4 sm:px-6">
           <DialogTitle className="text-lg font-semibold text-neutral-700">
             Criar Novo Chamado
           </DialogTitle>
         </DialogHeader>
         
-        <div className="grid grid-cols-1 gap-4 mt-4">
+        <div className="grid flex-1 grid-cols-1 gap-4 overflow-y-auto px-4 py-4 sm:px-6">
           <div>
-            <Label htmlFor="client">Cliente</Label>
-            <Select onValueChange={(value) => {
-              const selectedClientId = Number(value);
-              setClientId(selectedClientId);
-              loadClientContacts(selectedClientId);
-            }}>
-              <SelectTrigger className="w-full">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="client">Cliente</Label>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2 text-primary"
+                onClick={() => setShowClientModal(true)}
+              >
+                <UserPlus className="mr-1 h-4 w-4" />
+                Novo cliente
+              </Button>
+            </div>
+            <Select
+              value={clientId ? clientId.toString() : ""}
+              onValueChange={(value) => {
+                const selectedClientId = Number(value);
+                setClientId(selectedClientId);
+                loadClientContacts(selectedClientId);
+              }}
+            >
+              <SelectTrigger id="client" className="w-full">
                 <SelectValue placeholder="Selecione o cliente" />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="max-h-72">
                 {clients.map((client: any) => (
                   <SelectItem key={client.id} value={client.id.toString()}>
-                    {client.businessName}
+                    {client.tradeName || client.businessName}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
           </div>
 
-          {/* Campo de seleção de contato do cliente como "Criado por" */}
-          <div>
-            <Label htmlFor="createdBy">Criado por</Label>
-            {!clientId ? (
-              <div className="w-full p-2 border rounded-md bg-gray-50 text-gray-700 text-sm">
-                {currentUser ? `${currentUser.name} (Suporte)` : 'Carregando...'}
-              </div>
-            ) : !contactsLoaded ? (
-              <div className="w-full p-2 border rounded-md bg-gray-50 text-gray-500 text-sm">
-                Carregando contatos...
-              </div>
-            ) : clientContacts.length > 0 ? (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            {/* Campo de seleção de contato do cliente como "Criado por" */}
+            <div className="min-w-0">
+              <Label htmlFor="createdBy">Solicitante (contato do cliente)</Label>
+              {!clientId ? (
+                <div className="w-full truncate rounded-md border bg-gray-50 p-2 text-sm text-gray-700">
+                  {currentUser ? `${currentUser.name} (Suporte)` : 'Carregando...'}
+                </div>
+              ) : !contactsLoaded ? (
+                <div className="w-full rounded-md border bg-gray-50 p-2 text-sm text-gray-500">
+                  Carregando contatos...
+                </div>
+              ) : clientContacts.length > 0 ? (
+                <Select
+                  value={clientContactId?.toString() || ""}
+                  onValueChange={(value) => setClientContactId(Number(value))}
+                >
+                  <SelectTrigger id="createdBy" className="w-full">
+                    <SelectValue placeholder="Selecione o contato do cliente" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {clientContacts.map((contact: any) => (
+                      <SelectItem key={contact.id} value={contact.id.toString()}>
+                        {contact.name}{contact.email ? ` (${contact.email})` : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <div className="w-full rounded-md border bg-gray-50 p-2 text-sm text-gray-500">
+                  Nenhum contato cadastrado para este cliente
+                </div>
+              )}
+            </div>
+
+            <div className="min-w-0">
+              <Label htmlFor="assignedTo">Técnico responsável</Label>
               <Select
-                value={clientContactId?.toString() || ""}
-                onValueChange={(value) => setClientContactId(Number(value))}
+                value={assignedTo ? assignedTo.toString() : ""}
+                onValueChange={(value) => setAssignedTo(Number(value))}
               >
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Selecione o contato do cliente" />
+                <SelectTrigger id="assignedTo" className="w-full">
+                  <SelectValue placeholder="Selecione o técnico" />
                 </SelectTrigger>
                 <SelectContent>
-                  {clientContacts.map((contact: any) => (
-                    <SelectItem key={contact.id} value={contact.id.toString()}>
-                      {contact.name}{contact.email ? ` (${contact.email})` : ""}
+                  {supportStaff.map((u: any) => (
+                    <SelectItem key={u.id} value={u.id.toString()}>
+                      {u.name}{u.phone ? "" : " (sem WhatsApp)"}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
-            ) : (
-              <div className="w-full p-2 border rounded-md bg-gray-50 text-gray-500 text-sm">
-                Nenhum contato cadastrado para este cliente
-              </div>
-            )}
+              {selectedStaff && !selectedStaff.phone && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Cadastre o WhatsApp do técnico em Configurações › Usuários para ele receber o aviso.
+                </p>
+              )}
+            </div>
           </div>
           
           <div>
@@ -381,15 +456,15 @@ export default function CreateTicketModal({ isOpen, onClose }: CreateTicketModal
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Descreva em detalhes o problema ou solicitação"
-              className="h-24"
+              className="min-h-[96px] resize-y"
             />
           </div>
           
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="min-w-0">
               <Label htmlFor="category">Categoria</Label>
               <Select value={category} onValueChange={setCategory}>
-                <SelectTrigger className="w-full">
+                <SelectTrigger id="category" className="w-full">
                   <SelectValue placeholder="Categoria" />
                 </SelectTrigger>
                 <SelectContent>
@@ -406,10 +481,10 @@ export default function CreateTicketModal({ isOpen, onClose }: CreateTicketModal
               </Select>
             </div>
             
-            <div>
+            <div className="min-w-0">
               <Label htmlFor="status">Status</Label>
               <Select value={status} onValueChange={setStatus}>
-                <SelectTrigger className="w-full">
+                <SelectTrigger id="status" className="w-full">
                   <SelectValue placeholder="Status" />
                 </SelectTrigger>
                 <SelectContent>
@@ -420,10 +495,10 @@ export default function CreateTicketModal({ isOpen, onClose }: CreateTicketModal
               </Select>
             </div>
             
-            <div>
+            <div className="min-w-0">
               <Label htmlFor="priority">Prioridade</Label>
               <Select value={priority} onValueChange={setPriority}>
-                <SelectTrigger className="w-full">
+                <SelectTrigger id="priority" className="w-full">
                   <SelectValue placeholder="Prioridade" />
                 </SelectTrigger>
                 <SelectContent>
@@ -435,26 +510,24 @@ export default function CreateTicketModal({ isOpen, onClose }: CreateTicketModal
             </div>
           </div>
           
-          <div className="mt-4">
+          <div>
             <Label htmlFor="admin-attachment">Anexo (opcional)</Label>
             <div className="mt-1.5">
               {!fileAttachment ? (
-                <div className="flex items-center">
-                  <Input
-                    id="admin-attachment"
-                    type="file"
-                    ref={fileInputRef}
-                    onChange={handleFileChange}
-                    accept=".pdf,.jpg,.jpeg,.png,.gif,.bmp,.webp,.doc,.docx,.xls,.xlsx,.txt,.rtf"
-                    className="w-full"
-                  />
-                </div>
+                <Input
+                  id="admin-attachment"
+                  type="file"
+                  ref={fileInputRef}
+                  onChange={handleFileChange}
+                  accept=".pdf,.jpg,.jpeg,.png,.gif,.bmp,.webp,.doc,.docx,.xls,.xlsx,.txt,.rtf"
+                  className="w-full"
+                />
               ) : (
-                <div className="flex items-center justify-between p-2 border rounded-md">
-                  <div className="flex items-center">
+                <div className="flex items-center justify-between gap-2 rounded-md border p-2">
+                  <div className="flex min-w-0 items-center">
                     {getFileIcon(fileAttachment.name)}
-                    <span className="text-sm truncate max-w-[200px] ml-2">{fileAttachment.name}</span>
-                    <span className="text-xs text-muted-foreground ml-2">
+                    <span className="ml-2 truncate text-sm">{fileAttachment.name}</span>
+                    <span className="ml-2 shrink-0 text-xs text-muted-foreground">
                       ({Math.round(fileAttachment.size / 1024)} KB)
                     </span>
                   </div>
@@ -462,7 +535,7 @@ export default function CreateTicketModal({ isOpen, onClose }: CreateTicketModal
                     variant="ghost"
                     size="sm"
                     onClick={removeAttachment}
-                    className="h-8 w-8 p-0"
+                    className="h-8 w-8 shrink-0 p-0"
                   >
                     <X className="h-4 w-4" />
                     <span className="sr-only">Remover anexo</span>
@@ -470,13 +543,13 @@ export default function CreateTicketModal({ isOpen, onClose }: CreateTicketModal
                 </div>
               )}
             </div>
-            <p className="text-xs text-muted-foreground mt-1">
-              Formatos aceitos: PDF, imagens (JPG, PNG, GIF, BMP, WebP), documentos (DOC, DOCX, XLS, XLSX, TXT, RTF). Tamanho máximo: 5MB.
+            <p className="mt-1 text-xs text-muted-foreground">
+              PDF, imagens e documentos (DOC, XLS, TXT, RTF). Máximo 5MB.
             </p>
           </div>
         </div>
         
-        <DialogFooter className="mt-6">
+        <DialogFooter className="gap-2 border-t px-4 py-3 sm:px-6">
           <Button variant="outline" onClick={onClose}>
             Cancelar
           </Button>
@@ -496,5 +569,14 @@ export default function CreateTicketModal({ isOpen, onClose }: CreateTicketModal
         </DialogFooter>
       </DialogContent>
     </Dialog>
+
+    {showClientModal && (
+      <ClientModal
+        isOpen={showClientModal}
+        onClose={() => setShowClientModal(false)}
+        onCreated={handleClientCreated}
+      />
+    )}
+    </>
   );
 }

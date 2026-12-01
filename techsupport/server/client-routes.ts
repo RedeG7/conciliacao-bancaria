@@ -2,7 +2,7 @@ import type { Express, Request, Response, NextFunction } from "express";
 import { storage } from "./storage";
 import { isClientAuthenticated } from "./routes";
 import { notificationService } from "./notificationService";
-import { notifyTicketOpened } from "./whatsapp-ticket-notifications";
+import { notifyNewTicket } from "./whatsapp-ticket-notifications";
 import multer from "multer";
 import * as path from "path";
 import * as fs from "fs";
@@ -199,10 +199,8 @@ export function registerClientRoutes(app: Express) {
         isInternal: false
       });
 
-      const whatsappSent = await notifyTicketOpened(ticket).catch((error) => {
-        console.error("Erro ao notificar abertura por WhatsApp:", error);
-        return false;
-      });
+      // avisa o cliente e o técnico responsável pelo WhatsApp
+      const { client: whatsappSent } = await notifyNewTicket(ticket);
       
       // Enviar notificação por email para o cliente que criou o ticket
       try {
@@ -433,10 +431,8 @@ export function registerClientRoutes(app: Express) {
         isInternal: false
       });
 
-      const whatsappSent = await notifyTicketOpened(ticket).catch((error) => {
-        console.error("Erro ao notificar abertura por WhatsApp:", error);
-        return false;
-      });
+      // avisa o cliente e o técnico responsável pelo WhatsApp
+      const { client: whatsappSent } = await notifyNewTicket(ticket);
       
       // Enviar notificação por email
       try {

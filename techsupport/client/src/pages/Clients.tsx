@@ -49,10 +49,15 @@ export default function Clients() {
     if (!searchTerm) return true;
     
     const search = searchTerm.toLowerCase();
+    // CNPJ/CPF: compara só os dígitos (acha com ou sem pontuação)
+    const searchDigits = searchTerm.replace(/\D/g, "");
+    const docMatch = (doc?: string | null) =>
+      Boolean(doc) && (doc!.includes(searchTerm) || (searchDigits.length >= 3 && doc!.replace(/\D/g, "").includes(searchDigits)));
     return (
       (client.businessName && client.businessName.toLowerCase().includes(search)) ||
       (client.tradeName && client.tradeName.toLowerCase().includes(search)) ||
-      (client.cnpj && client.cnpj.includes(search)) ||
+      docMatch(client.cnpj) ||
+      docMatch(client.cpf) ||
       (client.email && client.email.toLowerCase().includes(search))
     );
   });

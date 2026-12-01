@@ -8,6 +8,7 @@ import {
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import {
@@ -63,7 +64,9 @@ import {
   Copy,
   Check,
   Globe,
-  Link2
+  Link2,
+  Bot,
+  Loader2
 } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import NotificationTester from "@/components/notifications/NotificationTester";
@@ -186,6 +189,7 @@ export default function Settings() {
     password: "",
     name: "",
     email: "",
+    phone: "",
     role: "support",
     createPortalAccess: false,
     clientId: 0,
@@ -230,6 +234,7 @@ export default function Settings() {
     username: "",
     name: "",
     email: "",
+    phone: "",
     role: "",
     password: "",
     showPassword: false,
@@ -287,7 +292,37 @@ export default function Settings() {
     callmebotApiKey: "",
     cnpjApiEnabled: true,
     cnpjApiKey: "••••••••••••••••",
+    // IA (Claude ou ChatGPT): as chaves nunca vêm do servidor, só se estão configuradas
+    aiProvider: "anthropic",
+    aiAnthropicApiKey: "",
+    aiAnthropicApiKeyConfigured: false,
+    aiAnthropicApiKeyFromEnv: false,
+    aiAnthropicModel: "claude-opus-5-5",
+    aiOpenaiApiKey: "",
+    aiOpenaiApiKeyConfigured: false,
+    aiOpenaiModel: "gpt-4o",
+    aiCustomPrompt: "",
+    aiWhatsappAutoReply: true,
   });
+  const [aiTest, setAiTest] = useState<{ loading: boolean; reply?: string; error?: string; message?: string }>({ loading: false });
+
+  // Testa a IA com a configuração já salva
+  const handleTestAI = async () => {
+    setAiTest({ loading: true });
+    try {
+      const response = await fetch("/api/settings/ai/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({}),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) throw new Error(data.message || "Erro ao chamar a IA");
+      setAiTest({ loading: false, reply: data.reply, message: data.message });
+    } catch (error: any) {
+      setAiTest({ loading: false, error: error?.message || "Erro ao chamar a IA" });
+    }
+  };
   
   // Buscar categorias e usuários ao carregar o componente
   useEffect(() => {
@@ -313,7 +348,7 @@ export default function Settings() {
 
       if (response.ok) {
         const data = await response.json();
-        setIntegrationSettings(data);
+        setIntegrationSettings(prev => ({ ...prev, ...data }));
       }
     } catch (error) {
       console.error("Erro ao carregar configurações de integração:", error);
@@ -451,6 +486,7 @@ export default function Settings() {
       const data = await response.json();
       
       if (response.ok && data.success) {
+        fetchIntegrationSettings();
         toast({
           title: "Configurações de integração salvas",
           description: "Suas configurações de integração foram atualizadas com sucesso.",
@@ -677,6 +713,7 @@ export default function Settings() {
       username: user.username,
       name: user.name,
       email: user.email,
+      phone: user.phone || "",
       role: user.role,
       password: "",
       showPassword: false,
@@ -754,6 +791,7 @@ export default function Settings() {
         username: editUserForm.username,
         name: editUserForm.name,
         email: editUserForm.email,
+        phone: editUserForm.phone || null,
         role: editUserForm.role,
         isActive: editUserForm.isActive
       };
@@ -823,6 +861,7 @@ export default function Settings() {
         password: newUserForm.password,
         name: newUserForm.name,
         email: newUserForm.email,
+        phone: newUserForm.phone || null,
         role: newUserForm.role,
         isActive: true
       };
@@ -895,6 +934,7 @@ export default function Settings() {
         password: "",
         name: "",
         email: "",
+        phone: "",
         role: "support",
         createPortalAccess: false,
         clientId: 0,
@@ -1229,6 +1269,18 @@ export default function Settings() {
                         value={newUserForm.email}
                         onChange={handleNewUserChange}
                       />
+                    </div>
+                    <div className="space-y-2 lg:col-span-2">
+                      <Label htmlFor="phone">WhatsApp</Label>
+                      <Input
+                        id="phone"
+                        name="phone"
+                        type="tel"
+                        placeholder="(62) 99999-9999"
+                        value={newUserForm.phone}
+                        onChange={handleNewUserChange}
+                      />
+                      <p className="text-xs text-muted-foreground">Recebe aviso dos chamados em que for o técnico responsável.</p>
                     </div>
                     
                     <div className="flex items-center space-x-2 lg:col-span-5">
@@ -1938,6 +1990,145 @@ export default function Settings() {
                 <Separator />
                 
                 <div className="space-y-4">
+                  <div className="flex items-center gap-2">
+                    <Bot className="h-5 w-5 text-primary" />
+                    <h3 className="text-lg font-medium">Inteligência Artificial (Chatbot)</h3>
+                  </div>
+                  <p className="text-sm text-muted-foreground">
+                    A IA responde os clientes no WhatsApp, abre chamados e ajuda a equipe no Chatbot IA.
+                    Escolha o provedor e cole a chave de API da conta da empresa.
+                  </p>
+                  <div className="grid gap-4 md:grid-cols-2">
+                    <div className="space-y-2">
+                      <Label>Provedor</Label>
+                      <Select
+                        value={integrationSettings.aiProvider}
+                        onValueChange={(value) => handleIntegrationSelectChange("aiProvider", value)}
+                      >
+                        <SelectTrigger>
+                          <SelectValue placeholder="Selecione" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="anthropic">Claude (Anthropic)</SelectItem>
+                          <SelectItem value="openai">ChatGPT (OpenAI)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="flex items-center justify-between rounded-md border p-3">
+                      <div>
+                        <Label className="text-sm">Responder clientes no WhatsApp</Label>
+                        <p className="text-xs text-muted-foreground">Desligado, as mensagens ficam para o atendente.</p>
+                      </div>
+                      <Switch
+                        checked={Boolean(integrationSettings.aiWhatsappAutoReply)}
+                        onCheckedChange={() => handleIntegrationToggle("aiWhatsappAutoReply")}
+                      />
+                    </div>
+                  </div>
+
+                  {integrationSettings.aiProvider === "openai" ? (
+                    <div className="grid gap-4 md:grid-cols-2">
+                      <div className="space-y-2">
+                        <Label htmlFor="aiOpenaiApiKey">Chave de API da OpenAI</Label>
+                        <Input
+                          id="aiOpenaiApiKey"
+                          name="aiOpenaiApiKey"
+                          type="password"
+                          autoComplete="off"
+                          placeholder={integrationSettings.aiOpenaiApiKeyConfigured ? "•••••••• (configurada - deixe vazio para manter)" : "sk-..."}
+                          value={integrationSettings.aiOpenaiApiKey}
+                          onChange={handleIntegrationChange}
+                        />
+                        <p className="text-xs text-muted-foreground">
+                          {integrationSettings.aiOpenaiApiKeyConfigured ? "✅ Chave configurada." : "Nenhuma chave configurada."} Crie em platform.openai.com › API keys.
+                        </p>
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="aiOpenaiModel">Modelo</Label>
+                        <Input
+                          id="aiOpenaiModel"
+                          name="aiOpenaiModel"
+                          placeholder="gpt-4o"
+                          value={integrationSettings.aiOpenaiModel}
+                          onChange={handleIntegrationChange}
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid gap-4 md:grid-cols-2">
+                      <div className="space-y-2">
+                        <Label htmlFor="aiAnthropicApiKey">Chave de API da Anthropic (Claude)</Label>
+                        <Input
+                          id="aiAnthropicApiKey"
+                          name="aiAnthropicApiKey"
+                          type="password"
+                          autoComplete="off"
+                          placeholder={integrationSettings.aiAnthropicApiKeyConfigured ? "•••••••• (configurada - deixe vazio para manter)" : "sk-ant-..."}
+                          value={integrationSettings.aiAnthropicApiKey}
+                          onChange={handleIntegrationChange}
+                        />
+                        <p className="text-xs text-muted-foreground">
+                          {integrationSettings.aiAnthropicApiKeyConfigured
+                            ? "✅ Chave configurada."
+                            : integrationSettings.aiAnthropicApiKeyFromEnv
+                              ? "✅ Usando a chave do servidor."
+                              : "Nenhuma chave configurada."} Crie em console.anthropic.com › API Keys.
+                        </p>
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="aiAnthropicModel">Modelo</Label>
+                        <Input
+                          id="aiAnthropicModel"
+                          name="aiAnthropicModel"
+                          placeholder="claude-opus-5-5"
+                          value={integrationSettings.aiAnthropicModel}
+                          onChange={handleIntegrationChange}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-2">
+                    <Label htmlFor="aiCustomPrompt">Como a IA deve responder os clientes (prompt)</Label>
+                    <Textarea
+                      id="aiCustomPrompt"
+                      name="aiCustomPrompt"
+                      rows={6}
+                      className="min-h-[140px]"
+                      placeholder={"Ex.: Seja simpático e próximo, trate o cliente pelo primeiro nome e use \"você\". Nunca prometa prazo de atendimento. Se o cliente estiver irritado, peça desculpas e diga que um técnico vai ligar em até 30 minutos. Nosso horário é de segunda a sexta, das 8h às 18h."}
+                      value={integrationSettings.aiCustomPrompt}
+                      onChange={(e) => setIntegrationSettings(prev => ({ ...prev, aiCustomPrompt: e.target.value }))}
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Vale para o Claude e para o ChatGPT. A IA já conversa de forma humanizada; aqui você ajusta o tom, regras e informações da empresa.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+                    <Button type="button" variant="outline" onClick={handleTestAI} disabled={aiTest.loading} className="shrink-0">
+                      {aiTest.loading ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Bot className="h-4 w-4 mr-2" />}
+                      Testar IA
+                    </Button>
+                    <div className="text-xs text-muted-foreground sm:pt-2">
+                      Usa a configuração já salva (salve antes de testar). Nenhuma mensagem é enviada a clientes.
+                    </div>
+                  </div>
+                  {aiTest.error && (
+                    <div className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">
+                      {aiTest.error}
+                    </div>
+                  )}
+                  {aiTest.reply && (
+                    <div className="space-y-2 rounded-md border bg-muted/40 p-3 text-sm">
+                      <p><span className="font-medium">Cliente:</span> {aiTest.message}</p>
+                      <p className="whitespace-pre-wrap"><span className="font-medium">IA:</span> {aiTest.reply}</p>
+                    </div>
+                  )}
+                </div>
+
+                <Separator />
+
+                <div className="space-y-4">
                   <div className="flex items-center justify-between">
                     <h3 className="text-lg font-medium">API de Consulta CNPJ</h3>
                     <Switch
@@ -2183,6 +2374,18 @@ export default function Settings() {
                 value={editUserForm.email}
                 onChange={handleEditUserChange}
               />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="edit-phone">WhatsApp</Label>
+              <Input
+                id="edit-phone"
+                name="phone"
+                type="tel"
+                placeholder="(62) 99999-9999"
+                value={editUserForm.phone}
+                onChange={handleEditUserChange}
+              />
+              <p className="text-xs text-muted-foreground">Recebe aviso dos chamados em que for o técnico responsável.</p>
             </div>
             <div className="space-y-2">
               <Label htmlFor="edit-role">Função</Label>

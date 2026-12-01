@@ -4,7 +4,8 @@ import { storage } from "./storage";
 import { notificationService } from "./notificationService";
 import { aiService } from "./aiService";
 import { whatsappBaileysService } from "./whatsapp-baileys";
-import { notifyTicketOpened } from "./whatsapp-ticket-notifications";
+import { notifyNewTicket } from "./whatsapp-ticket-notifications";
+import { AI_SECRET_KEYS, DEFAULT_MODELS } from "./aiProvider";
 import { db } from "./db";
 import axios from "axios";
 import { eq, and, sql, desc, lte, gte, isNull, isNotNull, inArray, notInArray } from "drizzle-orm";
@@ -235,6 +236,37 @@ async function fetchCNPJData(cnpj: string): Promise<any> {
     console.error('Erro ao consultar dados do CNPJ:', error);
     throw error;
   }
+}
+
+// Documento do cliente vindo da tela: a tela manda "cnpj"/"cpf"; integrações
+// antigas mandam documentType/documentNumber. undefined = não informado.
+function clientDocuments(body: any): { cnpj?: string | null; cpf?: string | null } {
+  const pick = (direct: unknown, type: string) => {
+    const v = direct !== undefined ? direct : body.documentType === type ? body.documentNumber : undefined;
+    if (v === undefined) return undefined;
+    const t = typeof v === 'string' ? v.trim() : '';
+    return t || null;
+  };
+  return { cnpj: pick(body.cnpj, 'cnpj'), cpf: pick(body.cpf, 'cpf') };
+}
+
+// Cliente com o mesmo CNPJ/CPF (compara só os dígitos: com ou sem máscara)
+async function findClientByDocument(column: 'cnpj' | 'cpf', value: string, exceptId?: number) {
+  const digits = value.replace(/\D/g, '');
+  if (!digits) return undefined;
+  const col = column === 'cnpj' ? clients.cnpj : clients.cpf;
+  const rows = await db.select().from(clients)
+    .where(sql`regexp_replace(coalesce(${col}, ''), '\\D', '', 'g') = ${digits}`);
+  return rows.find((c) => c.id !== exceptId);
+}
+
+// Cor de categoria no formato #RRGGBB (aceita sem "#" e #RGB); inválida = null
+function normalizeCategoryColor(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  let v = value.trim();
+  if (!v.startsWith('#')) v = `#${v}`;
+  if (/^#[0-9a-fA-F]{3}$/.test(v)) v = '#' + v.slice(1).split('').map((c) => c + c).join('');
+  return /^#[0-9a-fA-F]{6}$/.test(v) ? v.toUpperCase() : null;
 }
 
 export async function registerRoutes(app: Express): Promise<Server> {
@@ -671,28 +703,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
   
   app.post('/api/clients', isAuthenticated, async (req, res) => {
     try {
-      // Verificar se o CNPJ já existe (apenas para pessoa jurídica)
-      if (req.body.documentType === 'cnpj' && req.body.documentNumber) {
-        const existingClient = await storage.getClientByCNPJ(req.body.documentNumber);
-        
-        if (existingClient) {
-          return res.status(400).json({ 
-            success: false, 
-            message: 'Já existe um cliente cadastrado com este CNPJ' 
-          });
-        }
-      }
+      const docs = clientDocuments(req.body);
 
-      // Verificar se o CPF já existe (apenas para pessoa física)
-      if (req.body.documentType === 'cpf' && req.body.documentNumber) {
-        const existingClient = await storage.getClientByCPF(req.body.documentNumber);
-        
-        if (existingClient) {
-          return res.status(400).json({ 
-            success: false, 
-            message: 'Já existe um cliente cadastrado com este CPF' 
-          });
-        }
+      // Verificar se o CNPJ/CPF já existe
+      if (docs.cnpj && await findClientByDocument('cnpj', docs.cnpj)) {
+        return res.status(400).json({ 
+          success: false, 
+          message: 'Já existe um cliente cadastrado com este CNPJ' 
+        });
+      }
+      if (docs.cpf && await findClientByDocument('cpf', docs.cpf)) {
+        return res.status(400).json({ 
+          success: false, 
+          message: 'Já existe um cliente cadastrado com este CPF' 
+        });
       }
       
       // Verificar os campos obrigatórios
@@ -702,9 +726,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Se for pessoa jurídica, tentar buscar dados da Receita Federal
       let cnpjData = null;
-      if (req.body.documentType === 'cnpj' && req.body.documentNumber) {
+      if (docs.cnpj) {
         try {
-          cnpjData = await fetchCNPJData(req.body.documentNumber);
+          cnpjData = await fetchCNPJData(docs.cnpj);
         } catch (error) {
           console.error('Erro ao buscar dados do CNPJ:', error);
           // Permitir continuar mesmo sem dados da Receita
@@ -716,8 +740,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         businessName: req.body.businessName,
         businessType: req.body.businessType || 'Empresa',
         tradeName: req.body.tradeName || null,
-        cnpj: req.body.documentType === 'cnpj' ? req.body.documentNumber : null,
-        cpf: req.body.documentType === 'cpf' ? req.body.documentNumber : null,
+        cnpj: docs.cnpj || null,
+        cpf: docs.cpf || null,
         email: req.body.email || null,
         phone: req.body.phone || null,
         address: req.body.address || null,
@@ -765,36 +789,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ success: false, message: 'Cliente não encontrado' });
       }
       
-      // Verificar se o CNPJ está sendo atualizado e se já existe (apenas para pessoa jurídica)
-      if (
-        req.body.documentType === 'cnpj' && 
-        req.body.documentNumber &&
-        req.body.documentNumber !== existingClient.documentNumber
-      ) {
-        const clientWithCnpj = await storage.getClientByCNPJ(req.body.documentNumber);
-        
-        if (clientWithCnpj && clientWithCnpj.id !== clientId) {
-          return res.status(400).json({ 
-            success: false, 
-            message: 'Já existe outro cliente cadastrado com este CNPJ' 
-          });
-        }
+      const docs = clientDocuments(req.body);
+
+      // Verificar se o CNPJ/CPF novo já pertence a outro cliente
+      if (docs.cnpj && await findClientByDocument('cnpj', docs.cnpj, clientId)) {
+        return res.status(400).json({ 
+          success: false, 
+          message: 'Já existe outro cliente cadastrado com este CNPJ' 
+        });
       }
-      
-      // Verificar se o CPF está sendo atualizado e se já existe (apenas para pessoa física)
-      if (
-        req.body.documentType === 'cpf' && 
-        req.body.documentNumber &&
-        req.body.documentNumber !== existingClient.documentNumber
-      ) {
-        const clientWithCpf = await storage.getClientByCPF(req.body.documentNumber);
-        
-        if (clientWithCpf && clientWithCpf.id !== clientId) {
-          return res.status(400).json({ 
-            success: false, 
-            message: 'Já existe outro cliente cadastrado com este CPF' 
-          });
-        }
+      if (docs.cpf && await findClientByDocument('cpf', docs.cpf, clientId)) {
+        return res.status(400).json({ 
+          success: false, 
+          message: 'Já existe outro cliente cadastrado com este CPF' 
+        });
       }
       
       // Preparar dados para atualização
@@ -802,8 +810,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         businessName: req.body.businessName !== undefined ? req.body.businessName : existingClient.businessName,
         businessType: req.body.businessType || existingClient.businessType,
         tradeName: req.body.tradeName !== undefined ? req.body.tradeName : existingClient.tradeName,
-        cnpj: req.body.documentType === 'cnpj' ? req.body.documentNumber : existingClient.cnpj,
-        cpf: req.body.documentType === 'cpf' ? req.body.documentNumber : existingClient.cpf,
+        cnpj: docs.cnpj !== undefined ? docs.cnpj : existingClient.cnpj,
+        cpf: docs.cpf !== undefined ? docs.cpf : existingClient.cpf,
         email: req.body.email !== undefined ? req.body.email : existingClient.email,
         phone: req.body.phone !== undefined ? req.body.phone : existingClient.phone,
         address: req.body.address !== undefined ? req.body.address : existingClient.address
@@ -1034,6 +1042,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         name: req.body.name,
         email: req.body.email || null,
         phone: req.body.phone || null,
+        whatsapp: req.body.whatsapp || null,
         role: req.body.role || null,
         isPrimary: req.body.isPrimary || false,
         authToken: req.body.createPortalAccess ? uuidv4() : null,
@@ -1086,6 +1095,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         name: req.body.name !== undefined ? req.body.name : existingContact.name,
         email: req.body.email !== undefined ? req.body.email : existingContact.email,
         phone: req.body.phone !== undefined ? req.body.phone : existingContact.phone,
+        whatsapp: req.body.whatsapp !== undefined ? req.body.whatsapp : existingContact.whatsapp,
         role: req.body.role !== undefined ? req.body.role : existingContact.role,
         isPrimary: req.body.isPrimary !== undefined ? req.body.isPrimary : existingContact.isPrimary,
         username: req.body.username !== undefined ? req.body.username : existingContact.username,
@@ -1189,6 +1199,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const categoryData = {
         name: req.body.name,
         description: req.body.description || null,
+        color: normalizeCategoryColor(req.body.color) || '#3B82F6',
         createdAt: new Date(),
         updatedAt: new Date(),
         tenantId: tenantId,
@@ -1220,6 +1231,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const updateData = {
         name: req.body.name !== undefined ? req.body.name : existingCategory.name,
         description: req.body.description !== undefined ? req.body.description : existingCategory.description,
+        color: normalizeCategoryColor(req.body.color) || existingCategory.color,
         updatedAt: new Date()
       };
       
@@ -1644,10 +1656,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         console.error('Erro ao enviar notificação por WhatsApp:', whatsappError);
       }
       
-      const whatsappSent = await notifyTicketOpened(newTicket).catch((error) => {
-        console.error('Erro ao enviar mensagem para o cliente:', error);
-        return false;
-      });
+      // avisa o cliente e o técnico responsável pelo WhatsApp
+      const { client: whatsappSent } = await notifyNewTicket(newTicket);
       
       res.status(201).json({ ...newTicket, whatsappSent });
     } catch (error) {
@@ -1755,10 +1765,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         console.error('Erro ao enviar notificação por WhatsApp:', whatsappError);
       }
       
-      const whatsappSent = await notifyTicketOpened(newTicket).catch((error) => {
-        console.error('Erro ao enviar mensagem para o cliente:', error);
-        return false;
-      });
+      // avisa o cliente e o técnico responsável pelo WhatsApp
+      const { client: whatsappSent } = await notifyNewTicket(newTicket);
       
       res.status(201).json({ ...newTicket, whatsappSent });
     } catch (error) {
@@ -3174,11 +3182,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const settings = req.body;
       
-      console.log('Configurações de integração recebidas:', settings);
-      
-      // Salvar cada configuração no banco de dados
+      // Salvar cada configuração no banco de dados. Chaves de IA: campo vazio
+      // mantém a chave já salva (a tela nunca recebe o valor de volta) e
+      // "__REMOVER__" apaga; os indicadores "...Configured" não são salvos.
       const { pool } = await import('./db');
-      for (const [key, value] of Object.entries(settings)) {
+      const canEditAI = ['admin', 'super_admin'].includes((req.user as any)?.role);
+      for (const [key, rawValue] of Object.entries(settings)) {
+        let value = rawValue;
+        if (key.endsWith('Configured') || key.endsWith('FromEnv')) continue;
+        // IA (chaves, modelo, prompt): só administradores alteram
+        if (key.startsWith('ai') && !canEditAI) continue;
+        if ((AI_SECRET_KEYS as readonly string[]).includes(key)) {
+          if (value === undefined || value === null || String(value).trim() === '') continue;
+          value = value === '__REMOVER__' ? '' : String(value).trim();
+        }
         await pool.query(`
           INSERT INTO system_settings (key, value, updated_at) 
           VALUES ($1, $2, NOW()) 
@@ -3232,11 +3249,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
         whatsappAdminNumber: "",
         callmebotApiKey: "",
         cnpjApiEnabled: true,
-        cnpjApiKey: ""
+        cnpjApiKey: "",
+        aiProvider: "anthropic",
+        aiAnthropicModel: DEFAULT_MODELS.anthropic,
+        aiOpenaiModel: DEFAULT_MODELS.openai,
+        aiCustomPrompt: "",
+        aiWhatsappAutoReply: true,
       };
       
       // Mesclar configurações do banco com padrões
-      const finalSettings = { ...defaultSettings, ...settings };
+      const finalSettings: Record<string, any> = { ...defaultSettings, ...settings };
+      
+      // Chaves de IA nunca voltam para a tela: só se estão configuradas
+      for (const key of AI_SECRET_KEYS) {
+        finalSettings[`${key}Configured`] = Boolean(settings[key]);
+        finalSettings[key] = "";
+      }
+      finalSettings.aiAnthropicApiKeyFromEnv = !settings.aiAnthropicApiKey && Boolean(process.env.ANTHROPIC_API_KEY);
       
       res.json(finalSettings);
     } catch (error) {
@@ -3245,6 +3274,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
         success: false, 
         message: 'Erro ao carregar configurações de integração' 
       });
+    }
+  });
+
+  // Testa a IA com a configuração salva (provedor, chave, modelo e prompt)
+  app.post('/api/settings/ai/test', isAuthenticated, async (req: Request, res: Response) => {
+    const message = typeof req.body?.message === 'string' && req.body.message.trim()
+      ? req.body.message.trim()
+      : 'Oi, bom dia! Meu computador não está ligando e preciso dele para trabalhar.';
+    try {
+      const config = await aiService.getConfig();
+      const reply = await aiService.generateResponse(message, [], 'Cliente Teste');
+      res.json({ success: true, provider: config.provider, model: config.model, message, reply });
+    } catch (error: any) {
+      console.error('Erro no teste da IA:', error?.message || error);
+      res.status(400).json({ success: false, message: error?.message || 'Erro ao chamar a IA' });
     }
   });
 
