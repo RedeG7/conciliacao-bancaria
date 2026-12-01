@@ -431,7 +431,7 @@ def modelo_planilha(modulo: str):
     não estava disponível no site")."""
     from fastapi.responses import Response
     from rpa import registry as rpa_registry
-    if modulo not in rpa_registry.MODULOS:
+    if modulo not in rpa_registry.MODULOS and modulo != "nfse_adn":
         raise HTTPException(status_code=404, detail="Módulo não encontrado")
     return Response(
         rpa_registry.planilha_modelo(modulo),
