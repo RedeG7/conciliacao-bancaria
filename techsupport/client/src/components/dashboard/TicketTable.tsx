@@ -30,33 +30,43 @@ const TicketStatus = ({ status }: TicketStatusProps) => {
   let textColor = "";
   let label = "";
 
+  // o sistema grava o status em inglês ou em português, conforme a origem
   switch (status) {
     case "new":
+    case "novo":
+    case "aberto":
+    case "open":
       bgColor = "bg-blue-100";
       textColor = "text-blue-800";
       label = "Novo";
       break;
     case "in_progress":
+    case "em_andamento":
+    case "em_progresso":
       bgColor = "bg-yellow-100";
       textColor = "text-yellow-800";
       label = "Em Progresso";
       break;
     case "waiting_client":
+    case "aguardando_cliente":
       bgColor = "bg-purple-100";
       textColor = "text-purple-800";
       label = "Aguardando Cliente";
       break;
     case "resolved":
+    case "resolvido":
       bgColor = "bg-green-100";
       textColor = "text-green-800";
       label = "Resolvido";
       break;
     case "closed":
+    case "fechado":
       bgColor = "bg-neutral-100";
       textColor = "text-neutral-800";
       label = "Fechado";
       break;
     case "cancelled":
+    case "cancelado":
       bgColor = "bg-red-100";
       textColor = "text-red-800";
       label = "Cancelado";
@@ -378,7 +388,71 @@ export default function TicketTable({
 
   return (
     <>
-      <div className="overflow-x-auto overflow-y-auto max-h-[600px] scrollbar-thin" style={{ scrollbarWidth: 'thin' }}>
+      {/* Celular: um cartão por chamado (a tabela não cabe na largura) */}
+      <div className="md:hidden divide-y divide-neutral-200 dark:divide-neutral-700">
+        {displayedTickets.map((ticket: Ticket) => {
+          const assigned = (ticket as any).assignedUserName && (ticket as any).assignedUserName !== 'Não atribuído'
+            ? (ticket as any).assignedUserName
+            : null;
+          const isOpen = !["closed", "cancelled"].includes(ticket.status);
+          return (
+            <div key={ticket.id} className="py-3">
+              <button
+                type="button"
+                className="w-full text-left"
+                onClick={() => setSelectedTicket(ticket.id)}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <p className="min-w-0 text-sm font-medium text-neutral-900 dark:text-neutral-100">
+                    <span className="text-neutral-500">#{ticket.id}</span> {ticket.title}
+                  </p>
+                  <span className="shrink-0 text-xs text-neutral-500">{formatOpenTime(ticket.createdAt)}</span>
+                </div>
+                <p className="mt-0.5 truncate text-xs text-neutral-500 dark:text-neutral-400">
+                  {getClientName(ticket.clientId)}{assigned ? ` · ${assigned}` : ""}
+                </p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <TicketStatus status={ticket.status} />
+                  <TicketPriority priority={ticket.priority} />
+                  <span className="text-xs text-neutral-400">{format(new Date(ticket.createdAt), "dd/MM/yyyy HH:mm")}</span>
+                </div>
+              </button>
+              <div className="mt-2 flex gap-2">
+                <Button size="sm" variant="ghost" className="h-8 px-2 text-primary" onClick={() => setSelectedTicket(ticket.id)}>
+                  Ver
+                </Button>
+                {isOpen && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-8 flex-1 text-green-700 border-green-200 hover:bg-green-50 hover:text-green-800"
+                    onClick={() => {
+                      setTicketToClose(ticket.id);
+                      setResolutionDate(format(new Date(), "yyyy-MM-dd'T'HH:mm"));
+                    }}
+                  >
+                    <CheckCircle className="h-4 w-4 mr-1" />
+                    Finalizar
+                  </Button>
+                )}
+                {isOpen && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-8 flex-1 text-red-700 border-red-200 hover:bg-red-50 hover:text-red-800"
+                    onClick={() => setTicketToCancel(ticket.id)}
+                  >
+                    <XCircle className="h-4 w-4 mr-1" />
+                    Cancelar
+                  </Button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="hidden md:block overflow-x-auto overflow-y-auto max-h-[600px] scrollbar-thin" style={{ scrollbarWidth: 'thin' }}>
         <table className="w-full">
           <thead className="bg-neutral-100 dark:bg-neutral-800">
             <tr>

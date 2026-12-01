@@ -29,8 +29,8 @@ export default function Tickets() {
   };
   
   return (
-    <section className="p-4 md:p-8">
-      <div className="flex justify-between items-center mb-6">
+    <section className="p-0 md:p-8">
+      <div className="flex justify-between items-center gap-3 mb-6">
         <h2 className="text-2xl font-semibold text-neutral-700">Chamados</h2>
         <Button onClick={handleCreateTicket} className="flex items-center">
           <Plus className="h-4 w-4 mr-2" /> Novo Chamado
