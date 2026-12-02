@@ -1,4 +1,5 @@
 import type { Express, Request, Response, NextFunction } from "express";
+import { createClientPortalSession, deleteClientPortalSession } from "./client-portal-sessions";
 import { storage } from "./storage";
 import { isClientAuthenticated } from "./routes";
 import { notificationService } from "./notificationService";
@@ -76,6 +77,13 @@ export function registerClientRoutes(app: Express) {
   });
   
   // Rota para obter tickets do cliente
+  // Sair do portal: invalida a chave deste login
+  app.post("/api/client/logout", async (req: Request, res: Response) => {
+    const auth = req.headers.authorization || "";
+    if (auth.startsWith("Bearer ")) await deleteClientPortalSession(auth.slice(7)).catch(() => {});
+    res.json({ success: true });
+  });
+
   // Perfil do portal: dados da empresa e do contato logado (sem senha/token)
   app.get("/api/client/profile", isClientAuthenticated, async (req: Request, res: Response) => {
     const { password, authToken, ...clientContact } = (req as any).clientContact || {};
@@ -367,11 +375,11 @@ export function registerClientRoutes(app: Express) {
         return res.status(404).json({ success: false, message: "Cliente não encontrado" });
       }
       
-      // Usar o ID do contato como token de autenticação simples
-      const authToken = `client_${contact.id}`;
+      // chave aleatória deste login (não é mais o id do contato)
+      const authToken = await createClientPortalSession(contact.id);
       
       // Retornar o contato com informações do cliente, mas sem a senha
-      const { password: _, ...contactWithoutPassword } = contact;
+      const { password: _, authToken: _oldToken, ...contactWithoutPassword } = contact;
       
       res.json({
         ...contactWithoutPassword,
@@ -807,7 +815,8 @@ export function registerClientRoutes(app: Express) {
       
       const contact = await storage.getClientContact(contactId);
       
-      if (!contact) {
+      // só contatos da própria empresa (antes qualquer contato de qualquer cliente)
+      if (!contact || contact.clientId !== req.client?.id) {
         return res.status(404).json({ 
           success: false, 
           message: "Contato não encontrado" 

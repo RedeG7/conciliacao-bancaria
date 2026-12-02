@@ -6,6 +6,7 @@ import { aiService } from "./aiService";
 import { whatsappBaileysService } from "./whatsapp-baileys";
 import { notifyNewTicket } from "./whatsapp-ticket-notifications";
 import { AI_SECRET_KEYS, DEFAULT_MODELS } from "./aiProvider";
+import { contactIdFromClientPortalToken, deleteClientPortalSessionsOfContact } from "./client-portal-sessions";
 import { db } from "./db";
 import axios from "axios";
 import { eq, and, sql, desc, lte, gte, isNull, isNotNull, inArray, notInArray } from "drizzle-orm";
@@ -109,14 +110,11 @@ export const isClientAuthenticated = async (req: Request, res: Response, next: N
   const token = authHeader.split(' ')[1];
   
   try {
-    // Extrair o ID do contato do token (formato: client_ID)
-    if (!token.startsWith('client_')) {
-      return res.status(401).json({ success: false, message: 'Token inválido' });
-    }
-    
-    const contactId = parseInt(token.replace('client_', ''));
-    if (isNaN(contactId)) {
-      return res.status(401).json({ success: false, message: 'Token inválido' });
+    // Chave aleatória criada no login (client-portal-sessions.ts); o formato
+    // antigo "client_<id>" não é mais aceito
+    const contactId = await contactIdFromClientPortalToken(token);
+    if (!contactId) {
+      return res.status(401).json({ success: false, message: 'Sessão inválida ou expirada. Faça login novamente.' });
     }
     
     // Buscar o contato do cliente pelo ID
@@ -1090,6 +1088,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Se estiver alterando a senha, criptografá-la
       if (req.body.password) {
         await storage.changeClientContactPassword(contactId, req.body.password);
+        // senha nova: os logins abertos desse usuário do portal caem
+        await deleteClientPortalSessionsOfContact(contactId);
       }
       
       // Preparar dados para atualização
@@ -3467,6 +3467,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       const success = await storage.changeClientContactPassword(contactId, password);
+      if (success) await deleteClientPortalSessionsOfContact(contactId);
       
       if (success) {
         return res.json({ success: true, message: "Senha atualizada com sucesso" });

@@ -1,4 +1,5 @@
 import { checkDatabaseConnection, pool } from './db';
+import { ensureClientPortalSessionsTable } from './client-portal-sessions';
 import { mergeLidGhostConversations, cleanupInternalNoticesAndNineDuplicates } from './whatsapp-conversations';
 
 async function createTables() {
@@ -19,6 +20,8 @@ async function createTables() {
   await pool.query(
     'CREATE UNIQUE INDEX IF NOT EXISTS whatsapp_messages_conversation_message_uniq ON whatsapp_messages (conversation_id, message_id)'
   );
+  // sessões do portal do cliente (chave aleatória por login)
+  await ensureClientPortalSessionsTable();
   const merged = await mergeLidGhostConversations();
   if (merged) console.log(`Conversas duplicadas do WhatsApp juntadas: ${merged}`);
   const cleanup = await cleanupInternalNoticesAndNineDuplicates();

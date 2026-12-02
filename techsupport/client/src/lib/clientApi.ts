@@ -42,6 +42,7 @@ export async function clientApiRequest(
     localStorage.removeItem('client_id');
     localStorage.removeItem('client_contact_id');
     localStorage.removeItem('user_type');
+    window.location.href = '/client/login';
     
     throw new Error('Sua sessão expirou. Por favor, faça login novamente.');
   }
