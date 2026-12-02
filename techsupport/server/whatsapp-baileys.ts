@@ -723,7 +723,11 @@ class WhatsAppBaileysService {
 
       if (!message.fromMe && conversation.status === 'finalizado' && !keepStatus) {
         await pool.query(
-          `UPDATE whatsapp_conversations SET status = 'aguardando', updated_at = NOW() WHERE id = $1`,
+          // novo atendimento: solta o chamado e a avaliação do atendimento anterior
+          `UPDATE whatsapp_conversations
+              SET status = 'aguardando', ticket_id = NULL, attendant_id = NULL,
+                  rating_requested_at = NULL, updated_at = NOW()
+            WHERE id = $1`,
           [conversation.id]
         );
       }
@@ -855,7 +859,7 @@ class WhatsAppBaileysService {
   async startAttending(conversationId: number, attendantId: number, attendantName: string, tenantId?: number | null): Promise<{ success: boolean; message: string }> {
     try {
       const convResult = await pool.query(
-        `SELECT phone_number, contact_name FROM whatsapp_conversations WHERE id = $1`,
+        `SELECT phone_number, contact_name, status FROM whatsapp_conversations WHERE id = $1`,
         [conversationId]
       );
       
@@ -864,6 +868,14 @@ class WhatsAppBaileysService {
       }
       
       const conversation = convResult.rows[0];
+      // conversa já finalizada iniciada de novo pelo atendente: é um novo
+      // atendimento, sem o chamado/avaliação do anterior
+      if (conversation.status === 'finalizado') {
+        await pool.query(
+          'UPDATE whatsapp_conversations SET ticket_id = NULL, rating_requested_at = NULL WHERE id = $1',
+          [conversationId]
+        );
+      }
       
       await pool.query(
         `UPDATE whatsapp_conversations 

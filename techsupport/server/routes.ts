@@ -3191,7 +3191,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         [conversationId]
       );
       const conv = convRow.rows[0] || {};
-      const ticketId: number | null = conv.ticket_id || null;
+      let ticketId: number | null = conv.ticket_id || null;
+      // chamado já avaliado (de um atendimento anterior): não pede de novo a
+      // avaliação dele — este atendimento recebe o pedido de nota próprio
+      if (ticketId) {
+        const t = await pool.query('SELECT rating FROM tickets WHERE id = $1', [ticketId]);
+        if (!t.rows[0] || t.rows[0].rating) ticketId = null;
+      }
       const phoneNumber: string = conv.phone_number || '';
       // atendimento encerrado: o G7Bot volta a responder este cliente
       if (phoneNumber) whatsappBaileysService.resumeBot(phoneNumber);
