@@ -50,8 +50,12 @@ function ClientAuthGuard({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const clientId = localStorage.getItem("client_id");
     const userRole = localStorage.getItem("user_role");
+    const token = localStorage.getItem("client-auth-token") || "";
     
-    if (!clientId) {
+    // sem login, ou com a chave do formato antigo ("client_<id>", não aceita
+    // mais pelo servidor): entra de novo
+    if (!clientId || !token.startsWith("cp_")) {
+      ["client-auth-token", "client_id", "client_contact_id", "client_name", "contact_name"].forEach((k) => localStorage.removeItem(k));
       navigate("/client/login");
     } else if (userRole === "admin") {
       navigate("/dashboard");
