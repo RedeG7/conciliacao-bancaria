@@ -23,7 +23,9 @@ RUN rm -rf uploads whatsapp-auth whatsapp-session \
   && ln -s /data/whatsapp-session whatsapp-session \
   && chmod +x docker-entrypoint.sh
 
-ENV NODE_ENV=production
+# sessão do WhatsApp gravada direto no volume (ver server/whatsapp-baileys.ts)
+ENV NODE_ENV=production \
+    WHATSAPP_AUTH_DIR=/data/whatsapp-auth
 VOLUME ["/data"]
 EXPOSE 5000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s \

@@ -21,7 +21,11 @@ import { storage } from './storage';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const AUTH_DIR = path.join(__dirname, '../whatsapp-auth');
+// Sessão do WhatsApp: no Docker fica direto no volume (WHATSAPP_AUTH_DIR=
+// /data/whatsapp-auth). Antes ia por um link /app/whatsapp-auth -> /data, e a
+// limpeza da sessão apagava o link e criava uma pasta comum no lugar: a
+// sessão nova sumia a cada deploy e era preciso ler o QR Code de novo.
+const AUTH_DIR = process.env.WHATSAPP_AUTH_DIR || path.join(__dirname, '../whatsapp-auth');
 
 if (!fs.existsSync(AUTH_DIR)) {
   fs.mkdirSync(AUTH_DIR, { recursive: true });
@@ -201,10 +205,17 @@ class WhatsAppBaileysService {
           
           this.onConnectionCallbacks.forEach(cb => cb(false));
 
-          if (shouldReconnect && this.reconnectAttempts < this.maxReconnectAttempts) {
+          if (reason === DisconnectReason.connectionReplaced) {
+            // a mesma sessão foi aberta em outro lugar: reconectar só brigaria com ela
+            this.lastError = 'O WhatsApp foi aberto em outro lugar com esta mesma sessão. Clique em Conectar para voltar.';
+            console.log('Sessão substituída em outro lugar (440): sem reconexão automática');
+          } else if (shouldReconnect) {
+            // queda de rede/servidor do WhatsApp: tenta sempre, esperando cada vez
+            // mais (5s, 10s, 20s... até 1 min) - antes desistia na 5ª tentativa
             this.reconnectAttempts++;
-            console.log(`Tentando reconectar... (tentativa ${this.reconnectAttempts})`);
-            setTimeout(() => this.initialize(), 5000);
+            const delay = Math.min(60000, 5000 * 2 ** Math.min(this.reconnectAttempts - 1, 4));
+            console.log(`Tentando reconectar em ${delay / 1000}s... (tentativa ${this.reconnectAttempts})`);
+            setTimeout(() => this.initialize(), delay);
           } else if (reason === DisconnectReason.loggedOut) {
             console.log('Usuário deslogou, limpando sessão...');
             await this.clearSession();
@@ -911,9 +922,10 @@ class WhatsAppBaileysService {
 
   private async clearSession(): Promise<void> {
     try {
-      if (fs.existsSync(AUTH_DIR)) {
-        fs.rmSync(AUTH_DIR, { recursive: true, force: true });
-        fs.mkdirSync(AUTH_DIR, { recursive: true });
+      // apaga o conteúdo, nunca a pasta (pode ser o volume ou um link para ele)
+      fs.mkdirSync(AUTH_DIR, { recursive: true });
+      for (const name of fs.readdirSync(AUTH_DIR)) {
+        fs.rmSync(path.join(AUTH_DIR, name), { recursive: true, force: true });
       }
     } catch (error) {
       console.error('Erro ao limpar sessão:', error);
