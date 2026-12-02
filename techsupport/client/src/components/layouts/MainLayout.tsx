@@ -84,7 +84,7 @@ export default function MainLayout({ children }: MainLayoutProps) {
 
       {/* Mobile Sidebar */}
       <div className={`
-        fixed top-0 left-0 bottom-0 z-50 w-[280px] bg-neutral-700 transform transition-transform duration-300 md:hidden
+        fixed inset-0 z-50 w-full bg-neutral-700 transform transition-transform duration-300 md:hidden
         ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}
       `}>
         <div className="flex justify-between items-center p-4 border-b border-neutral-600">
@@ -99,7 +99,7 @@ export default function MainLayout({ children }: MainLayoutProps) {
           </Button>
         </div>
         <div className="h-[calc(100%-60px)] overflow-y-auto">
-          <Sidebar onItemClick={toggleSidebar} />
+          <Sidebar onItemClick={toggleSidebar} mobile />
         </div>
       </div>
 
