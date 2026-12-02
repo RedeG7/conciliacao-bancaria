@@ -80,5 +80,18 @@ jobs:
             echo "== sessao do WhatsApp (pasta e quedas)"
             docker exec techsupport sh -c 'ls -ld /app/whatsapp-auth; echo "arquivos no volume: $(ls /data/whatsapp-auth 2>/dev/null | wc -l)"; echo "arquivos na pasta do app: $(ls /app/whatsapp-auth 2>/dev/null | wc -l)"; [ -f /app/whatsapp-auth/creds.json ] && echo "creds.json: sim" || echo "creds.json: nao"' 2>&1 || true
             docker logs --since 24h techsupport 2>&1 | grep -E "Conexão fechada|deslogou|WhatsApp conectado|Tentando reconectar|Sessão WhatsApp encontrada|Nenhuma sessão|limpando sessão|Auto-reconex" | cut -c1-120 | tail -25
+            echo "== avisos de chamado (ultimos 8 chamados, so ids e sim/nao)"
+            docker compose exec -T db psql -U conciliacao -d techsupport -tA -F ' | ' -c "
+              select 'chamado #' || t.id, to_char(t.created_at, 'DD/MM HH24:MI'),
+                     'status=' || t.status,
+                     'responsavel=' || coalesce(t.assigned_to::text, 'nenhum'),
+                     'responsavel_tem_whatsapp=' || coalesce((u.phone is not null and u.phone <> '')::text, '-'),
+                     'contato_cliente=' || coalesce(t.created_by_contact_id::text, 'nenhum'),
+                     'contato_tem_whatsapp=' || coalesce((coalesce(cc.whatsapp, cc.phone, '') <> '')::text, '-')
+                from tickets t left join users u on u.id = t.assigned_to left join client_contacts cc on cc.id = t.created_by_contact_id
+               order by t.id desc limit 8" 2>&1 || true
+            echo "numero do administrador preenchido: $(docker compose exec -T db psql -U conciliacao -d techsupport -tAc "select coalesce((select (value <> '')::text from system_settings where key = 'whatsappAdminNumber'), 'nao existe')" 2>&1)"
+            echo "usuarios internos com WhatsApp: $(docker compose exec -T db psql -U conciliacao -d techsupport -tAc "select count(*) filter (where coalesce(phone,'') <> '') || ' de ' || count(*) from users where role <> 'client'" 2>&1)"
+            docker logs --since 24h techsupport 2>&1 | grep -E "WHATSAPP-NOTIFY|está no WhatsApp como|Mensagem enviada|não está conectado|Erro ao avisar|NOVO CHAMADO|Conexão fechada|WhatsApp conectado" | sed -E 's/[0-9]{8,}/<num>/g' | cut -c1-110 | tail -20
             echo "== caddy -> techsupport"
             docker logs --since 30m conciliacao-caddy 2>&1 | grep -i "suporte\|techsupport" | cut -c1-300 | tail -5
