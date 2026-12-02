@@ -212,10 +212,6 @@ class NotificationService {
       const adminPhone = settings.whatsappAdminNumber;
       const apiKey = settings.callmebotApiKey;
       
-      if (!adminPhone) {
-        console.log('Número do administrador não configurado - pulando notificação WhatsApp');
-        return { success: false, message: 'Número do administrador não configurado' };
-      }
       
       // Montar mensagem
       const message = `🎫 *NOVO CHAMADO #${ticketData.ticketId}*\n\n` +
@@ -234,17 +230,26 @@ class NotificationService {
         const status = await whatsappBaileysService.getStatus();
         
         if (status.isConnected) {
-          console.log('Enviando notificação via WhatsApp Baileys (conexão direta)...');
-          // Usar modo silencioso (storeInternally=false) para não criar conversa interna
-          const result = await whatsappBaileysService.sendMessage(adminPhone, message, false);
-          if (result.success) {
-            return result;
+          // administrador de Integrações, ou os administradores com WhatsApp
+          // quando ele está vazio ou é o próprio número do sistema
+          const numbers = await whatsappBaileysService.supportAlertNumbers();
+          let sent: { success: boolean; message: string } | null = null;
+          for (const to of numbers) {
+            // modo silencioso (storeInternally=false): não cria conversa no Chat
+            const result = await whatsappBaileysService.sendMessage(to, message, false);
+            if (result.success) sent = result;
           }
+          if (sent) return sent;
         }
       } catch (baileysError) {
         console.log('WhatsApp Baileys não disponível, tentando CallMeBot...');
       }
       
+      if (!adminPhone) {
+        console.log('Número do administrador não configurado - pulando notificação WhatsApp');
+        return { success: false, message: 'Número do administrador não configurado' };
+      }
+
       // Fallback para CallMeBot se configurado
       if (apiKey) {
         console.log('Enviando notificação via CallMeBot...');

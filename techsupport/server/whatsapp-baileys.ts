@@ -514,18 +514,54 @@ class WhatsAppBaileysService {
   // Aviso ao número do administrador (Configurações > Integrações) de que um
   // cliente pediu para falar com uma pessoa no WhatsApp
   private async notifyHumanRequested(jid: string, contactName: string, motivo: string): Promise<void> {
-    const setting = await pool.query("SELECT value FROM system_settings WHERE key = 'whatsappAdminNumber'");
-    let admin = String(setting.rows[0]?.value || '').replace(/\D/g, '');
-    if (!admin) return;
-    if (admin.length === 10 || admin.length === 11) admin = `55${admin}`;
     const phone = this.formatPhoneNumber(jid).replace('@lid', '');
-    await this.sendMessage(
-      admin,
-      `👤 *Cliente pedindo atendente no WhatsApp*\n\n${contactName} (${phone}) quer falar com uma pessoa.` +
-        (motivo ? `\n📝 ${motivo}` : '') +
-        `\n\nAbra o Chat WhatsApp e clique em Iniciar Atendimento.`,
-      false
+    for (const to of await this.supportAlertNumbers()) {
+      await this.sendMessage(
+        to,
+        `👤 *Cliente pedindo atendente no WhatsApp*\n\n${contactName} (${phone}) quer falar com uma pessoa.` +
+          (motivo ? `\n📝 ${motivo}` : '') +
+          `\n\nAbra o Chat WhatsApp e clique em Iniciar Atendimento.`,
+        false
+      );
+    }
+  }
+
+  // DDD + 8 últimos dígitos: compara números com/sem 55 e com/sem o 9
+  private phoneKey(raw: string | null | undefined): string | null {
+    let d = String(raw || '').split('@')[0].split(':')[0].replace(/\D/g, '');
+    if (d.length >= 12 && d.startsWith('55')) d = d.slice(2);
+    return d.length >= 10 ? d.slice(0, 2) + d.slice(-8) : null;
+  }
+
+  // é o número do próprio WhatsApp conectado ao sistema? (mensagem para si
+  // mesmo cai em "Você" e não toca no celular de ninguém)
+  isOwnNumber(phone: string | null | undefined): boolean {
+    const own = this.phoneKey(this.socket?.user?.id);
+    return !!own && own === this.phoneKey(phone);
+  }
+
+  // Quem recebe os avisos internos (chamado sem responsável, cliente pedindo
+  // atendente): o "WhatsApp do Administrador" de Configurações > Integrações;
+  // se estiver vazio ou for o próprio número do sistema, os administradores
+  // com WhatsApp no cadastro
+  async supportAlertNumbers(): Promise<string[]> {
+    const setting = await pool.query("SELECT value FROM system_settings WHERE key = 'whatsappAdminNumber'");
+    const admin = String(setting.rows[0]?.value || '').trim();
+    if (admin && !this.isOwnNumber(admin)) return [admin];
+    const users = await pool.query(
+      `SELECT phone FROM users
+        WHERE role IN ('super_admin', 'admin') AND COALESCE(is_active, true) AND COALESCE(phone, '') <> ''`
     );
+    const seen = new Set<string>();
+    const numbers: string[] = [];
+    for (const row of users.rows) {
+      const key = this.phoneKey(row.phone);
+      if (!key || seen.has(key) || this.isOwnNumber(row.phone)) continue;
+      seen.add(key);
+      numbers.push(row.phone);
+    }
+    if (admin && numbers.length === 0) console.log('[WA] Avisos internos: o WhatsApp do Administrador é o próprio número do sistema e nenhum administrador tem WhatsApp cadastrado');
+    return numbers;
   }
 
   // G7Bot pausado nesta conversa (uma pessoa respondeu) ou voltando a responder

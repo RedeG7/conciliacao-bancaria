@@ -3203,7 +3203,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const canEditAI = ['admin', 'super_admin'].includes((req.user as any)?.role);
       for (const [key, rawValue] of Object.entries(settings)) {
         let value = rawValue;
-        if (key.endsWith('Configured') || key.endsWith('FromEnv')) continue;
+        if (key.endsWith('Configured') || key.endsWith('FromEnv') || key.endsWith('IsOwnNumber')) continue;
         // IA (chaves, modelo, prompt): só administradores alteram
         if (key.startsWith('ai') && !canEditAI) continue;
         if ((AI_SECRET_KEYS as readonly string[]).includes(key)) {
@@ -3280,6 +3280,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         finalSettings[key] = "";
       }
       finalSettings.aiAnthropicApiKeyFromEnv = !settings.aiAnthropicApiKey && Boolean(process.env.ANTHROPIC_API_KEY);
+      // aviso na tela: o número do administrador é o próprio WhatsApp do sistema
+      finalSettings.whatsappAdminIsOwnNumber = whatsappBaileysService.isOwnNumber(settings.whatsappAdminNumber);
       
       res.json(finalSettings);
     } catch (error) {
