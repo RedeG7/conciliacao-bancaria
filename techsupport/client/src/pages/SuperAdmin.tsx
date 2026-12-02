@@ -320,7 +320,7 @@ export default function SuperAdmin() {
         {/* ── TAB: LICENCIADOS ─────────────────────────────────────────────────── */}
         <TabsContent value="licensees">
           <Card>
-            <CardHeader className="flex flex-row items-center justify-between">
+            <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <CardTitle>Licenciados do Sistema</CardTitle>
                 <CardDescription>
@@ -434,7 +434,7 @@ export default function SuperAdmin() {
         {/* ── TAB: EQUIPE INTERNA ──────────────────────────────────────────────── */}
         <TabsContent value="team">
           <Card>
-            <CardHeader className="flex flex-row items-center justify-between">
+            <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <CardTitle>Equipe Interna</CardTitle>
                 <CardDescription>

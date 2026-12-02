@@ -75,3 +75,34 @@ export async function mergeLidGhostConversations(): Promise<number> {
   }
   return merged;
 }
+
+// Limpeza de início (2): avisos internos (novo chamado para o técnico, aviso
+// ao administrador) que o envio antigo gravava como conversa do Chat, e
+// conversas duplicadas pelo 9 do celular ("55 62 9 9277-1254" ao lado de
+// "55 62 9277-1254", que é a conta real que manda mensagem): junta na sem o 9.
+export async function cleanupInternalNoticesAndNineDuplicates(): Promise<{ notices: number; merged: number }> {
+  const del = await pool.query(
+    `DELETE FROM whatsapp_messages
+      WHERE from_me AND (body LIKE '%Chegou um novo chamado pra você%'
+         OR body LIKE '👤 *Cliente pedindo atendente no WhatsApp*%'
+         OR body LIKE '🎫 *NOVO CHAMADO #%')`
+  );
+  await pool.query(
+    `DELETE FROM whatsapp_conversations c
+      WHERE NOT EXISTS (SELECT 1 FROM whatsapp_messages m WHERE m.conversation_id = c.id)
+        AND NOT EXISTS (SELECT 1 FROM service_ratings r WHERE r.conversation_id = c.id)
+        AND c.ticket_id IS NULL AND c.status <> 'atendendo'`
+  );
+  const twins = await pool.query(
+    `SELECT DISTINCT n.phone_number AS with_nine, o.phone_number AS without_nine
+       FROM whatsapp_conversations n
+       JOIN whatsapp_conversations o ON o.phone_number = substr(n.phone_number, 1, 4) || substr(n.phone_number, 6)
+      WHERE n.phone_number ~ '^55[0-9]{2}9[0-9]{8}$'`
+  );
+  let merged = 0;
+  for (const row of twins.rows) {
+    if (await mergeWhatsAppConversations(row.with_nine, row.without_nine)) merged++;
+  }
+  return { notices: del.rowCount || 0, merged };
+}
+

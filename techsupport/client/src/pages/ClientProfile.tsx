@@ -57,6 +57,7 @@ export default function ClientProfile() {
       const headers = {
         "Content-Type": "application/json",
         "client-contact-id": localStorage.getItem("client_contact_id") || "",
+        Authorization: `Bearer ${localStorage.getItem("client-auth-token") || ""}`,
       };
       
       const response = await fetch("/api/client/profile", { 

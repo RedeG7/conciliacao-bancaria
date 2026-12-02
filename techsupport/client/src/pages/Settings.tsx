@@ -176,12 +176,33 @@ export default function Settings() {
   };
   
   // Profile settings state
+  // Meu Perfil: dados do usuário logado (carregados de /api/user)
   const [profileForm, setProfileForm] = useState({
-    name: "Admin User",
-    email: "admin@example.com",
-    role: "admin",
+    id: 0,
+    name: "",
+    email: "",
+    phone: "",
+    role: "",
     avatar: "",
   });
+  useEffect(() => {
+    fetch("/api/user", { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((u) => {
+        if (u?.id) {
+          setProfileForm({ id: u.id, name: u.name || "", email: u.email || "", phone: u.phone || "", role: u.role || "", avatar: u.avatar || "" });
+        }
+      })
+      .catch(() => {});
+  }, []);
+  const roleLabels: Record<string, string> = {
+    super_admin: "Super Admin",
+    admin: "Administrador",
+    supervisor: "Supervisor",
+    operacional: "Operacional",
+    support: "Suporte",
+    client: "Portal do Cliente",
+  };
   
   // Formulário de criação de usuário
   const [newUserForm, setNewUserForm] = useState({
@@ -434,11 +455,26 @@ export default function Settings() {
     }));
   };
   
-  const handleProfileSave = () => {
-    toast({
-      title: "Perfil atualizado",
-      description: "Suas informações de perfil foram atualizadas com sucesso.",
-    });
+  const handleProfileSave = async () => {
+    if (!profileForm.id || !profileForm.name.trim() || !profileForm.email.trim()) {
+      toast({ title: "Campos obrigatórios", description: "Preencha nome e e-mail.", variant: "destructive" });
+      return;
+    }
+    try {
+      const response = await fetch(`/api/users/${profileForm.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ name: profileForm.name.trim(), email: profileForm.email.trim(), phone: profileForm.phone.trim() || null }),
+      });
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || "Erro ao salvar");
+      toast({
+        title: "Perfil atualizado",
+        description: "Suas informações de perfil foram atualizadas com sucesso.",
+      });
+    } catch (error: any) {
+      toast({ title: "Erro ao salvar perfil", description: error?.message || "Tente novamente.", variant: "destructive" });
+    }
   };
   
   const handleNotificationToggle = (setting: string) => {
@@ -1189,10 +1225,22 @@ export default function Settings() {
                     />
                   </div>
                   <div className="space-y-2">
+                    <Label htmlFor="profile-phone">WhatsApp</Label>
+                    <Input
+                      id="profile-phone"
+                      name="phone"
+                      type="tel"
+                      placeholder="(62) 99999-9999"
+                      value={profileForm.phone}
+                      onChange={handleProfileChange}
+                    />
+                    <p className="text-xs text-muted-foreground">Recebe aviso dos chamados em que você for o técnico responsável.</p>
+                  </div>
+                  <div className="space-y-2">
                     <Label htmlFor="role">Função</Label>
                     <Input
                       id="role"
-                      value={profileForm.role === "admin" ? "Administrador" : "Suporte"}
+                      value={roleLabels[profileForm.role] || profileForm.role}
                       readOnly
                       disabled
                     />
@@ -1738,7 +1786,7 @@ export default function Settings() {
         {/* Categories Settings */}
         <TabsContent value="categories">
           <Card>
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <CardHeader className="flex flex-col gap-3 pb-2 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <CardTitle>Categorias de Chamados</CardTitle>
                 <CardDescription>
@@ -1766,7 +1814,7 @@ export default function Settings() {
                     <TableHeader>
                       <TableRow>
                         <TableHead>Nome</TableHead>
-                        <TableHead>Descrição</TableHead>
+                        <TableHead className="hidden sm:table-cell">Descrição</TableHead>
                         <TableHead>Cor</TableHead>
                         <TableHead>Ações</TableHead>
                       </TableRow>
@@ -1775,7 +1823,7 @@ export default function Settings() {
                       {categories.map(category => (
                         <TableRow key={category.id}>
                           <TableCell>{category.name}</TableCell>
-                          <TableCell>{category.description || "-"}</TableCell>
+                          <TableCell className="hidden sm:table-cell">{category.description || "-"}</TableCell>
                           <TableCell>
                             {category.color ? (
                               <div className="flex items-center space-x-2">
@@ -1783,7 +1831,7 @@ export default function Settings() {
                                   className="w-6 h-6 rounded-full"
                                   style={{ backgroundColor: category.color }}
                                 />
-                                <span>{category.color}</span>
+                                <span className="hidden sm:inline">{category.color}</span>
                               </div>
                             ) : (
                               "-"
@@ -1796,14 +1844,14 @@ export default function Settings() {
                                 size="sm"
                                 onClick={() => openEditCategoryDialog(category)}
                               >
-                                <Pencil className="h-4 w-4 mr-1" /> Editar
+                                <Pencil className="h-4 w-4 sm:mr-1" /><span className="hidden sm:inline">Editar</span>
                               </Button>
                               <Button
                                 variant="destructive"
                                 size="sm"
                                 onClick={() => openDeleteDialog(category)}
                               >
-                                <Trash2 className="h-4 w-4 mr-1" /> Excluir
+                                <Trash2 className="h-4 w-4 sm:mr-1" /><span className="hidden sm:inline">Excluir</span>
                               </Button>
                             </div>
                           </TableCell>
@@ -1835,8 +1883,8 @@ export default function Settings() {
                 <div className="space-y-4">
                   <h3 className="text-lg font-medium">Email</h3>
                   <div className="grid gap-4">
-                    <div className="grid grid-cols-4 gap-4">
-                      <div className="space-y-2 col-span-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+                      <div className="space-y-2 sm:col-span-1">
                         <Label htmlFor="emailService">Serviço</Label>
                         <Select
                           value={integrationSettings.emailService}
@@ -1852,7 +1900,7 @@ export default function Settings() {
                           </SelectContent>
                         </Select>
                       </div>
-                      <div className="space-y-2 col-span-3">
+                      <div className="space-y-2 sm:col-span-3">
                         <Label htmlFor="smtpHost">Servidor SMTP</Label>
                         <Input
                           id="smtpHost"
@@ -1862,8 +1910,8 @@ export default function Settings() {
                         />
                       </div>
                     </div>
-                    <div className="grid grid-cols-4 gap-4">
-                      <div className="space-y-2 col-span-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+                      <div className="space-y-2 sm:col-span-1">
                         <Label htmlFor="smtpPort">Porta</Label>
                         <Input
                           id="smtpPort"
@@ -1872,7 +1920,7 @@ export default function Settings() {
                           onChange={handleIntegrationChange}
                         />
                       </div>
-                      <div className="space-y-2 col-span-3">
+                      <div className="space-y-2 sm:col-span-3">
                         <Label htmlFor="smtpUser">Usuário</Label>
                         <Input
                           id="smtpUser"
@@ -2159,7 +2207,7 @@ export default function Settings() {
                 </div>
               </div>
             </CardContent>
-            <div className="flex justify-end gap-3 p-6 pt-0">
+            <div className="flex flex-col-reverse gap-3 p-4 pt-0 sm:flex-row sm:justify-end sm:p-6 sm:pt-0">
               <Button 
                 onClick={handleTestEmail} 
                 variant="outline" 

@@ -270,18 +270,18 @@ export default function ClientDetail({ clientId }: ClientDetailProps) {
 
       <Card>
         <CardHeader className="pb-3">
-          <CardTitle className="flex items-center justify-between">
-            <div className="flex items-center">
-              <Building className="h-5 w-5 mr-2" />
+          <CardTitle className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 break-words">
+              <Building className="h-5 w-5 shrink-0" />
               {client?.businessName}
-              {client?.tradeName && <span className="ml-2 text-sm text-neutral-500">({client.tradeName})</span>}
+              {client?.tradeName && <span className="text-sm text-neutral-500">({client.tradeName})</span>}
               {client?.isActive === false && (
                 <Badge variant="outline" className="ml-2 bg-red-100 text-red-800 border-red-200">
                   Inativo
                 </Badge>
               )}
             </div>
-            <div className="flex gap-2">
+            <div className="flex shrink-0 gap-2">
               <Button 
                 variant="outline" 
                 size="sm"
@@ -306,7 +306,7 @@ export default function ClientDetail({ clientId }: ClientDetailProps) {
         </CardHeader>
         <CardContent>
           <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
-            <TabsList className="grid grid-cols-3 w-full">
+            <TabsList className="grid grid-cols-1 sm:grid-cols-3 w-full">
               <TabsTrigger value="info" className="flex items-center">
                 <User className="h-4 w-4 mr-2" /> Informações
               </TabsTrigger>

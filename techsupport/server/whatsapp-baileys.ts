@@ -83,6 +83,8 @@ class WhatsAppBaileysService {
   // fica quieto até este horário
   private botPausedUntil: Map<string, number> = new Map();
   private static BOT_PAUSE_MS = 2 * 60 * 60 * 1000;
+  // cliente pediu atendente: o bot espera até alguém Finalizar (ou 12h)
+  private static HUMAN_WAIT_MS = 12 * 60 * 60 * 1000;
 
   constructor() {
     console.log('WhatsApp Baileys Service inicializado');
@@ -231,6 +233,8 @@ class WhatsAppBaileysService {
               // contato "@lid": usa o número real (remoteJidAlt) como chave da
               // conversa - o mesmo cliente não vira duas conversas
               const chatJid = await this.resolveChatJid(msg.key.remoteJid, (msg.key as any).remoteJidAlt);
+              // eco de aviso interno enviado em silêncio: não entra no Chat
+              if (msg.key.fromMe && (this.silentPending.delete(`${chatJid}|${messageText}`) || (msg.key.id && this.silentSentIds.delete(msg.key.id)))) continue;
               const storedMessage: StoredMessage = {
                 id: msg.key.id || Date.now().toString(),
                 remoteJid: chatJid,
@@ -252,69 +256,7 @@ class WhatsAppBaileysService {
 
               // Só responde via bot para mensagens NOVAS (não histórico) recebidas de terceiros
               if (!msg.key.fromMe && !isHistory) {
-                const jid = chatJid;
-                console.log(`[WA-BOT] Mensagem recebida de ${storedMessage.contactName} (${jid}): "${messageText.substring(0, 80)}"`);
-                try {
-                  const botBlock = await this.botBlockReason(jid);
-                  if (botBlock) {
-                    console.log(`[WA-BOT] Bot não responde ${jid}: ${botBlock}`);
-                    continue;
-                  }
-
-                  let context: WhatsAppConversationContext | undefined = this.waContexts.get(jid);
-                  if (!context) {
-                    // número cadastrado como contato de um cliente: já sabe a empresa
-                    const known = await this.findClientContactByJid(jid);
-                    context = {
-                      history: [],
-                      identifiedClientId: known?.clientId ?? null,
-                      identifiedClientName: known?.clientName ?? null,
-                      identifiedContactId: known?.contactId ?? null,
-                    };
-                    if (known) console.log(`[WA-BOT] Número reconhecido: contato #${known.contactId} da empresa #${known.clientId}`);
-                  }
-
-                  console.log(`[WA-BOT] Contexto: empresa=${context.identifiedClientName || 'não identificada'}, histórico=${context.history.length} msgs`);
-                  console.log(`[WA-BOT] Chamando IA...`);
-
-                  const { reply, updatedContext, ticketCreated } = await aiService.handleWhatsAppMessage(
-                    messageText,
-                    context,
-                    storage,
-                    storedMessage.contactName
-                  );
-
-                  // IA desligada ou sem chave (Configurações > Integrações): não responde
-                  if (!reply) {
-                    console.log('[WA-BOT] IA desligada ou sem chave - mensagem fica para o atendente');
-                    continue;
-                  }
-                  console.log(`[WA-BOT] Resposta da IA: "${reply.substring(0, 100)}"`);
-
-                  if (updatedContext.history.length > 20) {
-                    updatedContext.history = updatedContext.history.slice(-20);
-                  }
-                  this.waContexts.set(jid, updatedContext);
-
-                  await this.sendMessage(jid, reply);
-                  console.log(`[WA-BOT] Resposta enviada para ${jid}`);
-
-                  if (ticketCreated) {
-                    console.log(`[WA-BOT] Chamado #${ticketCreated.id} criado via WhatsApp para ${storedMessage.contactName}`);
-                    // liga a conversa do Chat WhatsApp ao chamado e à empresa
-                    await pool.query(
-                      `UPDATE whatsapp_conversations SET ticket_id = $1, client_id = COALESCE($2, client_id), updated_at = NOW()
-                        WHERE id = (SELECT id FROM whatsapp_conversations WHERE phone_number = $3 ORDER BY created_at DESC LIMIT 1)`,
-                      [ticketCreated.id, updatedContext.identifiedClientId, this.formatPhoneNumber(jid)]
-                    ).catch((err) => console.error('[WA-BOT] Erro ao ligar a conversa ao chamado:', err));
-                  }
-                  if (updatedContext.identifiedClientId && !context.identifiedClientId) {
-                    console.log(`[WA-BOT] Empresa identificada: ${updatedContext.identifiedClientName} (ID: ${updatedContext.identifiedClientId})`);
-                  }
-                } catch (aiError: any) {
-                  console.error('[WA-BOT] ERRO ao gerar resposta via IA:', aiError?.message || aiError);
-                  console.error('[WA-BOT] Stack:', aiError?.stack?.split('\n').slice(0, 3).join(' | '));
-                }
+                await this.runBot(chatJid, messageText, storedMessage.contactName);
               }
             }
           }
@@ -353,6 +295,42 @@ class WhatsAppBaileysService {
     return null;
   }
 
+  // número digitado -> conta real no WhatsApp ("...@s.whatsapp.net")
+  private sendJidCache: Map<string, string> = new Map();
+  // envios silenciosos ainda sem eco ("jid|texto")
+  private silentPending: Set<string> = new Set();
+  private silentSentIds: Set<string> = new Set();
+
+  // Conta real do número no WhatsApp. Muitos celulares antigos estão
+  // cadastrados sem o 9 (ex.: 55 62 9277-1254): mandar para o número com o 9
+  // "funciona" mas não chega. Pergunta ao WhatsApp e, se não existir, tenta
+  // a outra forma (com/sem o 9).
+  private async resolveSendJid(to: string): Promise<string> {
+    if (to.includes('@')) return to.trim();
+    let digits = to.replace(/\D/g, '');
+    if (digits.length === 10 || digits.length === 11) digits = `55${digits}`;
+    const fallback = `${digits}@s.whatsapp.net`;
+    const cached = this.sendJidCache.get(digits);
+    if (cached) return cached;
+    const candidates = [digits];
+    if (/^55\d{2}9\d{8}$/.test(digits)) candidates.push(digits.slice(0, 4) + digits.slice(5)); // sem o 9
+    else if (/^55\d{2}\d{8}$/.test(digits)) candidates.push(digits.slice(0, 4) + '9' + digits.slice(4)); // com o 9
+    try {
+      for (const c of candidates) {
+        const r = await this.socket?.onWhatsApp(c);
+        const hit = r?.find((x) => x.exists);
+        if (hit?.jid) {
+          this.sendJidCache.set(digits, hit.jid);
+          if (c !== digits) console.log(`[WA] ${digits} está no WhatsApp como ${hit.jid}`);
+          return hit.jid;
+        }
+      }
+    } catch (err: any) {
+      console.error('[WA] Não foi possível conferir o número no WhatsApp:', err?.message || err);
+    }
+    return fallback;
+  }
+
   // "@lid" -> número real ("...@s.whatsapp.net"), aprendido do remoteJidAlt
   private lidToPhone: Map<string, string> = new Map();
 
@@ -372,11 +350,115 @@ class WhatsAppBaileysService {
     return this.lidToPhone.get(remoteJid) || remoteJid;
   }
 
+  // G7Bot: responde a mensagem do cliente (ou fica quieto), abre o chamado e,
+  // depois do chamado, finaliza a conversa - a não ser que o cliente peça
+  // para falar com um atendente
+  private async runBot(jid: string, messageText: string, contactName: string): Promise<void> {
+    console.log(`[WA-BOT] Mensagem recebida de ${contactName} (${jid}): "${messageText.substring(0, 80)}"`);
+    try {
+
+      const botBlock = await this.botBlockReason(jid);
+      if (botBlock) {
+        console.log(`[WA-BOT] Bot não responde ${jid}: ${botBlock}`);
+        return;
+      }
+
+      let context: WhatsAppConversationContext | undefined = this.waContexts.get(jid);
+      if (!context) {
+        // número cadastrado como contato de um cliente: já sabe a empresa
+        const known = await this.findClientContactByJid(jid);
+        context = {
+          history: [],
+          identifiedClientId: known?.clientId ?? null,
+          identifiedClientName: known?.clientName ?? null,
+          identifiedContactId: known?.contactId ?? null,
+        };
+        if (known) console.log(`[WA-BOT] Número reconhecido: contato #${known.contactId} da empresa #${known.clientId}`);
+      }
+
+      console.log(`[WA-BOT] Contexto: empresa=${context.identifiedClientName || 'não identificada'}, histórico=${context.history.length} msgs`);
+      console.log(`[WA-BOT] Chamando IA...`);
+
+      const { reply, updatedContext, ticketCreated, humanRequested } = await aiService.handleWhatsAppMessage(
+        messageText,
+        context,
+        storage,
+        contactName
+      );
+
+      // IA desligada ou sem chave (Configurações > Integrações): não responde
+      if (!reply) {
+        console.log('[WA-BOT] IA desligada ou sem chave - mensagem fica para o atendente');
+        return;
+      }
+      console.log(`[WA-BOT] Resposta da IA: "${reply.substring(0, 100)}"`);
+
+      if (updatedContext.history.length > 20) {
+        updatedContext.history = updatedContext.history.slice(-20);
+      }
+      this.waContexts.set(jid, updatedContext);
+
+      await this.sendMessage(jid, reply);
+      console.log(`[WA-BOT] Resposta enviada para ${jid}`);
+
+      if (ticketCreated) {
+        console.log(`[WA-BOT] Chamado #${ticketCreated.id} criado via WhatsApp para ${contactName}`);
+        // liga a conversa do Chat WhatsApp ao chamado e à empresa
+        await pool.query(
+          `UPDATE whatsapp_conversations SET ticket_id = $1, client_id = COALESCE($2, client_id), updated_at = NOW()
+            WHERE id = (SELECT id FROM whatsapp_conversations WHERE phone_number = $3 ORDER BY created_at DESC LIMIT 1)`,
+          [ticketCreated.id, updatedContext.identifiedClientId, this.formatPhoneNumber(jid)]
+        ).catch((err) => console.error('[WA-BOT] Erro ao ligar a conversa ao chamado:', err));
+      }
+      if (updatedContext.identifiedClientId && !context.identifiedClientId) {
+        console.log(`[WA-BOT] Empresa identificada: ${updatedContext.identifiedClientName} (ID: ${updatedContext.identifiedClientId})`);
+      }
+
+      if (humanRequested) {
+        // cliente quer uma pessoa: bot sai e a conversa fica "Aguardando"
+        // até alguém assumir (Finalizar devolve a conversa ao bot)
+        this.pauseBot(jid, WhatsAppBaileysService.HUMAN_WAIT_MS);
+        await this.notifyHumanRequested(jid, contactName, humanRequested.motivo)
+          .catch((err) => console.error('[WA-BOT] Erro ao avisar sobre o pedido de atendente:', err));
+      } else if (ticketCreated) {
+        // chamado aberto: a conversa com o bot termina (vai para Finalizadas);
+        // se o cliente escrever de novo, ela volta para Aguardando
+        const conv = await pool.query(
+          `SELECT id FROM whatsapp_conversations WHERE phone_number = $1 ORDER BY created_at DESC LIMIT 1`,
+          [this.formatPhoneNumber(jid)]
+        );
+        if (conv.rows[0]) await this.finishConversation(conv.rows[0].id, false);
+        this.waContexts.delete(jid);
+        console.log(`[WA-BOT] Conversa ${jid} finalizada depois de abrir o chamado #${ticketCreated.id}`);
+      }
+    } catch (aiError: any) {
+      console.error('[WA-BOT] ERRO ao gerar resposta via IA:', aiError?.message || aiError);
+      console.error('[WA-BOT] Stack:', aiError?.stack?.split('\n').slice(0, 3).join(' | '));
+    }
+  }
+
+  // Aviso ao número do administrador (Configurações > Integrações) de que um
+  // cliente pediu para falar com uma pessoa no WhatsApp
+  private async notifyHumanRequested(jid: string, contactName: string, motivo: string): Promise<void> {
+    const setting = await pool.query("SELECT value FROM system_settings WHERE key = 'whatsappAdminNumber'");
+    let admin = String(setting.rows[0]?.value || '').replace(/\D/g, '');
+    if (!admin) return;
+    if (admin.length === 10 || admin.length === 11) admin = `55${admin}`;
+    const phone = this.formatPhoneNumber(jid).replace('@lid', '');
+    await this.sendMessage(
+      admin,
+      `👤 *Cliente pedindo atendente no WhatsApp*\n\n${contactName} (${phone}) quer falar com uma pessoa.` +
+        (motivo ? `\n📝 ${motivo}` : '') +
+        `\n\nAbra o Chat WhatsApp e clique em Iniciar Atendimento.`,
+      false
+    );
+  }
+
   // G7Bot pausado nesta conversa (uma pessoa respondeu) ou voltando a responder
   pauseBot(jidOrPhone: string, ms: number = WhatsAppBaileysService.BOT_PAUSE_MS): void {
     const jid = jidOrPhone.includes('@') ? jidOrPhone : `${jidOrPhone.replace(/\D/g, '')}@s.whatsapp.net`;
     this.botPausedUntil.set(jid, Date.now() + ms);
-    console.log(`[WA-BOT] Atendente respondeu em ${jid}: G7Bot pausado nesta conversa`);
+    console.log(`[WA-BOT] G7Bot pausado em ${jid} (atendente na conversa)`);
   }
 
   resumeBot(jidOrPhone: string): void {
@@ -697,14 +779,19 @@ class WhatsAppBaileysService {
 
     try {
       // JID completo (ex.: "...@lid", identificador que o WhatsApp usa no lugar
-      // do número em alguns contatos) vai como está; só dígitos = número
-      const formattedNumber = to.includes('@')
-        ? to.trim()
-        : `${to.replace(/\D/g, '')}@s.whatsapp.net`;
+      // do número em alguns contatos) vai como está; só dígitos = número, com a
+      // conta real conferida no WhatsApp (com ou sem o 9 do celular)
+      const formattedNumber = await this.resolveSendJid(to);
+      // aviso interno (técnico, administrador): o eco não vira mensagem do Chat
+      if (!storeInternally) {
+        this.silentPending.add(`${formattedNumber}|${message}`);
+        if (this.silentPending.size > 200) this.silentPending.delete(this.silentPending.values().next().value as string);
+      }
 
       const sentMsg = await this.socket.sendMessage(formattedNumber, { text: message });
       if (sentMsg?.key?.id) {
         this.systemSentIds.add(sentMsg.key.id);
+        if (!storeInternally) this.silentSentIds.add(sentMsg.key.id);
         if (this.systemSentIds.size > 1000) {
           this.systemSentIds.delete(this.systemSentIds.values().next().value as string);
         }
