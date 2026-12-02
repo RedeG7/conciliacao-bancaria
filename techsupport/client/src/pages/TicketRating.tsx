@@ -155,7 +155,7 @@ export default function TicketRating() {
           </div>
           <CardTitle className="text-2xl">Avalie nosso atendimento</CardTitle>
           <CardDescription>
-            Chamado #{ticketInfo?.ticketId}: {ticketInfo?.title}
+            {ticketInfo?.ticketId ? `Chamado #${ticketInfo.ticketId}: ${ticketInfo?.title}` : ticketInfo?.title}
           </CardDescription>
         </CardHeader>
         

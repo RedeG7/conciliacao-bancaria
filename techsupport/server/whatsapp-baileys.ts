@@ -573,7 +573,7 @@ class WhatsAppBaileysService {
     const conv = await pool.query(
       `SELECT id, ticket_id, client_id, attendant_id, contact_name, farewell_after_rating
          FROM whatsapp_conversations
-        WHERE phone_number = $1 AND status = 'finalizado'
+        WHERE phone_number = $1
           AND rating_requested_at > NOW() - INTERVAL '2 days'
         ORDER BY created_at DESC LIMIT 1`,
       [this.formatPhoneNumber(jid)]
@@ -723,10 +723,10 @@ class WhatsAppBaileysService {
 
       if (!message.fromMe && conversation.status === 'finalizado' && !keepStatus) {
         await pool.query(
-          // novo atendimento: solta o chamado e a avaliação do atendimento anterior
+          // novo atendimento: solta o chamado do anterior (o link de avaliação
+          // continua valendo até o próximo Finalizar gerar outro)
           `UPDATE whatsapp_conversations
-              SET status = 'aguardando', ticket_id = NULL, attendant_id = NULL,
-                  rating_requested_at = NULL, updated_at = NOW()
+              SET status = 'aguardando', ticket_id = NULL, attendant_id = NULL, updated_at = NOW()
             WHERE id = $1`,
           [conversation.id]
         );
@@ -872,7 +872,7 @@ class WhatsAppBaileysService {
       // atendimento, sem o chamado/avaliação do anterior
       if (conversation.status === 'finalizado') {
         await pool.query(
-          'UPDATE whatsapp_conversations SET ticket_id = NULL, rating_requested_at = NULL WHERE id = $1',
+          'UPDATE whatsapp_conversations SET ticket_id = NULL WHERE id = $1',
           [conversationId]
         );
       }

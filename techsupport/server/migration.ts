@@ -18,6 +18,15 @@ async function createTables() {
       ADD COLUMN IF NOT EXISTS internal_note TEXT,
       ADD COLUMN IF NOT EXISTS rating_requested_at TIMESTAMP,
       ADD COLUMN IF NOT EXISTS farewell_after_rating BOOLEAN`);
+  // link de avaliação com estrelas a cada atendimento finalizado
+  await pool.query(`
+    ALTER TABLE whatsapp_conversations
+      ADD COLUMN IF NOT EXISTS rating_token TEXT,
+      ADD COLUMN IF NOT EXISTS rating_value INTEGER,
+      ADD COLUMN IF NOT EXISTS rating_feedback TEXT`);
+  await pool.query(
+    'CREATE INDEX IF NOT EXISTS whatsapp_conversations_rating_token_idx ON whatsapp_conversations (rating_token)'
+  );
   // mensagem gravada duas vezes (no envio e no eco do WhatsApp): apaga as
   // repetidas e impede de novo (o "ON CONFLICT DO NOTHING" passa a valer)
   await pool.query(`
