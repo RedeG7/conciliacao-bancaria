@@ -40,6 +40,7 @@ import obrigacoes
 import tela_obrigacoes
 import tela_nfse_adn
 from rpa.nfse_adn import banco as nfse_banco
+import soc_acompanhamento
 import societario
 import tela_societario
 import json
@@ -117,6 +118,7 @@ def _garantir_schema_extra() -> bool:
     admissoes_canais.garantir_schema()
     obrigacoes.garantir_schema()
     societario.garantir_schema()
+    soc_acompanhamento.garantir_schema()
     nfse_banco.garantir_schema()
     return True
 

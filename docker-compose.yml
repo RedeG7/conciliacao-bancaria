@@ -121,7 +121,9 @@ services:
       # SEFAZ-GO tem verificacao da Cloudflare que nao passa no navegador
       # do VPS (confirmado ao vivo) - roda no programa do PC do escritorio
       # (attended_worker/gui_nfgo.py), que pega a execucao pela API.
-      - WORKER_MODULOS=issweb_rest_dms
+      # juceg_acompanhamento: consulta dos protocolos da JUCEG com o
+      # certificado do escritorio (rpa/juceg/tarefa.py), com a fila vazia.
+      - WORKER_MODULOS=issweb_rest_dms,juceg_acompanhamento
     depends_on:
       db:
         condition: service_healthy

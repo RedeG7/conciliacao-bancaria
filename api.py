@@ -37,6 +37,8 @@ import admissoes
 import admissoes_canais
 import auth
 import obrigacoes
+import soc_acompanhamento
+import societario
 from rpa import core as rpa_core
 
 app = FastAPI(title="Hub RedeG7 - API attended", docs_url=None, redoc_url=None)
@@ -65,9 +67,12 @@ def _startup() -> None:
     admissoes.garantir_schema()
     admissoes_canais.garantir_schema()
     obrigacoes.garantir_schema()
+    societario.garantir_schema()
+    soc_acompanhamento.garantir_schema()
     _iniciar_sinc_canais()
     _iniciar_sinc_obrigacoes()
     _iniciar_sinc_nfse()
+    _iniciar_acomp_juceg()
 
 
 # Admissões: o Acessórias não avisa quando chega solicitação (sem webhook),
@@ -130,6 +135,27 @@ def _laco_sinc_nfse() -> None:
 def _iniciar_sinc_nfse() -> None:
     if _NFSE_VERIFICA_S > 0:
         threading.Thread(target=_laco_sinc_nfse, name="nfse-adn-sinc", daemon=True).start()
+
+
+# Acompanhamento automático da JUCEG (soc_acompanhamento.py): a cada volta
+# classifica as telas que o worker leu no portal com o certificado (fila) e,
+# uma vez por dia na hora configurada, lê a caixa de e-mail de cada escritório.
+# SOC_ACOMP_INTERVALO_S=0 desliga (os testes desligam).
+_ACOMP_INTERVALO_S = int(os.environ.get("SOC_ACOMP_INTERVALO_S", "60") or 0)
+
+
+def _laco_acomp_juceg() -> None:
+    while True:
+        time.sleep(_ACOMP_INTERVALO_S)
+        try:
+            soc_acompanhamento.ler_todos()
+        except Exception as e:  # noqa: BLE001 - o laço nunca pode morrer
+            print(f"[societario] acompanhamento JUCEG falhou: {type(e).__name__}", flush=True)
+
+
+def _iniciar_acomp_juceg() -> None:
+    if _ACOMP_INTERVALO_S > 0:
+        threading.Thread(target=_laco_acomp_juceg, name="soc-acomp-juceg", daemon=True).start()
 
 
 # ---------------------------------------------------------------------------
