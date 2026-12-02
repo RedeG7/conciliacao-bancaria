@@ -3012,7 +3012,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!phone || (!phone.includes('@') && phone.replace(/\D/g, '').length < 10)) {
         return res.status(400).json({ success: false, message: 'Informe o WhatsApp com DDD' });
       }
-      const conversation = await whatsappBaileysService.openConversation(phone, req.body.name || null);
+      let conversation: any = await whatsappBaileysService.openConversation(phone, req.body.name || null);
+      // conversa iniciada por uma pessoa pela plataforma: já começa "Em
+      // atendimento" com quem abriu, e o G7Bot fica fora (até Finalizar)
+      const user = req.user as any;
+      if (user?.id && conversation?.phone_number) {
+        whatsappBaileysService.pauseBot(conversation.phone_number);
+        await whatsappBaileysService.claimConversation(conversation.phone_number, user.id, getActiveTenantId(req));
+        const { pool } = await import('./db');
+        const fresh = await pool.query('SELECT * FROM whatsapp_conversations WHERE id = $1', [conversation.id]);
+        conversation = fresh.rows[0] || conversation;
+      }
       res.json({ success: true, conversation });
     } catch (error) {
       console.error('Erro ao abrir conversa:', error);
@@ -3073,6 +3083,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       const result = await whatsappBaileysService.sendMessage(to, message);
+      // mensagem de uma pessoa pela plataforma: a conversa passa a ser do
+      // atendente ("Em atendimento") e o G7Bot não responde o cliente
+      if (result.success) {
+        whatsappBaileysService.pauseBot(to);
+        const user = req.user as any;
+        if (user?.id) {
+          await whatsappBaileysService
+            .claimConversation(to, user.id, getActiveTenantId(req))
+            .catch((err) => console.error('Erro ao assumir a conversa:', err));
+        }
+      }
       res.json(result);
     } catch (error) {
       console.error('Erro ao enviar mensagem:', error);

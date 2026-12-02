@@ -849,7 +849,9 @@ class WhatsAppBaileysService {
     const phoneNumber = to.includes('@') ? this.formatPhoneNumber(to) : to.replace(/\D/g, '');
     await pool.query(
       `UPDATE whatsapp_conversations
-          SET status = 'atendendo', attendant_id = $1, tenant_id = COALESCE(tenant_id, $3), started_at = NOW(), updated_at = NOW()
+          SET status = 'atendendo', attendant_id = $1, tenant_id = COALESCE(tenant_id, $3), started_at = NOW(), updated_at = NOW(),
+              -- conversa finalizada retomada pelo atendente: novo atendimento, sem o chamado anterior
+              ticket_id = CASE WHEN status = 'finalizado' THEN NULL ELSE ticket_id END
         WHERE id = (SELECT id FROM whatsapp_conversations WHERE phone_number = $2 ORDER BY created_at DESC LIMIT 1)
           AND status <> 'atendendo'`,
       [attendantId, phoneNumber, tenantId ?? null]
