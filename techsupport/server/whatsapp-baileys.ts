@@ -13,6 +13,8 @@ import { Boom } from '@hapi/boom';
 import QRCode from 'qrcode';
 import pino from 'pino';
 import fs from 'fs';
+import { execFile } from 'child_process';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { pool } from './db';
@@ -32,6 +34,33 @@ const AUTH_DIR = process.env.WHATSAPP_AUTH_DIR || path.join(__dirname, '../whats
 
 if (!fs.existsSync(AUTH_DIR)) {
   fs.mkdirSync(AUTH_DIR, { recursive: true });
+}
+
+// Arquivo de mídia do WhatsApp em uploads ("whatsapp-<hora>-<id>.<ext>"): o
+// Chat mostra/toca pelo endereço /uploads/<arquivo>
+function saveUpload(buffer: Buffer, ext: string, id?: string | null): string {
+  const safeExt = (ext || 'bin').replace(/[^a-z0-9]/gi, '').slice(0, 5).toLowerCase() || 'bin';
+  const filename = `whatsapp-${Date.now()}-${String(id || Math.random().toString(36).slice(2)).replace(/[^A-Za-z0-9]/g, '').slice(0, 20)}.${safeExt}`;
+  const dir = path.join(process.cwd(), 'uploads');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, filename), buffer);
+  return filename;
+}
+
+// Áudio gravado no navegador (webm/mp4) -> OGG/Opus, o formato da mensagem de
+// voz do WhatsApp. Sem ffmpeg devolve null (vai como arquivo de áudio comum).
+function toOggOpus(input: Buffer): Promise<Buffer | null> {
+  return new Promise((resolve) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-audio-'));
+    const src = path.join(tmp, 'in'); const dst = path.join(tmp, 'out.ogg');
+    fs.writeFileSync(src, input);
+    execFile('ffmpeg', ['-y', '-i', src, '-vn', '-c:a', 'libopus', '-b:a', '32k', '-ac', '1', '-ar', '48000', dst], { timeout: 60000 }, (err) => {
+      const out = !err && fs.existsSync(dst) ? fs.readFileSync(dst) : null;
+      if (err) console.error('[WA] ffmpeg não converteu o áudio:', err.message);
+      fs.rmSync(tmp, { recursive: true, force: true });
+      resolve(out);
+    });
+  });
 }
 
 // foto/áudio recebido: texto mostrado no Chat, texto para a IA, imagem e anexo
@@ -274,7 +303,15 @@ class WhatsAppBaileysService {
                 contactName: (!msg.key.fromMe && msg.pushName) || this.formatPhoneNumber(chatJid)
               };
               
-              await this.storeMessage(storedMessage);
+              // resposta de nota (1 a 5) a uma conversa finalizada: grava a
+              // avaliação e a conversa continua finalizada (não chama o G7Bot)
+              const ratingCaptured = !msg.key.fromMe && !isHistory
+                ? await this.tryCaptureRating(chatJid, messageText).catch((err) => {
+                    console.error('[WA] Erro ao gravar a avaliação:', err);
+                    return false;
+                  })
+                : false;
+              await this.storeMessage(storedMessage, ratingCaptured);
               this.updateContact(chatJid, msg.key.fromMe ? '' : msg.pushName || '', storedMessage.timestamp, !msg.key.fromMe);
               this.onMessageCallbacks.forEach(cb => cb(storedMessage));
               
@@ -284,7 +321,7 @@ class WhatsAppBaileysService {
               }
 
               // Só responde via bot para mensagens NOVAS (não histórico) recebidas de terceiros
-              if (!msg.key.fromMe && !isHistory) {
+              if (!msg.key.fromMe && !isHistory && !ratingCaptured) {
                 await this.runBot(chatJid, media ? media.botText : messageText, storedMessage.contactName, media);
               }
             }
@@ -396,10 +433,7 @@ class WhatsAppBaileysService {
         const caption = (image.caption || '').trim();
         const mediaType = (image.mimetype || 'image/jpeg').split(';')[0];
         const ext = mediaType.split('/')[1]?.replace('jpeg', 'jpg') || 'jpg';
-        const filename = `whatsapp-${Date.now()}-${(msg.key.id || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 20)}.${ext}`;
-        const dir = path.join(process.cwd(), 'uploads');
-        fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(path.join(dir, filename), buffer);
+        const filename = saveUpload(buffer, ext, msg.key.id);
         return {
           // o endereço da foto vai no texto: o Chat mostra a imagem para o atendente
           display: `📷 Imagem${caption ? `: ${caption}` : ''}\n/uploads/${filename}`,
@@ -413,9 +447,11 @@ class WhatsAppBaileysService {
           console.error('[WA] Erro ao transcrever áudio:', err?.message || err);
           return null;
         });
+        // guarda o áudio: o atendente ouve no Chat
+        const audioFile = saveUpload(buffer, 'ogg', msg.key.id);
         return text
-          ? { display: `🎤 Áudio: "${text}"`, botText: text, images: [] }
-          : { display: '🎤 Áudio', botText: '(áudio não transcrito)', images: [] };
+          ? { display: `🎤 Áudio: "${text}"\n/uploads/${audioFile}`, botText: text, images: [] }
+          : { display: `🎤 Áudio\n/uploads/${audioFile}`, botText: '(áudio não transcrito)', images: [] };
       }
     } catch (err: any) {
       console.error('[WA] Erro ao baixar mídia:', err?.message || err);
@@ -526,6 +562,42 @@ class WhatsAppBaileysService {
     }
   }
 
+  // Nota do cliente depois de Finalizar ("De 1 a 5..."): aceita "5", "nota 4",
+  // "3 estrelas", "⭐⭐⭐⭐". Vale por 2 dias após o pedido.
+  private async tryCaptureRating(jid: string, text: string): Promise<boolean> {
+    const t = (text || '').trim();
+    const stars = (t.match(/⭐/g) || []).length;
+    const m = t.match(/^(?:nota\s*)?([1-5])(?:\s*(?:estrelas?|\/\s*5|de\s*5))?\s*[!.]*$/i);
+    const rating = m ? Number(m[1]) : stars >= 1 && stars <= 5 && t.replace(/⭐|\s/g, '') === '' ? stars : 0;
+    if (!rating) return false;
+    const conv = await pool.query(
+      `SELECT id, ticket_id, client_id, attendant_id, contact_name, farewell_after_rating
+         FROM whatsapp_conversations
+        WHERE phone_number = $1 AND status = 'finalizado'
+          AND rating_requested_at > NOW() - INTERVAL '2 days'
+        ORDER BY created_at DESC LIMIT 1`,
+      [this.formatPhoneNumber(jid)]
+    );
+    const c = conv.rows[0];
+    if (!c) return false;
+    await this.saveRating({
+      conversationId: c.id,
+      ticketId: c.ticket_id || undefined,
+      clientId: c.client_id || undefined,
+      attendantId: c.attendant_id || undefined,
+      rating,
+    });
+    await pool.query('UPDATE whatsapp_conversations SET rating_requested_at = NULL WHERE id = $1', [c.id]);
+    const name = String(c.contact_name || '').trim().split(/\s+/)[0] || 'Cliente';
+    let thanks = `Obrigado pela avaliação, ${name}! ${'⭐'.repeat(rating)}`;
+    if (c.farewell_after_rating) {
+      thanks += `\n\n👋🏻 Atendimento finalizado!\nObrigado por escolher a RedeG7 Soluções em TI 🔰🔐\nEstamos sempre à disposição 😉`;
+    }
+    await this.sendMessage(jid, thanks);
+    console.log(`[WA] Avaliação ${rating}/5 gravada para a conversa #${c.id}`);
+    return true;
+  }
+
   // DDD + 8 últimos dígitos: compara números com/sem 55 e com/sem o 9
   private phoneKey(raw: string | null | undefined): string | null {
     let d = String(raw || '').split('@')[0].split(':')[0].replace(/\D/g, '');
@@ -541,26 +613,25 @@ class WhatsAppBaileysService {
   }
 
   // Quem recebe os avisos internos (chamado sem responsável, cliente pedindo
-  // atendente): o "WhatsApp do Administrador" de Configurações > Integrações;
-  // se estiver vazio ou for o próprio número do sistema, os administradores
-  // com WhatsApp no cadastro
+  // atendente): o "WhatsApp do Administrador" de Configurações > Integrações e
+  // toda a equipe com WhatsApp no cadastro do usuário - nunca o próprio número
+  // do sistema (mensagem para si mesmo não toca em ninguém)
   async supportAlertNumbers(): Promise<string[]> {
     const setting = await pool.query("SELECT value FROM system_settings WHERE key = 'whatsappAdminNumber'");
-    const admin = String(setting.rows[0]?.value || '').trim();
-    if (admin && !this.isOwnNumber(admin)) return [admin];
     const users = await pool.query(
       `SELECT phone FROM users
-        WHERE role IN ('super_admin', 'admin') AND COALESCE(is_active, true) AND COALESCE(phone, '') <> ''`
+        WHERE role <> 'client' AND COALESCE(is_active, true) AND NOT COALESCE(is_blocked, false)
+          AND COALESCE(phone, '') <> ''`
     );
     const seen = new Set<string>();
     const numbers: string[] = [];
-    for (const row of users.rows) {
-      const key = this.phoneKey(row.phone);
-      if (!key || seen.has(key) || this.isOwnNumber(row.phone)) continue;
+    for (const raw of [String(setting.rows[0]?.value || '').trim(), ...users.rows.map((r: any) => r.phone)]) {
+      const key = this.phoneKey(raw);
+      if (!key || seen.has(key) || this.isOwnNumber(raw)) continue;
       seen.add(key);
-      numbers.push(row.phone);
+      numbers.push(raw);
     }
-    if (admin && numbers.length === 0) console.log('[WA] Avisos internos: o WhatsApp do Administrador é o próprio número do sistema e nenhum administrador tem WhatsApp cadastrado');
+    if (numbers.length === 0) console.log('[WA] Avisos internos: ninguém da equipe tem WhatsApp cadastrado (fora o próprio número do sistema)');
     return numbers;
   }
 
@@ -615,7 +686,7 @@ class WhatsAppBaileysService {
     return jid.replace('@s.whatsapp.net', '').replace('@g.us', '');
   }
 
-  private async storeMessage(message: StoredMessage): Promise<void> {
+  private async storeMessage(message: StoredMessage, keepStatus = false): Promise<void> {
     const jid = message.remoteJid;
     const phoneNumber = this.formatPhoneNumber(jid);
     console.log(`Armazenando mensagem para ${jid}: "${message.body.substring(0, 30)}..." fromMe: ${message.fromMe}`);
@@ -650,7 +721,7 @@ class WhatsAppBaileysService {
         [new Date(message.timestamp), conversation.id]
       );
 
-      if (!message.fromMe && conversation.status === 'finalizado') {
+      if (!message.fromMe && conversation.status === 'finalizado' && !keepStatus) {
         await pool.query(
           `UPDATE whatsapp_conversations SET status = 'aguardando', updated_at = NOW() WHERE id = $1`,
           [conversation.id]
@@ -879,6 +950,54 @@ class WhatsAppBaileysService {
     } catch (error) {
       console.error('Erro ao buscar mensagens:', error);
       return [];
+    }
+  }
+
+  // Envia foto, arquivo ou áudio pelo Chat WhatsApp (o atendente). A cópia
+  // fica em uploads e a mensagem no Chat aponta para ela.
+  async sendMedia(
+    to: string,
+    file: { buffer: Buffer; mimetype: string; fileName: string },
+    caption = ''
+  ): Promise<{ success: boolean; message: string }> {
+    if (!this.socket || this.connectionStatus !== 'connected') {
+      return { success: false, message: 'WhatsApp não está conectado' };
+    }
+    try {
+      const jid = await this.resolveSendJid(to);
+      const mimetype = (file.mimetype || 'application/octet-stream').split(';')[0];
+      const ext = (file.fileName.split('.').pop() || mimetype.split('/')[1] || 'bin').toLowerCase();
+      let content: any;
+      let display: string;
+      if (mimetype.startsWith('image/')) {
+        const saved = saveUpload(file.buffer, ext === 'jpeg' ? 'jpg' : ext);
+        content = { image: file.buffer, caption: caption || undefined, mimetype };
+        display = `📷 Imagem${caption ? `: ${caption}` : ''}\n/uploads/${saved}`;
+      } else if (mimetype.startsWith('audio/')) {
+        const ogg = mimetype === 'audio/ogg' ? file.buffer : await toOggOpus(file.buffer);
+        const audio = ogg || file.buffer;
+        const saved = saveUpload(audio, ogg ? 'ogg' : ext);
+        content = ogg
+          ? { audio, mimetype: 'audio/ogg; codecs=opus', ptt: true }
+          : { audio, mimetype };
+        display = `🎤 Áudio\n/uploads/${saved}`;
+      } else {
+        const saved = saveUpload(file.buffer, ext);
+        content = { document: file.buffer, mimetype, fileName: file.fileName, caption: caption || undefined };
+        display = `📎 ${file.fileName}${caption ? ` - ${caption}` : ''}\n/uploads/${saved}`;
+      }
+      const sent = await this.socket.sendMessage(jid, content);
+      const id = sent?.key?.id || `media-${Date.now()}`;
+      this.systemSentIds.add(id);
+      await this.storeMessage({ id, remoteJid: jid, fromMe: true, body: display, timestamp: Date.now(), contactName: 'Você' });
+      // o eco do WhatsApp pode ter gravado antes o texto sem o arquivo
+      await pool.query('UPDATE whatsapp_messages SET body = $1 WHERE message_id = $2', [display, id]);
+      this.updateContact(jid, '', Date.now(), false);
+      console.log(`Mídia enviada para ${jid} (${mimetype})`);
+      return { success: true, message: 'Enviado' };
+    } catch (error) {
+      console.error('Erro ao enviar mídia:', error);
+      return { success: false, message: `Erro: ${error instanceof Error ? error.message : 'desconhecido'}` };
     }
   }
 

@@ -27,22 +27,40 @@ import {
   Loader2, Search, Send, RefreshCw, QrCode, MessageCircle, 
   Plus, User, Clock, Headphones, CheckCircle, Phone,
   Play, Square, Ticket, Star, Users, MessageSquarePlus,
-  ArrowLeft,
+  ArrowLeft, Paperclip, Mic, X,
 } from "lucide-react";
 
-// foto recebida pelo WhatsApp: o texto traz "/uploads/whatsapp-..." - mostra a imagem
-const WA_IMAGE = /(\/uploads\/whatsapp-[A-Za-z0-9-]+\.(?:jpg|png|webp|gif))/;
+// mídia do WhatsApp: o texto traz "/uploads/whatsapp-..." - mostra a foto,
+// toca o áudio ou abre o arquivo
+const WA_MEDIA = /(\/uploads\/whatsapp-[A-Za-z0-9-]+\.([a-z0-9]{1,5}))/i;
 function renderMessageBody(body: string) {
-  const m = body.match(WA_IMAGE);
+  const m = body.match(WA_MEDIA);
   if (!m) return body;
-  const text = body.replace(m[1], "").trim();
+  const url = m[1];
+  const ext = m[2].toLowerCase();
+  const text = body.replace(url, "").trim();
+  if (["jpg", "jpeg", "png", "webp", "gif"].includes(ext)) {
+    return (
+      <>
+        <a href={url} target="_blank" rel="noreferrer">
+          <img src={url} alt="Imagem" className="mb-1 max-h-64 w-auto max-w-full rounded-md" />
+        </a>
+        {text.replace(/^📷 Imagem:?\s*/, "")}
+      </>
+    );
+  }
+  if (["ogg", "oga", "mp3", "m4a", "webm", "wav", "opus"].includes(ext)) {
+    return (
+      <>
+        <audio controls src={url} className="mb-1 h-10 w-60 max-w-full" />
+        {text.replace(/^🎤 Áudio:?\s*/, "")}
+      </>
+    );
+  }
   return (
-    <>
-      <a href={m[1]} target="_blank" rel="noreferrer">
-        <img src={m[1]} alt="Imagem enviada pelo cliente" className="mb-1 max-h-64 w-auto max-w-full rounded-md" />
-      </a>
-      {text}
-    </>
+    <a href={url} target="_blank" rel="noreferrer" className="underline break-all">
+      {text || "📎 Abrir arquivo"}
+    </a>
   );
 }
 
@@ -97,6 +115,8 @@ export default function WhatsAppContacts() {
   const [newMessage, setNewMessage] = useState("");
   const [loading, setLoading] = useState(true);
   const [sendingMessage, setSendingMessage] = useState(false);
+  // Finalizar: pedir nota de 1 a 5 ao cliente pelo WhatsApp (sem chamado vinculado)
+  const [askClientRating, setAskClientRating] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [qrCode, setQrCode] = useState<string | null>(null);
   const [showQrCode, setShowQrCode] = useState(false);
@@ -372,6 +392,7 @@ export default function WhatsAppContacts() {
     setFinishRating(0);
     setFinishComment("");
     setSendFarewellMessage(true);
+    setAskClientRating(true);
     setShowFinishDialog(true);
   };
 
@@ -383,8 +404,8 @@ export default function WhatsAppContacts() {
     try {
       const response = await apiRequest("POST", `/api/whatsapp/conversations/${selectedConversation.id}/finish`, {
         sendFarewellMessage,
+        askRating: askClientRating,
         clientName: selectedConversation.contact_name,
-        rating: finishRating > 0 ? finishRating : undefined,
         comment: finishComment || undefined
       });
       const data = await response.json();
@@ -392,12 +413,12 @@ export default function WhatsAppContacts() {
       if (data.success) {
         const hasLinkedTicket = !!selectedConversation.ticket_id;
         let description = "Atendimento finalizado com sucesso.";
-        if (hasLinkedTicket) {
-          description += data.ratingLinkSent
+        if (data.ratingLinkSent) {
+          description += hasLinkedTicket
             ? " ⭐ Link de avaliação enviado ao cliente pelo WhatsApp."
-            : data.ratingLinkWarning
-            ? ` Aviso: ${data.ratingLinkWarning}`
-            : "";
+            : " ⭐ Pedimos ao cliente uma nota de 1 a 5 pelo WhatsApp.";
+        } else if (data.ratingLinkWarning && (hasLinkedTicket || askClientRating)) {
+          description += ` Aviso: ${data.ratingLinkWarning}`;
         }
         toast({ title: "Atendimento finalizado", description });
         fetchConversations();
@@ -416,7 +437,110 @@ export default function WhatsAppContacts() {
     }
   };
 
+  // Anexo (arquivo, foto colada com Ctrl+V ou áudio gravado) a enviar
+  const [pendingFile, setPendingFile] = useState<{ file: File; previewUrl: string | null } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [recording, setRecording] = useState<{ recorder: MediaRecorder; startedAt: number } | null>(null);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const recordChunks = useRef<Blob[]>([]);
+  const cancelRecording = useRef(false);
+
+  useEffect(() => {
+    if (!recording) return;
+    const t = setInterval(() => setRecordSeconds(Math.floor((Date.now() - recording.startedAt) / 1000)), 500);
+    return () => clearInterval(t);
+  }, [recording]);
+
+  const choosePendingFile = (file: File) => {
+    if (file.size > 16 * 1024 * 1024) {
+      toast({ title: "Arquivo muito grande", description: "O limite é 16 MB.", variant: "destructive" });
+      return;
+    }
+    setPendingFile({ file, previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : null });
+  };
+
+  const clearPendingFile = () => {
+    if (pendingFile?.previewUrl) URL.revokeObjectURL(pendingFile.previewUrl);
+    setPendingFile(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
+  // Ctrl+V com imagem (print, foto copiada): vira anexo
+  const handlePaste = (e: React.ClipboardEvent) => {
+    const item = Array.from(e.clipboardData.items).find((i) => i.kind === "file" && i.type.startsWith("image/"));
+    const file = item?.getAsFile();
+    if (!file) return;
+    e.preventDefault();
+    const ext = file.type.split("/")[1] || "png";
+    choosePendingFile(new File([file], file.name && file.name !== "image.png" ? file.name : `imagem-colada.${ext}`, { type: file.type }));
+  };
+
+  const sendFile = async (file: File, caption: string) => {
+    if (!selectedConversation) return false;
+    const form = new FormData();
+    form.append("to", selectedConversation.phone_number);
+    form.append("caption", caption);
+    form.append("file", file);
+    const response = await fetch("/api/whatsapp/send-media", { method: "POST", body: form, credentials: "include" });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.success) {
+      toast({ title: "Erro", description: data.message || "Não foi possível enviar o arquivo", variant: "destructive" });
+      return false;
+    }
+    setSelectedConversation(prev => (prev && prev.status === "aguardando" ? { ...prev, status: "atendendo" } : prev));
+    loadConversationMessages(selectedConversation.id);
+    setTimeout(() => fetchConversations(), 1000);
+    return true;
+  };
+
+  // Gravar áudio: clica para começar, clica de novo para enviar (X cancela)
+  const toggleRecording = async () => {
+    if (recording) {
+      cancelRecording.current = false;
+      recording.recorder.stop();
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mime = ["audio/ogg;codecs=opus", "audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((t) => MediaRecorder.isTypeSupported(t)) || "";
+      const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+      recordChunks.current = [];
+      recorder.ondataavailable = (ev) => ev.data.size && recordChunks.current.push(ev.data);
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        setRecording(null);
+        setRecordSeconds(0);
+        if (cancelRecording.current || recordChunks.current.length === 0) return;
+        const type = recorder.mimeType || "audio/webm";
+        const ext = type.includes("ogg") ? "ogg" : type.includes("mp4") ? "m4a" : "webm";
+        setSendingMessage(true);
+        await sendFile(new File(recordChunks.current, `audio.${ext}`, { type: type.split(";")[0] }), "");
+        setSendingMessage(false);
+      };
+      recorder.start();
+      setRecording({ recorder, startedAt: Date.now() });
+    } catch {
+      toast({ title: "Microfone", description: "Não foi possível usar o microfone. Libere o acesso no navegador.", variant: "destructive" });
+    }
+  };
+
+  const discardRecording = () => {
+    if (!recording) return;
+    cancelRecording.current = true;
+    recording.recorder.stop();
+  };
+
   const sendMessage = async () => {
+    if (pendingFile && selectedConversation) {
+      setSendingMessage(true);
+      const ok = await sendFile(pendingFile.file, newMessage.trim());
+      setSendingMessage(false);
+      if (ok) {
+        clearPendingFile();
+        setNewMessage("");
+      }
+      return;
+    }
     if (!selectedConversation || !newMessage.trim()) return;
     
     setSendingMessage(true);
@@ -926,11 +1050,59 @@ export default function WhatsAppContacts() {
               </CardContent>
               
               <div className="p-3 border-t flex-shrink-0">
+                {pendingFile && (
+                  <div className="mb-2 flex items-center gap-3 rounded-md border bg-muted/40 p-2">
+                    {pendingFile.previewUrl ? (
+                      <img src={pendingFile.previewUrl} alt="" className="h-14 w-14 rounded object-cover" />
+                    ) : (
+                      <Paperclip className="h-5 w-5 shrink-0 text-muted-foreground" />
+                    )}
+                    <div className="min-w-0 flex-1 text-sm">
+                      <p className="truncate font-medium">{pendingFile.file.name}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {Math.max(1, Math.round(pendingFile.file.size / 1024))} KB · a mensagem digitada vai como legenda
+                      </p>
+                    </div>
+                    <Button size="icon" variant="ghost" className="h-8 w-8 shrink-0" onClick={clearPendingFile} title="Remover anexo">
+                      <X className="h-4 w-4" />
+                    </Button>
+                  </div>
+                )}
+                {recording && (
+                  <div className="mb-2 flex items-center gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                    <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-600" />
+                    Gravando {Math.floor(recordSeconds / 60)}:{String(recordSeconds % 60).padStart(2, "0")} · clique no microfone para enviar
+                    <Button size="sm" variant="ghost" className="ml-auto h-7 px-2 text-red-700" onClick={discardRecording}>
+                      Cancelar
+                    </Button>
+                  </div>
+                )}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  className="hidden"
+                  accept="image/*,audio/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip,.rar,.xml,.ofx"
+                  onChange={(e) => { const f = e.target.files?.[0]; if (f) choosePendingFile(f); }}
+                />
                 <div className="flex space-x-2">
+                  <div className="flex flex-col justify-end gap-1">
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      className="h-9 w-9"
+                      title="Anexar arquivo ou foto"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={!!recording || status.connectionStatus !== 'connected'}
+                    >
+                      <Paperclip className="h-4 w-4" />
+                    </Button>
+                  </div>
                   <Textarea
-                    placeholder="Digite sua mensagem..."
+                    placeholder={pendingFile ? "Legenda (opcional)..." : "Digite sua mensagem... (Ctrl+V cola imagem)"}
                     value={newMessage}
                     onChange={(e) => setNewMessage(e.target.value)}
+                    onPaste={handlePaste}
                     className="min-h-[44px] max-h-[120px] resize-none text-sm"
                     rows={1}
                     onKeyDown={(e) => {
@@ -941,9 +1113,20 @@ export default function WhatsAppContacts() {
                     }}
                   />
                   <Button
+                    type="button"
+                    size="icon"
+                    variant={recording ? "destructive" : "ghost"}
+                    className="self-end h-10 w-10"
+                    title={recording ? "Parar e enviar o áudio" : "Gravar áudio"}
+                    onClick={toggleRecording}
+                    disabled={!!pendingFile || sendingMessage || status.connectionStatus !== 'connected'}
+                  >
+                    <Mic className="h-4 w-4" />
+                  </Button>
+                  <Button
                     className="self-end"
                     onClick={sendMessage}
-                    disabled={!newMessage.trim() || sendingMessage || status.connectionStatus !== 'connected'}
+                    disabled={(!newMessage.trim() && !pendingFile) || !!recording || sendingMessage || status.connectionStatus !== 'connected'}
                   >
                     {sendingMessage ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
@@ -969,61 +1152,39 @@ export default function WhatsAppContacts() {
           <DialogHeader>
             <DialogTitle>Finalizar Atendimento</DialogTitle>
             <DialogDescription>
-              Finalize o atendimento e opcionalmente avalie ou envie mensagem de despedida.
+              O cliente avalia o atendimento. Aqui você deixa um comentário interno e escolhe a mensagem de despedida.
             </DialogDescription>
           </DialogHeader>
           
           <div className="space-y-4 py-4">
-            {/* Aviso de link de avaliação para cliente */}
+            {/* Avaliação: feita pelo CLIENTE (link do chamado ou nota pelo WhatsApp) */}
             {selectedConversation?.ticket_id ? (
               <div className="flex items-start gap-3 bg-amber-50 border border-amber-200 rounded-lg p-3">
                 <Star className="h-4 w-4 text-amber-500 mt-0.5 shrink-0 fill-amber-500" />
                 <div className="text-sm">
-                  <p className="font-medium text-amber-800">Link de avaliação será enviado ao cliente</p>
+                  <p className="font-medium text-amber-800">O cliente vai avaliar o atendimento</p>
                   <p className="text-amber-700 mt-0.5">
-                    O cliente receberá uma mensagem no WhatsApp com o link para avaliar o atendimento do chamado <span className="font-semibold">#{selectedConversation.ticket_id}</span>.
-                    {sendFarewellMessage && <span className="block mt-1 font-medium">Após a avaliação, a mensagem de despedida será enviada automaticamente.</span>}
+                    Ele recebe no WhatsApp o link para avaliar o chamado <span className="font-semibold">#{selectedConversation.ticket_id}</span>.
                   </p>
                 </div>
               </div>
             ) : (
-              <div className="flex items-start gap-3 bg-muted rounded-lg p-3">
-                <Star className="h-4 w-4 text-muted-foreground mt-0.5 shrink-0" />
-                <div className="text-sm text-muted-foreground">
-                  <p className="font-medium">Nenhum chamado vinculado</p>
-                  <p className="mt-0.5">Para enviar link de avaliação ao cliente, vincule um chamado antes de finalizar.</p>
-                </div>
+              <div className="flex items-start space-x-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
+                <Checkbox
+                  id="askClientRating"
+                  checked={askClientRating}
+                  onCheckedChange={(checked) => setAskClientRating(checked as boolean)}
+                />
+                <Label htmlFor="askClientRating" className="cursor-pointer text-sm font-normal text-amber-900">
+                  <span className="font-medium">Pedir avaliação ao cliente</span>
+                  <span className="block text-amber-700">Ele recebe "De 1 a 5, que nota você dá?" e responde pelo WhatsApp.</span>
+                </Label>
               </div>
             )}
 
             <div className="space-y-2">
-              <Label>Avaliação interna do atendimento (opcional)</Label>
-              <p className="text-xs text-muted-foreground">Nota interna do atendente — não é enviada ao cliente.</p>
-              <div className="flex items-center gap-1">
-                {[1, 2, 3, 4, 5].map((star) => (
-                  <button
-                    key={star}
-                    type="button"
-                    onClick={() => setFinishRating(star)}
-                    className={`p-1 transition-colors ${
-                      star <= finishRating
-                        ? "text-yellow-400"
-                        : "text-gray-300 hover:text-yellow-200"
-                    }`}
-                  >
-                    <Star className={`h-8 w-8 ${star <= finishRating ? "fill-current" : ""}`} />
-                  </button>
-                ))}
-                {finishRating > 0 && (
-                  <span className="ml-2 text-sm text-muted-foreground">
-                    {finishRating} de 5
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <div className="space-y-2">
               <Label htmlFor="finishComment">Comentário interno (opcional)</Label>
+              <p className="text-xs text-muted-foreground">Fica só no sistema - não é enviado ao cliente.</p>
               <Textarea
                 id="finishComment"
                 placeholder="Adicione um comentário sobre o atendimento..."
@@ -1040,7 +1201,7 @@ export default function WhatsAppContacts() {
                 onCheckedChange={(checked) => setSendFarewellMessage(checked as boolean)}
               />
               <Label htmlFor="sendFarewell" className="text-sm font-normal cursor-pointer">
-                {selectedConversation?.ticket_id
+                {selectedConversation?.ticket_id || askClientRating
                   ? "Enviar mensagem de despedida após a avaliação do cliente"
                   : "Enviar mensagem automática de despedida"}
               </Label>
@@ -1049,7 +1210,7 @@ export default function WhatsAppContacts() {
             {sendFarewellMessage && (
               <div className="bg-muted p-3 rounded-lg text-sm text-muted-foreground">
                 <p className="font-medium mb-1 flex items-center gap-1">
-                  {selectedConversation?.ticket_id ? "Prévia da mensagem de despedida (enviada após avaliação):" : "Prévia da mensagem de despedida:"}
+                  {selectedConversation?.ticket_id || askClientRating ? "Prévia da mensagem de despedida (enviada após a avaliação):" : "Prévia da mensagem de despedida:"}
                 </p>
                 <p className="whitespace-pre-line">
                   {selectedConversation?.ticket_id ? (

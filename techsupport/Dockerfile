@@ -2,6 +2,11 @@
 # (Vite) e o servidor (esbuild) e roda o servidor, que tambem serve o front.
 FROM node:20-bookworm-slim
 
+# ffmpeg: converte o áudio gravado no Chat WhatsApp para mensagem de voz (OGG/Opus)
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ffmpeg \
+  && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 # o puppeteer (whatsapp-web.js, caminho antigo) nao baixa o Chrome: o

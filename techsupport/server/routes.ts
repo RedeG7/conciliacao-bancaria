@@ -3014,6 +3014,36 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // API WhatsApp - enviar foto, arquivo ou áudio gravado pelo Chat (até 16 MB)
+  const whatsappMediaUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 16 * 1024 * 1024 } });
+  app.post('/api/whatsapp/send-media', isAuthenticated, whatsappMediaUpload.single('file'), async (req, res) => {
+    try {
+      const to = String(req.body.to || '');
+      if (!to || !req.file) {
+        return res.status(400).json({ success: false, message: 'Destinatário e arquivo são obrigatórios' });
+      }
+      const result = await whatsappBaileysService.sendMedia(
+        to,
+        { buffer: req.file.buffer, mimetype: req.file.mimetype, fileName: req.file.originalname || 'arquivo' },
+        String(req.body.caption || '').trim()
+      );
+      // como na mensagem de texto: a conversa passa a ser do atendente e o G7Bot sai
+      if (result.success) {
+        whatsappBaileysService.pauseBot(to);
+        const user = req.user as any;
+        if (user?.id) {
+          await whatsappBaileysService
+            .claimConversation(to, user.id, getActiveTenantId(req))
+            .catch((err) => console.error('Erro ao assumir a conversa:', err));
+        }
+      }
+      res.status(result.success ? 200 : 400).json(result);
+    } catch (error) {
+      console.error('Erro ao enviar mídia:', error);
+      res.status(500).json({ success: false, message: 'Erro ao enviar arquivo' });
+    }
+  });
+
   // API WhatsApp - QR Code
   app.get('/api/whatsapp/qrcode', isAuthenticated, async (_req, res) => {
     try {
@@ -3081,6 +3111,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const conversationId = parseInt(req.params.id);
       const { sendFarewellMessage, clientName, rating, comment } = req.body;
+      // pedir nota de 1 a 5 ao cliente pelo WhatsApp (sem chamado vinculado)
+      const askRating = req.body.askRating !== false;
       const user = req.user as any;
       
       // Finaliza a conversa — despedida imediata só se NÃO houver ticket vinculado
@@ -3098,6 +3130,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Passa sendFarewellMessage=false para finishConversation; a despedida é controlada aqui
       const result = await whatsappBaileysService.finishConversation(conversationId, false, clientName);
+
+      // comentário interno do atendente (não vai para o cliente)
+      if (typeof comment === 'string' && comment.trim()) {
+        await pool.query('UPDATE whatsapp_conversations SET internal_note = $1 WHERE id = $2', [comment.trim(), conversationId]);
+      }
 
       if (rating && rating >= 1 && rating <= 5) {
         await whatsappBaileysService.saveRating({
@@ -3144,8 +3181,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
           } else {
             ratingLinkWarning = 'WhatsApp não conectado — link de avaliação não enviado';
           }
+        } else if (!ticketId && askRating && phoneNumber && whatsappBaileysService.isConnected()) {
+          // Sem chamado: o cliente responde a nota (1 a 5) no próprio WhatsApp;
+          // a despedida vai depois da nota (whatsapp-baileys.ts: tryCaptureRating)
+          const ask =
+            `⭐ *Como foi o nosso atendimento?*\n\n` +
+            `${contactName}, responda com uma nota de *1 a 5* (5 = excelente). Sua opinião nos ajuda muito! 🙏`;
+          const sendResult = await whatsappBaileysService.sendMessage(phoneNumber, ask);
+          if (sendResult.success) {
+            await pool.query(
+              'UPDATE whatsapp_conversations SET rating_requested_at = NOW(), farewell_after_rating = $1 WHERE id = $2',
+              [!!sendFarewellMessage, conversationId]
+            );
+            ratingLinkSent = true;
+          } else {
+            ratingLinkWarning = 'Falha ao pedir a avaliação pelo WhatsApp';
+          }
         } else if (!ticketId) {
-          ratingLinkWarning = 'Nenhum chamado vinculado — link de avaliação não enviado';
           // Sem ticket: envia despedida imediatamente se o atendente solicitou
           if (sendFarewellMessage && phoneNumber && whatsappBaileysService.isConnected()) {
             const farewellMsg = `👋🏻 Atendimento finalizado!\n${contactName}, obrigado por escolher a RedeG7 Soluções em TI 🔰🔐\nEstamos sempre à disposição 😉`;

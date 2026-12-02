@@ -273,6 +273,9 @@ export const whatsappConversations = pgTable("whatsapp_conversations", {
   clientId: integer("client_id").references(() => clients.id),
   ticketId: integer("ticket_id").references(() => tickets.id),
   tenantId: integer("tenant_id"), // escritório de quem assumiu o atendimento
+  internalNote: text("internal_note"), // comentário interno ao finalizar
+  ratingRequestedAt: timestamp("rating_requested_at"), // pediu nota de 1 a 5 pelo WhatsApp
+  farewellAfterRating: boolean("farewell_after_rating"), // despedida depois da nota
   lastMessageAt: timestamp("last_message_at").defaultNow(),
   startedAt: timestamp("started_at"),
   finishedAt: timestamp("finished_at"),
