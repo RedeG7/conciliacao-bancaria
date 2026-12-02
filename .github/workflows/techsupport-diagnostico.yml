@@ -94,7 +94,7 @@ jobs:
             echo "usuarios internos com WhatsApp: $(docker compose exec -T db psql -U conciliacao -d techsupport -tAc "select count(*) filter (where coalesce(phone,'') <> '') || ' de ' || count(*) from users where role <> 'client'" 2>&1)"
             docker logs --since 24h techsupport 2>&1 | grep -E "WHATSAPP-NOTIFY|está no WhatsApp como|Mensagem enviada|não está conectado|Erro ao avisar|NOVO CHAMADO|Conexão fechada|WhatsApp conectado" | sed -E 's/[0-9]{8,}/<num>/g' | cut -c1-110 | tail -20
             echo "== numeros dos avisos x numero conectado ao sistema (so iguais/diferentes)"
-            CONN=$(docker exec techsupport sh -c 'cat /app/whatsapp-auth/creds.json 2>/dev/null || cat /data/whatsapp-auth/creds.json 2>/dev/null' | grep -o '"id":"[0-9]*' | head -1 | grep -o '[0-9]*$')
+            CONN=$(docker exec techsupport sh -c 'cat /app/whatsapp-auth/creds.json 2>/dev/null || cat /data/whatsapp-auth/creds.json 2>/dev/null' | tr -d ' \n' | grep -o '"me":{[^}]*' | grep -o '"id":"[0-9]*' | head -1 | grep -o '[0-9]*$')
             ADM=$(docker compose exec -T db psql -U conciliacao -d techsupport -tAc "select regexp_replace(value, '[^0-9]', '', 'g') from system_settings where key = 'whatsappAdminNumber'" 2>/dev/null)
             USR=$(docker compose exec -T db psql -U conciliacao -d techsupport -tAc "select regexp_replace(coalesce(phone,''), '[^0-9]', '', 'g') from users where role <> 'client' and coalesce(phone,'') <> '' limit 1" 2>/dev/null)
             k() { d=$(echo "$1" | tr -dc 0-9); [ ${#d} -ge 12 ] && [ "${d#55}" != "$d" ] && d=${d#55}; [ ${#d} -ge 10 ] && echo "${d:0:2}${d: -8}"; }
