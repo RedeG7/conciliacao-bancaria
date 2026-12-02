@@ -3220,64 +3220,46 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
 
-      // Enviar link de avaliação ao cliente via WhatsApp se houver ticket vinculado
+      // Cada atendimento finalizado recebe o seu link de avaliação (estrelas).
+      // Com chamado aberto neste atendimento, a nota vale também para o chamado.
       let ratingLinkSent = false;
       let ratingLinkWarning: string | null = null;
       try {
-        if (ticketId && phoneNumber) {
-          // Gerar token único de avaliação para este ticket
-          const ratingToken = uuidv4();
-          // Salva token + flag de despedida pós-avaliação no ticket
-          await storage.updateTicket(ticketId, {
-            ratingToken,
-            ratingRequestedAt: new Date(),
-            sendFarewellAfterRating: sendFarewellMessage || false,
-          } as any);
-
-          const ticket = await storage.getTicket(ticketId);
-          const baseUrl = process.env.REPLIT_DEV_DOMAIN
-            ? `https://${process.env.REPLIT_DEV_DOMAIN}`
-            : process.env.APP_URL || null;
-
-          if (baseUrl && whatsappBaileysService.isConnected()) {
-            const ratingUrl = `${baseUrl}/avaliacao/${ratingToken}`;
+        const baseUrl = process.env.REPLIT_DEV_DOMAIN
+          ? `https://${process.env.REPLIT_DEV_DOMAIN}`
+          : process.env.APP_URL || null;
+        if (askRating && phoneNumber) {
+          if (!baseUrl) {
+            ratingLinkWarning = 'URL do sistema não configurada — link de avaliação não enviado';
+          } else if (!whatsappBaileysService.isConnected()) {
+            ratingLinkWarning = 'WhatsApp não conectado — link de avaliação não enviado';
+          } else {
+            const ratingToken = uuidv4();
+            await pool.query(
+              `UPDATE whatsapp_conversations
+                  SET rating_token = $1, rating_value = NULL, rating_feedback = NULL,
+                      rating_requested_at = NULL, farewell_after_rating = $2
+                WHERE id = $3`,
+              [ratingToken, !!sendFarewellMessage, conversationId]
+            );
+            const ticket = ticketId ? await storage.getTicket(ticketId) : null;
+            const about = ticket
+              ? `O atendimento do chamado *#${ticket.id} - ${ticket.title}* foi finalizado.`
+              : `Seu atendimento pelo WhatsApp foi finalizado.`;
             const ratingMessage =
               `⭐ *Avalie nosso atendimento!*\n\n` +
-              `Olá, ${contactName}! O atendimento do chamado *#${ticketId}${ticket ? ' - ' + ticket.title : ''}* foi finalizado.\n\n` +
+              `Olá, ${contactName}! ${about}\n\n` +
               `Por favor, dedique um momento para avaliar o nosso suporte clicando no link abaixo:\n` +
-              `${ratingUrl}\n\n` +
+              `${baseUrl}/avaliacao/${ratingToken}\n\n` +
               `Sua opinião é muito importante para nós! 🙏`;
-
             const sendResult = await whatsappBaileysService.sendMessage(phoneNumber, ratingMessage, false);
             ratingLinkSent = sendResult.success;
             if (!sendResult.success) ratingLinkWarning = 'Falha ao enviar link de avaliação via WhatsApp';
-          } else if (!baseUrl) {
-            ratingLinkWarning = 'URL do sistema não configurada — link de avaliação não enviado';
-          } else {
-            ratingLinkWarning = 'WhatsApp não conectado — link de avaliação não enviado';
           }
-        } else if (!ticketId && askRating && phoneNumber && whatsappBaileysService.isConnected()) {
-          // Sem chamado: o cliente responde a nota (1 a 5) no próprio WhatsApp;
-          // a despedida vai depois da nota (whatsapp-baileys.ts: tryCaptureRating)
-          const ask =
-            `⭐ *Como foi o nosso atendimento?*\n\n` +
-            `${contactName}, responda com uma nota de *1 a 5* (5 = excelente). Sua opinião nos ajuda muito! 🙏`;
-          const sendResult = await whatsappBaileysService.sendMessage(phoneNumber, ask);
-          if (sendResult.success) {
-            await pool.query(
-              'UPDATE whatsapp_conversations SET rating_requested_at = NOW(), farewell_after_rating = $1 WHERE id = $2',
-              [!!sendFarewellMessage, conversationId]
-            );
-            ratingLinkSent = true;
-          } else {
-            ratingLinkWarning = 'Falha ao pedir a avaliação pelo WhatsApp';
-          }
-        } else if (!ticketId) {
-          // Sem ticket: envia despedida imediatamente se o atendente solicitou
-          if (sendFarewellMessage && phoneNumber && whatsappBaileysService.isConnected()) {
-            const farewellMsg = `👋🏻 Atendimento finalizado!\n${contactName}, obrigado por escolher a RedeG7 Soluções em TI 🔰🔐\nEstamos sempre à disposição 😉`;
-            await whatsappBaileysService.sendMessage(phoneNumber, farewellMsg, false);
-          }
+        } else if (sendFarewellMessage && phoneNumber && whatsappBaileysService.isConnected()) {
+          // sem pedido de avaliação: despedida na hora, se o atendente marcou
+          const farewellMsg = `👋🏻 Atendimento finalizado!\n${contactName}, obrigado por escolher a RedeG7 Soluções em TI 🔰🔐\nEstamos sempre à disposição 😉`;
+          await whatsappBaileysService.sendMessage(phoneNumber, farewellMsg, false);
         }
       } catch (ratingErr) {
         console.error('Erro ao enviar link de avaliação após finalizar conversa:', ratingErr);
@@ -3977,6 +3959,56 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // atendimento do Chat WhatsApp pelo token do link de avaliação
+  async function findConversationByRatingToken(token: string): Promise<any | null> {
+    const { pool } = await import('./db');
+    const r = await pool.query(
+      `SELECT c.*, t.title AS ticket_title, t.rating AS ticket_rating, cl.business_name
+         FROM whatsapp_conversations c
+         LEFT JOIN tickets t ON t.id = c.ticket_id
+         LEFT JOIN clients cl ON cl.id = COALESCE(c.client_id, t.client_id)
+        WHERE c.rating_token = $1 LIMIT 1`,
+      [token]
+    );
+    return r.rows[0] || null;
+  }
+
+  async function saveConversationRating(conv: any, rating: number, feedback: string | null) {
+    const { pool } = await import('./db');
+    await pool.query(
+      'UPDATE whatsapp_conversations SET rating_value = $1, rating_feedback = $2 WHERE id = $3',
+      [rating, feedback, conv.id]
+    );
+    await whatsappBaileysService.saveRating({
+      conversationId: conv.id,
+      ticketId: conv.ticket_id || undefined,
+      clientId: conv.client_id || undefined,
+      attendantId: conv.attendant_id || undefined,
+      rating,
+      comment: feedback || undefined,
+    });
+    // chamado aberto neste atendimento e ainda sem nota: recebe a mesma nota
+    if (conv.ticket_id && !conv.ticket_rating) {
+      await storage.updateTicket(conv.ticket_id, { rating, feedback } as any);
+      await storage.createTicketActivity({
+        ticketId: conv.ticket_id,
+        activityType: 'rating',
+        content: `Cliente avaliou o atendimento: ${rating} estrela(s)${feedback ? ` - "${feedback}"` : ''}`,
+        userId: null,
+        clientContactId: null,
+        createdAt: new Date(),
+      } as any);
+    }
+    if (conv.farewell_after_rating && conv.phone_number) {
+      const name = conv.contact_name || 'Cliente';
+      const msg =
+        `👋🏻 Obrigado pela avaliação, ${name}! ${'⭐'.repeat(rating)}\n\n` +
+        `Ficamos muito felizes em poder ajudá-lo. Obrigado por escolher a RedeG7 Soluções em TI 🔰🔐\n` +
+        `Estamos sempre à disposição! 😉`;
+      await whatsappBaileysService.sendMessage(conv.phone_number, msg, false).catch(() => {});
+    }
+  }
+
   app.get('/api/public/ticket-rating/:token', async (req: Request, res: Response) => {
     try {
       const { token } = req.params;
@@ -3989,7 +4021,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const ticket = await storage.getTicketByRatingToken(token);
       
       if (!ticket) {
-        return res.status(404).json({ message: 'Link de avaliação inválido ou expirado' });
+        // link de um atendimento do Chat WhatsApp
+        const conv = await findConversationByRatingToken(token);
+        if (!conv) return res.status(404).json({ message: 'Link de avaliação inválido ou expirado' });
+        return res.json({
+          ticketId: conv.ticket_id || null,
+          title: conv.ticket_title || 'Atendimento pelo WhatsApp',
+          clientName: conv.business_name || conv.contact_name || 'Cliente',
+          rating: conv.rating_value,
+          feedback: conv.rating_feedback,
+          alreadyRated: !!conv.rating_value,
+        });
       }
       
       // Buscar informações do cliente
@@ -4027,7 +4069,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const ticket = await storage.getTicketByRatingToken(token);
       
       if (!ticket) {
-        return res.status(404).json({ message: 'Link de avaliação inválido ou expirado' });
+        const conv = await findConversationByRatingToken(token);
+        if (!conv) return res.status(404).json({ message: 'Link de avaliação inválido ou expirado' });
+        if (conv.rating_value) return res.json({ success: true, message: 'Avaliação já registrada' });
+        await saveConversationRating(conv, Number(rating), feedback || null);
+        return res.json({ success: true, message: 'Avaliação registrada com sucesso' });
       }
       
       // Atualizar ticket com avaliação e desativar flag de despedida pós-avaliação

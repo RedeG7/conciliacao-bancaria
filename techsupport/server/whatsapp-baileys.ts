@@ -726,7 +726,8 @@ class WhatsAppBaileysService {
           // novo atendimento: solta o chamado e a avaliação do atendimento anterior
           `UPDATE whatsapp_conversations
               SET status = 'aguardando', ticket_id = NULL, attendant_id = NULL,
-                  rating_requested_at = NULL, updated_at = NOW()
+                  rating_requested_at = NULL, rating_token = NULL, rating_value = NULL,
+                  rating_feedback = NULL, updated_at = NOW()
             WHERE id = $1`,
           [conversation.id]
         );
@@ -872,7 +873,8 @@ class WhatsAppBaileysService {
       // atendimento, sem o chamado/avaliação do anterior
       if (conversation.status === 'finalizado') {
         await pool.query(
-          'UPDATE whatsapp_conversations SET ticket_id = NULL, rating_requested_at = NULL WHERE id = $1',
+          `UPDATE whatsapp_conversations SET ticket_id = NULL, rating_requested_at = NULL,
+                  rating_token = NULL, rating_value = NULL, rating_feedback = NULL WHERE id = $1`,
           [conversationId]
         );
       }

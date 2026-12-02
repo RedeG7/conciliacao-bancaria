@@ -138,7 +138,7 @@ export default function WhatsAppContacts() {
   const [newMessage, setNewMessage] = useState("");
   const [loading, setLoading] = useState(true);
   const [sendingMessage, setSendingMessage] = useState(false);
-  // Finalizar: pedir nota de 1 a 5 ao cliente pelo WhatsApp (sem chamado vinculado)
+  // Finalizar: enviar ao cliente o link de avaliação (estrelas) deste atendimento
   const [askClientRating, setAskClientRating] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [qrCode, setQrCode] = useState<string | null>(null);
@@ -471,13 +471,10 @@ export default function WhatsAppContacts() {
       const data = await response.json();
       
       if (data.success) {
-        const hasLinkedTicket = !!selectedConversation.ticket_id;
         let description = "Atendimento finalizado com sucesso.";
         if (data.ratingLinkSent) {
-          description += hasLinkedTicket
-            ? " ⭐ Link de avaliação enviado ao cliente pelo WhatsApp."
-            : " ⭐ Pedimos ao cliente uma nota de 1 a 5 pelo WhatsApp.";
-        } else if (data.ratingLinkWarning && (hasLinkedTicket || askClientRating)) {
+          description += " ⭐ Link de avaliação enviado ao cliente pelo WhatsApp.";
+        } else if (data.ratingLinkWarning && askClientRating) {
           description += ` Aviso: ${data.ratingLinkWarning}`;
         }
         toast({ title: "Atendimento finalizado", description });
@@ -1297,30 +1294,21 @@ export default function WhatsAppContacts() {
           </DialogHeader>
           
           <div className="space-y-4 py-4">
-            {/* Avaliação: feita pelo CLIENTE (link do chamado ou nota pelo WhatsApp) */}
-            {selectedConversation?.ticket_id ? (
-              <div className="flex items-start gap-3 bg-amber-50 border border-amber-200 rounded-lg p-3">
-                <Star className="h-4 w-4 text-amber-500 mt-0.5 shrink-0 fill-amber-500" />
-                <div className="text-sm">
-                  <p className="font-medium text-amber-800">O cliente vai avaliar o atendimento</p>
-                  <p className="text-amber-700 mt-0.5">
-                    Ele recebe no WhatsApp o link para avaliar o chamado <span className="font-semibold">#{selectedConversation.ticket_id}</span>.
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <div className="flex items-start space-x-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
-                <Checkbox
-                  id="askClientRating"
-                  checked={askClientRating}
-                  onCheckedChange={(checked) => setAskClientRating(checked as boolean)}
-                />
-                <Label htmlFor="askClientRating" className="cursor-pointer text-sm font-normal text-amber-900">
-                  <span className="font-medium">Pedir avaliação ao cliente</span>
-                  <span className="block text-amber-700">Ele recebe "De 1 a 5, que nota você dá?" e responde pelo WhatsApp.</span>
-                </Label>
-              </div>
-            )}
+            {/* Avaliação: feita pelo CLIENTE, num link com estrelas a cada atendimento */}
+            <div className="flex items-start space-x-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
+              <Checkbox
+                id="askClientRating"
+                checked={askClientRating}
+                onCheckedChange={(checked) => setAskClientRating(checked as boolean)}
+              />
+              <Label htmlFor="askClientRating" className="cursor-pointer text-sm font-normal text-amber-900">
+                <span className="font-medium">Enviar link de avaliação ao cliente</span>
+                <span className="block text-amber-700">
+                  Ele recebe no WhatsApp o link para dar de 1 a 5 estrelas a este atendimento
+                  {selectedConversation?.ticket_id ? <> (chamado <span className="font-semibold">#{selectedConversation.ticket_id}</span>)</> : null}.
+                </span>
+              </Label>
+            </div>
 
             <div className="space-y-2">
               <Label htmlFor="finishComment">Comentário interno (opcional)</Label>
