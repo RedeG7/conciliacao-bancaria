@@ -233,6 +233,8 @@ class WhatsAppBaileysService {
               // contato "@lid": usa o número real (remoteJidAlt) como chave da
               // conversa - o mesmo cliente não vira duas conversas
               const chatJid = await this.resolveChatJid(msg.key.remoteJid, (msg.key as any).remoteJidAlt);
+              // eco de aviso interno enviado em silêncio: não entra no Chat
+              if (msg.key.fromMe && (this.silentPending.delete(`${chatJid}|${messageText}`) || (msg.key.id && this.silentSentIds.delete(msg.key.id)))) continue;
               const storedMessage: StoredMessage = {
                 id: msg.key.id || Date.now().toString(),
                 remoteJid: chatJid,
@@ -291,6 +293,42 @@ class WhatsAppBaileysService {
     if (message.contactMessage?.displayName) return `[Contato] ${message.contactMessage.displayName}`;
     if (message.locationMessage) return '[Localização]';
     return null;
+  }
+
+  // número digitado -> conta real no WhatsApp ("...@s.whatsapp.net")
+  private sendJidCache: Map<string, string> = new Map();
+  // envios silenciosos ainda sem eco ("jid|texto")
+  private silentPending: Set<string> = new Set();
+  private silentSentIds: Set<string> = new Set();
+
+  // Conta real do número no WhatsApp. Muitos celulares antigos estão
+  // cadastrados sem o 9 (ex.: 55 62 9277-1254): mandar para o número com o 9
+  // "funciona" mas não chega. Pergunta ao WhatsApp e, se não existir, tenta
+  // a outra forma (com/sem o 9).
+  private async resolveSendJid(to: string): Promise<string> {
+    if (to.includes('@')) return to.trim();
+    let digits = to.replace(/\D/g, '');
+    if (digits.length === 10 || digits.length === 11) digits = `55${digits}`;
+    const fallback = `${digits}@s.whatsapp.net`;
+    const cached = this.sendJidCache.get(digits);
+    if (cached) return cached;
+    const candidates = [digits];
+    if (/^55\d{2}9\d{8}$/.test(digits)) candidates.push(digits.slice(0, 4) + digits.slice(5)); // sem o 9
+    else if (/^55\d{2}\d{8}$/.test(digits)) candidates.push(digits.slice(0, 4) + '9' + digits.slice(4)); // com o 9
+    try {
+      for (const c of candidates) {
+        const r = await this.socket?.onWhatsApp(c);
+        const hit = r?.find((x) => x.exists);
+        if (hit?.jid) {
+          this.sendJidCache.set(digits, hit.jid);
+          if (c !== digits) console.log(`[WA] ${digits} está no WhatsApp como ${hit.jid}`);
+          return hit.jid;
+        }
+      }
+    } catch (err: any) {
+      console.error('[WA] Não foi possível conferir o número no WhatsApp:', err?.message || err);
+    }
+    return fallback;
   }
 
   // "@lid" -> número real ("...@s.whatsapp.net"), aprendido do remoteJidAlt
@@ -741,14 +779,19 @@ class WhatsAppBaileysService {
 
     try {
       // JID completo (ex.: "...@lid", identificador que o WhatsApp usa no lugar
-      // do número em alguns contatos) vai como está; só dígitos = número
-      const formattedNumber = to.includes('@')
-        ? to.trim()
-        : `${to.replace(/\D/g, '')}@s.whatsapp.net`;
+      // do número em alguns contatos) vai como está; só dígitos = número, com a
+      // conta real conferida no WhatsApp (com ou sem o 9 do celular)
+      const formattedNumber = await this.resolveSendJid(to);
+      // aviso interno (técnico, administrador): o eco não vira mensagem do Chat
+      if (!storeInternally) {
+        this.silentPending.add(`${formattedNumber}|${message}`);
+        if (this.silentPending.size > 200) this.silentPending.delete(this.silentPending.values().next().value as string);
+      }
 
       const sentMsg = await this.socket.sendMessage(formattedNumber, { text: message });
       if (sentMsg?.key?.id) {
         this.systemSentIds.add(sentMsg.key.id);
+        if (!storeInternally) this.silentSentIds.add(sentMsg.key.id);
         if (this.systemSentIds.size > 1000) {
           this.systemSentIds.delete(this.systemSentIds.values().next().value as string);
         }

@@ -1,5 +1,5 @@
 import { checkDatabaseConnection, pool } from './db';
-import { mergeLidGhostConversations } from './whatsapp-conversations';
+import { mergeLidGhostConversations, cleanupInternalNoticesAndNineDuplicates } from './whatsapp-conversations';
 
 async function createTables() {
   console.log('Skipping table creation - using existing database structure');
@@ -21,6 +21,10 @@ async function createTables() {
   );
   const merged = await mergeLidGhostConversations();
   if (merged) console.log(`Conversas duplicadas do WhatsApp juntadas: ${merged}`);
+  const cleanup = await cleanupInternalNoticesAndNineDuplicates();
+  if (cleanup.notices || cleanup.merged) {
+    console.log(`Chat WhatsApp: ${cleanup.notices} aviso(s) interno(s) removido(s), ${cleanup.merged} conversa(s) do 9 juntada(s)`);
+  }
   return true;
 }
 
