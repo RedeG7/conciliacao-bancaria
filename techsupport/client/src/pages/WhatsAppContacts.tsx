@@ -506,9 +506,10 @@ export default function WhatsAppContacts() {
   const tabCounts = getTabCounts();
 
   return (
-    <div className="p-6 h-[calc(100vh-80px)]">
-      <div className="flex justify-between items-center mb-4">
-        <div>
+    <div className="p-0 md:p-6 md:h-[calc(100vh-80px)]">
+      {/* no celular: título em cima e botões embaixo */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:justify-between sm:items-center mb-4">
+        <div className="min-w-0">
           <h2 className="text-2xl font-semibold text-neutral-700">Chat WhatsApp</h2>
           <p className="text-sm text-muted-foreground">
             {status.connectionStatus === 'connected'
@@ -516,7 +517,7 @@ export default function WhatsAppContacts() {
               : 'Conecte-se ao WhatsApp para começar'}
           </p>
         </div>
-        <div className="flex space-x-2">
+        <div className="flex flex-wrap gap-2">
           <Button
             variant="outline"
             size="sm"
@@ -555,7 +556,7 @@ export default function WhatsAppContacts() {
         </Card>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 h-[calc(100%-100px)]">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 md:h-[calc(100%-100px)]">
         <Card className="md:col-span-1 flex flex-col">
           <CardHeader className="pb-2 space-y-3">
             {/* Toggle Conversas / Contatos */}
