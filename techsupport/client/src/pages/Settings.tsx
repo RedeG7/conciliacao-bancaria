@@ -176,12 +176,33 @@ export default function Settings() {
   };
   
   // Profile settings state
+  // Meu Perfil: dados do usuário logado (carregados de /api/user)
   const [profileForm, setProfileForm] = useState({
-    name: "Admin User",
-    email: "admin@example.com",
-    role: "admin",
+    id: 0,
+    name: "",
+    email: "",
+    phone: "",
+    role: "",
     avatar: "",
   });
+  useEffect(() => {
+    fetch("/api/user", { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((u) => {
+        if (u?.id) {
+          setProfileForm({ id: u.id, name: u.name || "", email: u.email || "", phone: u.phone || "", role: u.role || "", avatar: u.avatar || "" });
+        }
+      })
+      .catch(() => {});
+  }, []);
+  const roleLabels: Record<string, string> = {
+    super_admin: "Super Admin",
+    admin: "Administrador",
+    supervisor: "Supervisor",
+    operacional: "Operacional",
+    support: "Suporte",
+    client: "Portal do Cliente",
+  };
   
   // Formulário de criação de usuário
   const [newUserForm, setNewUserForm] = useState({
@@ -434,11 +455,26 @@ export default function Settings() {
     }));
   };
   
-  const handleProfileSave = () => {
-    toast({
-      title: "Perfil atualizado",
-      description: "Suas informações de perfil foram atualizadas com sucesso.",
-    });
+  const handleProfileSave = async () => {
+    if (!profileForm.id || !profileForm.name.trim() || !profileForm.email.trim()) {
+      toast({ title: "Campos obrigatórios", description: "Preencha nome e e-mail.", variant: "destructive" });
+      return;
+    }
+    try {
+      const response = await fetch(`/api/users/${profileForm.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ name: profileForm.name.trim(), email: profileForm.email.trim(), phone: profileForm.phone.trim() || null }),
+      });
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || "Erro ao salvar");
+      toast({
+        title: "Perfil atualizado",
+        description: "Suas informações de perfil foram atualizadas com sucesso.",
+      });
+    } catch (error: any) {
+      toast({ title: "Erro ao salvar perfil", description: error?.message || "Tente novamente.", variant: "destructive" });
+    }
   };
   
   const handleNotificationToggle = (setting: string) => {
@@ -1189,10 +1225,22 @@ export default function Settings() {
                     />
                   </div>
                   <div className="space-y-2">
+                    <Label htmlFor="profile-phone">WhatsApp</Label>
+                    <Input
+                      id="profile-phone"
+                      name="phone"
+                      type="tel"
+                      placeholder="(62) 99999-9999"
+                      value={profileForm.phone}
+                      onChange={handleProfileChange}
+                    />
+                    <p className="text-xs text-muted-foreground">Recebe aviso dos chamados em que você for o técnico responsável.</p>
+                  </div>
+                  <div className="space-y-2">
                     <Label htmlFor="role">Função</Label>
                     <Input
                       id="role"
-                      value={profileForm.role === "admin" ? "Administrador" : "Suporte"}
+                      value={roleLabels[profileForm.role] || profileForm.role}
                       readOnly
                       disabled
                     />
@@ -1796,14 +1844,14 @@ export default function Settings() {
                                 size="sm"
                                 onClick={() => openEditCategoryDialog(category)}
                               >
-                                <Pencil className="h-4 w-4 mr-1" /> Editar
+                                <Pencil className="h-4 w-4 sm:mr-1" /><span className="hidden sm:inline">Editar</span>
                               </Button>
                               <Button
                                 variant="destructive"
                                 size="sm"
                                 onClick={() => openDeleteDialog(category)}
                               >
-                                <Trash2 className="h-4 w-4 mr-1" /> Excluir
+                                <Trash2 className="h-4 w-4 sm:mr-1" /><span className="hidden sm:inline">Excluir</span>
                               </Button>
                             </div>
                           </TableCell>

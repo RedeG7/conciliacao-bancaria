@@ -76,6 +76,12 @@ export function registerClientRoutes(app: Express) {
   });
   
   // Rota para obter tickets do cliente
+  // Perfil do portal: dados da empresa e do contato logado (sem senha/token)
+  app.get("/api/client/profile", isClientAuthenticated, async (req: Request, res: Response) => {
+    const { password, authToken, ...clientContact } = (req as any).clientContact || {};
+    res.json({ client: (req as any).client, clientContact });
+  });
+
   app.get("/api/client/tickets", isClientAuthenticated, async (req: Request, res: Response) => {
     try {
       // O middleware isClientAuthenticated já associou o cliente e o contato ao request
