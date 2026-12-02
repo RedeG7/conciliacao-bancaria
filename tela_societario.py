@@ -1941,11 +1941,22 @@ def _configuracoes(esc: str, usuario: str) -> None:
     _config_modelos(esc, usuario)
     _config_acompanhamento(esc, usuario)
     st.markdown("**Assistente IA**")
+    ia = so.ia_configurada(esc)
+    usos = "revisão da minuta, ficha para o portal e geração do contrato"
+    if ia["tem_openai"]:
+        st.caption(f"Integração de IA em Administração › Integrações › IA: OpenAI · modelo "
+                   f"{ia['modelo'] or 'gpt-5'}" + (" (é a IA usada nas Admissões)" if ia["provedor"] == "openai" else "")
+                   + ".")
     if so.chave_claude(esc):
-        st.success("Chave da Claude configurada (a mesma de Administração › Integrações › IA).")
+        st.success(f"Assistente ligado: Claude · modelo {so.MODELO_IA}, com a chave de Administração › Integrações › IA "
+                   f"({usos}).")
+    elif ia["tem_openai"]:
+        st.warning(f"O Assistente do Hub Societário ({usos}) funciona só com a Claude, e a chave salva é só a da "
+                   "OpenAI. Para ligar, cadastre também a API Key da Claude em Administração › Integrações › IA (as "
+                   "Admissões continuam usando a OpenAI).")
     else:
-        st.warning("Sem chave da Claude. Cadastre em Administração › Integrações › IA (API Key da Claude): a mesma chave "
-                   "vale para o Hub Societário.")
+        st.warning("Sem chave de IA. Cadastre a API Key da Claude em Administração › Integrações › IA: a mesma chave "
+                   f"vale para o Hub Societário ({usos}).")
     st.caption("Integrações com Acessórias, ONVIO, WhatsApp e órgãos públicos, e avisos por e-mail/WhatsApp, entram "
                "nas próximas versões.")
 

@@ -47,6 +47,8 @@ NOVIDADES = [
         "o certificado digital A1 do escritório (com o botão Testar agora e o print do que ele viu) e a leitura dos "
         "e-mails de aviso do portal.",
         "A última situação lida aparece em Protocolos e na aba do portal de cada processo.",
+        "Configurações › Assistente IA mostra a IA cadastrada em Administração › Integrações (Claude ou OpenAI, com o "
+        "modelo) e avisa quando falta a chave da Claude, que é a usada pelo Assistente do Hub Societário.",
     ]),
     ("2.1", "27/11/2026", [
         "Nova etapa \"Pronto para protocolar\", entre Em elaboração e Protocolado: a minuta está pronta e falta "
@@ -2429,6 +2431,23 @@ def revisoes_pendentes(escritorio_id: str) -> int:
     with auth.conectar() as conn:
         return conn.execute("SELECT count(*) AS n FROM soc_revisoes WHERE escritorio_id = %s "
                             "AND status = 'em_validacao'", (escritorio_id,)).fetchone()["n"]
+
+
+def ia_configurada(escritorio_id: str) -> dict:
+    """O que está salvo em Administração › Integrações › IA, sem decifrar nada:
+    {'provedor': 'claude'|'openai'|'', 'modelo', 'ativo', 'tem_claude', 'tem_openai'}.
+    O Assistente do Hub Societário usa só a Claude (chave_claude)."""
+    import admissoes_canais as ac
+    try:
+        cfg = ac.obter_config(escritorio_id, ac.IA)
+    except Exception:  # noqa: BLE001 - chave do Fernet trocada
+        cfg = {"ativo": False, "parametros": {}, "segredos_salvos": []}
+    salvos = set(cfg.get("segredos_salvos") or [])
+    par = cfg.get("parametros") or {}
+    provedor = par.get("provedor") or ""
+    return {"provedor": provedor, "ativo": bool(cfg.get("ativo")),
+            "modelo": par.get("openai_modelo") if provedor == ac.OPENAI else MODELO_IA,
+            "tem_claude": "anthropic_key" in salvos, "tem_openai": "openai_key" in salvos}
 
 
 def chave_claude(escritorio_id: str) -> str:
