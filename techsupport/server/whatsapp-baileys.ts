@@ -5,7 +5,9 @@ import makeWASocket, {
   proto,
   makeCacheableSignalKeyStore,
   jidNormalizedUser,
-  fetchLatestBaileysVersion
+  fetchLatestBaileysVersion,
+  downloadMediaMessage,
+  WAMessage
 } from '@whiskeysockets/baileys';
 import { Boom } from '@hapi/boom';
 import QRCode from 'qrcode';
@@ -16,6 +18,7 @@ import { fileURLToPath } from 'url';
 import { pool } from './db';
 import { mergeWhatsAppConversations } from './whatsapp-conversations';
 import { aiService, WhatsAppConversationContext } from './aiService';
+import { transcribeAudio, type AIImage } from './aiProvider';
 import { storage } from './storage';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -29,6 +32,14 @@ const AUTH_DIR = process.env.WHATSAPP_AUTH_DIR || path.join(__dirname, '../whats
 
 if (!fs.existsSync(AUTH_DIR)) {
   fs.mkdirSync(AUTH_DIR, { recursive: true });
+}
+
+// foto/áudio recebido: texto mostrado no Chat, texto para a IA, imagem e anexo
+interface IncomingMedia {
+  display: string;
+  botText: string;
+  images: AIImage[];
+  attachment?: { id: number; filename: string; size: number };
 }
 
 interface StoredMessage {
@@ -239,7 +250,14 @@ class WhatsAppBaileysService {
 
         for (const msg of m.messages) {
           if (msg.message && msg.key.remoteJid) {
-            const messageText = this.extractMessageText(msg.message);
+            let messageText = this.extractMessageText(msg.message);
+            // foto/áudio que o cliente mandou: baixa, transcreve o áudio e guarda a
+            // foto (o G7Bot vê a imagem e ela vai anexada ao chamado)
+            let media: IncomingMedia | null = null;
+            if (!msg.key.fromMe && !isHistory && (msg.message.imageMessage || msg.message.audioMessage)) {
+              media = await this.readIncomingMedia(msg);
+              if (media) messageText = media.display;
+            }
             if (messageText) {
               // contato "@lid": usa o número real (remoteJidAlt) como chave da
               // conversa - o mesmo cliente não vira duas conversas
@@ -267,7 +285,7 @@ class WhatsAppBaileysService {
 
               // Só responde via bot para mensagens NOVAS (não histórico) recebidas de terceiros
               if (!msg.key.fromMe && !isHistory) {
-                await this.runBot(chatJid, messageText, storedMessage.contactName);
+                await this.runBot(chatJid, media ? media.botText : messageText, storedMessage.contactName, media);
               }
             }
           }
@@ -364,7 +382,48 @@ class WhatsAppBaileysService {
   // G7Bot: responde a mensagem do cliente (ou fica quieto), abre o chamado e,
   // depois do chamado, finaliza a conversa - a não ser que o cliente peça
   // para falar com um atendente
-  private async runBot(jid: string, messageText: string, contactName: string): Promise<void> {
+  // Baixa a foto ou o áudio da mensagem. Foto: salva em uploads (anexo do
+  // chamado) e vai para a IA. Áudio: transcrito pela OpenAI (o Claude não ouve).
+  private async readIncomingMedia(msg: WAMessage): Promise<IncomingMedia | null> {
+    const image = msg.message?.imageMessage;
+    const audio = msg.message?.audioMessage;
+    try {
+      const buffer = (await downloadMediaMessage(msg, 'buffer', {}, {
+        logger: pino({ level: 'silent' }) as any,
+        reuploadRequest: this.socket!.updateMediaMessage,
+      })) as Buffer;
+      if (image) {
+        const caption = (image.caption || '').trim();
+        const mediaType = (image.mimetype || 'image/jpeg').split(';')[0];
+        const ext = mediaType.split('/')[1]?.replace('jpeg', 'jpg') || 'jpg';
+        const filename = `whatsapp-${Date.now()}-${(msg.key.id || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 20)}.${ext}`;
+        const dir = path.join(process.cwd(), 'uploads');
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, filename), buffer);
+        return {
+          // o endereço da foto vai no texto: o Chat mostra a imagem para o atendente
+          display: `📷 Imagem${caption ? `: ${caption}` : ''}\n/uploads/${filename}`,
+          botText: caption || '(o cliente enviou uma foto, sem texto)',
+          images: buffer.length <= 5 * 1024 * 1024 ? [{ mediaType, base64: buffer.toString('base64') }] : [],
+          attachment: { id: Date.now(), filename, size: buffer.length },
+        };
+      }
+      if (audio) {
+        const text = await transcribeAudio(buffer, audio.mimetype || 'audio/ogg').catch((err) => {
+          console.error('[WA] Erro ao transcrever áudio:', err?.message || err);
+          return null;
+        });
+        return text
+          ? { display: `🎤 Áudio: "${text}"`, botText: text, images: [] }
+          : { display: '🎤 Áudio', botText: '(áudio não transcrito)', images: [] };
+      }
+    } catch (err: any) {
+      console.error('[WA] Erro ao baixar mídia:', err?.message || err);
+    }
+    return null;
+  }
+
+  private async runBot(jid: string, messageText: string, contactName: string, media: IncomingMedia | null = null): Promise<void> {
     console.log(`[WA-BOT] Mensagem recebida de ${contactName} (${jid}): "${messageText.substring(0, 80)}"`);
     try {
 
@@ -387,6 +446,9 @@ class WhatsAppBaileysService {
         if (known) console.log(`[WA-BOT] Número reconhecido: contato #${known.contactId} da empresa #${known.clientId}`);
       }
 
+      if (media?.attachment) {
+        context.pendingAttachments = [...(context.pendingAttachments || []), media.attachment];
+      }
       console.log(`[WA-BOT] Contexto: empresa=${context.identifiedClientName || 'não identificada'}, histórico=${context.history.length} msgs`);
       console.log(`[WA-BOT] Chamando IA...`);
 
@@ -394,7 +456,8 @@ class WhatsAppBaileysService {
         messageText,
         context,
         storage,
-        contactName
+        contactName,
+        media?.images || []
       );
 
       // IA desligada ou sem chave (Configurações > Integrações): não responde

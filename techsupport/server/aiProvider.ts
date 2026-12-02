@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import OpenAI from "openai";
+import OpenAI, { toFile } from "openai";
 import { pool } from "./db";
 
 // Provedor de IA configurável pela tela (Configurações > Integrações):
@@ -85,7 +85,16 @@ export interface RunOptions {
   executeTool?: (name: string, input: Record<string, any>) => Promise<string>;
   // "low" para conversa (WhatsApp), "medium" para o assistente interno
   effort?: "low" | "medium";
+  // fotos enviadas junto com a mensagem (o modelo vê a imagem)
+  images?: AIImage[];
 }
+
+export interface AIImage {
+  mediaType: string; // image/jpeg, image/png, image/webp ou image/gif
+  base64: string;
+}
+
+const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
 
 const MAX_TOOL_ROUNDS = 8;
 const REFUSAL_REPLY =
@@ -123,9 +132,21 @@ async function runAnthropic(config: AIConfig, opts: RunOptions): Promise<string>
     description: t.description,
     input_schema: t.parameters,
   }));
+  const images = (opts.images || []).filter((i) => IMAGE_TYPES.includes(i.mediaType));
   const messages: Anthropic.Beta.Messages.BetaMessageParam[] = [
     ...opts.history.map((m) => ({ role: m.role, content: m.content })),
-    { role: "user", content: opts.userMessage },
+    {
+      role: "user",
+      content: images.length
+        ? [
+            ...images.map((i) => ({
+              type: "image" as const,
+              source: { type: "base64" as const, media_type: i.mediaType as "image/jpeg", data: i.base64 },
+            })),
+            { type: "text" as const, text: opts.userMessage },
+          ]
+        : opts.userMessage,
+    },
   ];
   // recusa do modelo padrão: a própria API refaz o pedido no modelo reserva
   const fallback =
@@ -178,10 +199,22 @@ async function runOpenAI(config: AIConfig, opts: RunOptions): Promise<string> {
     type: "function",
     function: { name: t.name, description: t.description, parameters: t.parameters },
   }));
+  const images = (opts.images || []).filter((i) => IMAGE_TYPES.includes(i.mediaType));
   const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
     { role: "system", content: opts.system },
     ...opts.history.map((m) => ({ role: m.role, content: m.content })),
-    { role: "user", content: opts.userMessage },
+    {
+      role: "user",
+      content: images.length
+        ? [
+            { type: "text" as const, text: opts.userMessage },
+            ...images.map((i) => ({
+              type: "image_url" as const,
+              image_url: { url: `data:${i.mediaType};base64,${i.base64}` },
+            })),
+          ]
+        : opts.userMessage,
+    },
   ];
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
@@ -229,3 +262,21 @@ async function safeExecute(
     return JSON.stringify({ erro: err?.message || "Erro ao executar a ferramenta" });
   }
 }
+
+// Transcreve áudio (mensagem de voz do WhatsApp) com a chave da OpenAI salva em
+// Configurações > Integrações - vale mesmo com o Claude como provedor, que não
+// ouve áudio. Sem chave da OpenAI devolve null.
+export async function transcribeAudio(audio: Buffer, mimetype: string): Promise<string | null> {
+  const r = await pool.query("SELECT value FROM system_settings WHERE key = 'aiOpenaiApiKey'");
+  const apiKey = String(r.rows[0]?.value || "").trim();
+  if (!apiKey) return null;
+  const ext = mimetype.includes("mpeg") ? "mp3" : mimetype.includes("mp4") ? "m4a" : "ogg";
+  const client = new OpenAI({ apiKey });
+  const result = await client.audio.transcriptions.create({
+    file: await toFile(audio, `audio.${ext}`, { type: mimetype.split(";")[0] || "audio/ogg" }),
+    model: "whisper-1",
+    language: "pt",
+  });
+  return (result.text || "").trim() || null;
+}
+

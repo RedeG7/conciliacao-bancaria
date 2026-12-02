@@ -1,5 +1,5 @@
 import type { IStorage } from "./storage";
-import { loadAIConfig, runAI, withCustomPrompt, type AITool, type AIConfig } from "./aiProvider";
+import { loadAIConfig, runAI, withCustomPrompt, type AITool, type AIConfig, type AIImage } from "./aiProvider";
 
 const SYSTEM_PROMPT = `Você é o G7Bot, assistente de suporte técnico de TI da RedeG7.
 Você deve se comunicar em português brasileiro de forma educada, prestativa e clara.
@@ -132,6 +132,8 @@ export interface WhatsAppConversationContext {
   identifiedClientName: string | null;
   // contato do cliente reconhecido pelo número do WhatsApp (vira o solicitante)
   identifiedContactId?: number | null;
+  // fotos que o cliente mandou nesta conversa: vão anexadas ao chamado
+  pendingAttachments?: { id: number; filename: string; size: number }[];
 }
 
 function clientDisplayName(c: { businessName?: string | null; tradeName?: string | null; id: number }) {
@@ -148,6 +150,7 @@ async function executeCommonTool(
     createdBy: number | null;
     tenantId: number | null;
     createdByContactId?: number | null;
+    attachments?: { id: number; filename: string; size: number }[];
   },
   onTicketCreated: (ticket: { id: number; title: string }) => void
 ): Promise<string> {
@@ -193,6 +196,7 @@ async function executeCommonTool(
         ticketDefaults.createdByContactId && clientId === ticketDefaults.clientId
           ? ticketDefaults.createdByContactId
           : null,
+      attachments: ticketDefaults.attachments?.length ? ticketDefaults.attachments : null,
     } as any);
     onTicketCreated({ id: ticket.id, title: ticket.title });
     // avisa o técnico responsável (ou o administrador) pelo WhatsApp
@@ -238,7 +242,8 @@ class AIService {
     userMessage: string,
     context: WhatsAppConversationContext,
     storage: IStorage,
-    contactName: string
+    contactName: string,
+    images: AIImage[] = []
   ): Promise<{
     reply: string;
     updatedContext: WhatsAppConversationContext;
@@ -270,12 +275,13 @@ ${
 - Use listar_clientes para buscar a empresa mencionada
 - Se encontrar: chame identificar_empresa com o clientId e clientName corretos
 - Se não encontrar: peça para confirmar o nome da empresa e tente novamente
-- NUNCA pule este passo`
+- NUNCA pule este passo
+- Se o cliente JÁ contou o problema, não pergunte de novo: assim que a empresa for identificada, abra o chamado com o que ele já disse`
     : `PASSO 2 — ATENDIMENTO (empresa já identificada: ${identifiedClientName}${context.identifiedContactId ? ", pelo número cadastrado - não pergunte a empresa de novo" : ""}):
 - Use o clientId ${identifiedClientId} ao criar chamados
-- Entenda o problema do cliente
-- Colete título e descrição do problema
-- Use criar_chamado para registrar no sistema com clientId = ${identifiedClientId}
+- Se a mensagem (ou a conversa, uma foto ou um áudio) JÁ descreve o problema, chame criar_chamado IMEDIATAMENTE, sem perguntar de novo: título curto e claro, descrição com tudo o que o cliente contou, prioridade estimada (high se parou o trabalho, medium se atrapalha, low se é dúvida ou pedido) e a categoria mais próxima (use listar_categorias se não souber)
+- Só pergunte se não houver NENHUM problema descrito (ex.: o cliente só disse "oi") - e faça uma pergunta só
+- Use criar_chamado com clientId = ${identifiedClientId}
 - Depois de criar o chamado, encerre de forma acolhedora numa única mensagem: informe o número do chamado, diga que um técnico vai falar com ele em breve e que, se preferir falar com um atendente agora, é só responder pedindo (esta conversa com você será encerrada)`
 }
 
@@ -283,6 +289,10 @@ ATENDENTE HUMANO:
 - Se o cliente pedir para falar com uma pessoa, atendente ou técnico (em qualquer momento), chame chamar_atendente e avise que um atendente vai continuar a conversa em instantes. Não tente convencê-lo a continuar com você.
 
 ${HUMANIZED_STYLE}
+
+FOTOS E ÁUDIOS:
+- Fotos enviadas pelo cliente vêm junto com a mensagem: olhe a imagem (tela de erro, equipamento, mensagem) e use o que ela mostra na descrição do chamado; a foto vai anexada ao chamado automaticamente
+- Áudios chegam já transcritos como texto. Se vier "(áudio não transcrito)", peça com gentileza para o cliente escrever
 
 REGRAS:
 - Comunicação em português brasileiro
@@ -299,6 +309,7 @@ REGRAS:
       userMessage,
       tools: WA_TOOLS,
       effort: "low",
+      images,
       executeTool: async (name, input) => {
         if (name === "identificar_empresa") {
           newClientId = Number(input.clientId);
@@ -318,6 +329,7 @@ REGRAS:
             createdBy: null,
             tenantId: null,
             createdByContactId: newClientId === identifiedClientId ? context.identifiedContactId ?? null : null,
+            attachments: context.pendingAttachments,
           },
           (t) => (ticketCreated = t)
         );
@@ -338,6 +350,8 @@ REGRAS:
         identifiedClientId: newClientId,
         identifiedClientName: newClientName,
         identifiedContactId: newClientId === identifiedClientId ? context.identifiedContactId ?? null : null,
+        // anexadas ao chamado criado: não vão de novo no próximo
+        pendingAttachments: ticketCreated ? [] : context.pendingAttachments,
       },
     };
   }

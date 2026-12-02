@@ -30,6 +30,22 @@ import {
   ArrowLeft,
 } from "lucide-react";
 
+// foto recebida pelo WhatsApp: o texto traz "/uploads/whatsapp-..." - mostra a imagem
+const WA_IMAGE = /(\/uploads\/whatsapp-[A-Za-z0-9-]+\.(?:jpg|png|webp|gif))/;
+function renderMessageBody(body: string) {
+  const m = body.match(WA_IMAGE);
+  if (!m) return body;
+  const text = body.replace(m[1], "").trim();
+  return (
+    <>
+      <a href={m[1]} target="_blank" rel="noreferrer">
+        <img src={m[1]} alt="Imagem enviada pelo cliente" className="mb-1 max-h-64 w-auto max-w-full rounded-md" />
+      </a>
+      {text}
+    </>
+  );
+}
+
 interface WhatsAppContact {
   id: string;
   name: string;
@@ -889,7 +905,7 @@ export default function WhatsAppContacts() {
                             }`}
                           >
                             <p className="whitespace-pre-wrap break-words text-sm">
-                              {message.body}
+                              {renderMessageBody(message.body)}
                             </p>
                             <p
                               className={`text-xs mt-1 text-right ${
