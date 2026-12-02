@@ -82,24 +82,24 @@ export async function notifySupportTicketOpened(
   const status = await whatsappBaileysService.getStatus();
   if (!status.isConnected) return false;
 
-  const settings = await pool.query(
-    "SELECT value FROM system_settings WHERE key = 'whatsappAdminNumber'"
-  );
-  const adminPhone = normalizeWhatsAppNumber(settings.rows[0]?.value || "");
+  // quem recebe o aviso geral de chamado sem responsável
+  const alertNumbers = (await whatsappBaileysService.supportAlertNumbers()).map(normalizeWhatsAppNumber);
 
-  let phone = "";
+  let recipients: string[] = [];
   let name = "";
   if (ticket.assignedTo) {
     const user = await storage.getUser(ticket.assignedTo);
-    if (user?.phone && user.isActive !== false) {
-      phone = normalizeWhatsAppNumber(user.phone);
+    // o WhatsApp do responsável não pode ser o próprio número do sistema
+    if (user?.phone && user.isActive !== false && !whatsappBaileysService.isOwnNumber(user.phone)) {
+      recipients = [normalizeWhatsAppNumber(user.phone)];
       name = user.name;
     }
   }
-  if (!phone) {
-    if (!options.fallbackToAdmin || !adminPhone) return false;
-    phone = adminPhone;
-  } else if (!options.fallbackToAdmin && phone === adminPhone) {
+  if (!recipients.length) {
+    if (!options.fallbackToAdmin) return false;
+    recipients = alertNumbers;
+    if (!recipients.length) return false;
+  } else if (!options.fallbackToAdmin && alertNumbers.includes(recipients[0])) {
     // o administrador já recebeu o aviso geral de novo chamado
     return false;
   }
@@ -120,11 +120,15 @@ export async function notifySupportTicketOpened(
     `📝 ${description.substring(0, 300)}${description.length > 300 ? "..." : ""}` +
     (appUrl ? `\n\nAbrir no sistema: ${appUrl}/tickets` : "");
 
-  const result = await whatsappBaileysService.sendMessage(phone, message, false);
-  if (result.success) {
-    console.log(`[WHATSAPP-NOTIFY] Chamado #${ticket.id} avisado ao suporte${name ? ` (${name})` : ""}`);
+  let sent = false;
+  for (const phone of recipients) {
+    const result = await whatsappBaileysService.sendMessage(phone, message, false);
+    sent = sent || result.success;
   }
-  return result.success;
+  if (sent) {
+    console.log(`[WHATSAPP-NOTIFY] Chamado #${ticket.id} avisado ao suporte${name ? ` (${name})` : ""} - ${recipients.length} número(s)`);
+  }
+  return sent;
 }
 
 // Novo chamado aberto pela tela ou pelo portal: avisa o cliente e o técnico

@@ -1985,8 +1985,14 @@ export default function Settings() {
                         placeholder="5511999999999"
                       />
                       <p className="text-xs text-muted-foreground">
-                        Número para receber notificações de novos chamados. Formato: código do país + DDD + número (ex: 5511999999999)
+                        Recebe os avisos de novos chamados, junto com todos da equipe que têm WhatsApp no cadastro do usuário. Formato: código do país + DDD + número (ex: 5562999999999)
                       </p>
+                      {(integrationSettings as any).whatsappAdminIsOwnNumber && (
+                        <p className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-800">
+                          ⚠️ Este é o próprio número do WhatsApp conectado ao sistema: a mensagem cai em "Você" e não avisa ninguém.
+                          Coloque o celular de quem deve receber os avisos. Os avisos também vão para todos da equipe que têm WhatsApp no cadastro do usuário.
+                        </p>
+                      )}
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="callmebotApiKey">Chave API CallMeBot</Label>

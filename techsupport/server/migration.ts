@@ -12,6 +12,12 @@ async function createTables() {
   await pool.query(
     'ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS tenant_id INTEGER'
   );
+  // finalizar: comentário interno e pedido de nota ao cliente pelo WhatsApp
+  await pool.query(`
+    ALTER TABLE whatsapp_conversations
+      ADD COLUMN IF NOT EXISTS internal_note TEXT,
+      ADD COLUMN IF NOT EXISTS rating_requested_at TIMESTAMP,
+      ADD COLUMN IF NOT EXISTS farewell_after_rating BOOLEAN`);
   // mensagem gravada duas vezes (no envio e no eco do WhatsApp): apaga as
   // repetidas e impede de novo (o "ON CONFLICT DO NOTHING" passa a valer)
   await pool.query(`
