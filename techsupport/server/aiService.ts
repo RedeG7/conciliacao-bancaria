@@ -112,6 +112,18 @@ const WA_TOOLS: AITool[] = [
       required: ["clientId", "clientName"],
     },
   },
+  {
+    name: "chamar_atendente",
+    description:
+      "Passa a conversa para um atendente humano. Chame SEMPRE que o cliente pedir para falar com uma pessoa/atendente/técnico, ou quando você não conseguir ajudar.",
+    parameters: {
+      type: "object",
+      properties: {
+        motivo: { type: "string", description: "Resumo curto do que o cliente precisa" },
+      },
+      required: ["motivo"],
+    },
+  },
 ];
 
 export interface WhatsAppConversationContext {
@@ -231,6 +243,8 @@ class AIService {
     reply: string;
     updatedContext: WhatsAppConversationContext;
     ticketCreated?: { id: number; title: string };
+    // cliente pediu para falar com uma pessoa: a conversa fica para o atendente
+    humanRequested?: { motivo: string };
   }> {
     const config = await loadAIConfig();
     if (!config.apiKey || !config.whatsappAutoReply) {
@@ -262,8 +276,11 @@ ${
 - Entenda o problema do cliente
 - Colete título e descrição do problema
 - Use criar_chamado para registrar no sistema com clientId = ${identifiedClientId}
-- Informe o número do chamado e tranquilize o cliente: um técnico vai falar com ele em breve`
+- Depois de criar o chamado, encerre de forma acolhedora numa única mensagem: informe o número do chamado, diga que um técnico vai falar com ele em breve e que, se preferir falar com um atendente agora, é só responder pedindo (esta conversa com você será encerrada)`
 }
+
+ATENDENTE HUMANO:
+- Se o cliente pedir para falar com uma pessoa, atendente ou técnico (em qualquer momento), chame chamar_atendente e avise que um atendente vai continuar a conversa em instantes. Não tente convencê-lo a continuar com você.
 
 ${HUMANIZED_STYLE}
 
@@ -272,6 +289,7 @@ REGRAS:
 - Não discuta assuntos fora de suporte técnico`;
 
     let ticketCreated: { id: number; title: string } | undefined;
+    let humanRequested: { motivo: string } | undefined;
     let newClientId = identifiedClientId;
     let newClientName = identifiedClientName;
 
@@ -286,6 +304,10 @@ REGRAS:
           newClientId = Number(input.clientId);
           newClientName = String(input.clientName || "");
           return JSON.stringify({ sucesso: true, clientId: newClientId, clientName: newClientName });
+        }
+        if (name === "chamar_atendente") {
+          humanRequested = { motivo: String(input.motivo || "") };
+          return JSON.stringify({ sucesso: true, mensagem: "Um atendente vai assumir esta conversa." });
         }
         return executeCommonTool(
           name,
@@ -306,6 +328,7 @@ REGRAS:
     return {
       reply,
       ticketCreated,
+      humanRequested,
       updatedContext: {
         history: [
           ...context.history,
