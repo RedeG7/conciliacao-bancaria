@@ -103,5 +103,17 @@ jobs:
             echo "administrador = numero conectado: $([ -n "$CONN" ] && [ "$(k "$ADM")" = "$(k "$CONN")" ] && echo SIM || echo nao)"
             echo "WhatsApp do usuario = numero conectado: $([ -n "$CONN" ] && [ "$(k "$USR")" = "$(k "$CONN")" ] && echo SIM || echo nao)"
             echo "administrador = WhatsApp do usuario: $([ "$(k "$ADM")" = "$(k "$USR")" ] && echo SIM || echo nao)"
+            echo "== audios do WhatsApp (so contagens e sim/nao)"
+            docker compose exec -T db psql -U conciliacao -d techsupport -tA -c "
+              select 'provedor IA=' || coalesce((select value from system_settings where key = 'aiProvider'), 'anthropic (padrao)')
+                     || ' | chave OpenAI salva=' || coalesce((select (value <> '')::text from system_settings where key = 'aiOpenaiApiKey'), 'false')
+                     || ' | resposta automatica=' || coalesce((select value from system_settings where key = 'aiWhatsappAutoReply'), 'true (padrao)')" 2>&1 || true
+            docker compose exec -T db psql -U conciliacao -d techsupport -tA -c "
+              select 'audios recebidos 7 dias=' || count(*)
+                     || ' | transcritos=' || count(*) filter (where body like '🎤 Áudio: %')
+                     || ' | sem transcricao=' || count(*) filter (where body not like '🎤 Áudio: %')
+                from whatsapp_messages where not from_me and body like '🎤 Áudio%' and timestamp > now() - interval '7 days'" 2>&1 || true
+            docker logs --since 7d techsupport 2>&1 | grep -E "Erro ao transcrever|Erro ao baixar mídia|Bot não responde|WA-BOT\] Erro" \
+              | sed -E 's/sk-[A-Za-z0-9_*-]+/sk-<oculta>/g; s/[0-9]{8,}/<num>/g' | cut -c1-140 | tail -12
             echo "== caddy -> techsupport"
             docker logs --since 30m conciliacao-caddy 2>&1 | grep -i "suporte\|techsupport" | cut -c1-300 | tail -5
