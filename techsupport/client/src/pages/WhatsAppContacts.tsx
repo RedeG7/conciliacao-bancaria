@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import {
   Card,
   CardContent,
@@ -28,7 +28,7 @@ import {
   Loader2, Search, Send, RefreshCw, QrCode, MessageCircle, 
   Plus, User, Clock, Headphones, CheckCircle, Phone,
   Play, Square, Ticket, Star, Users, MessageSquarePlus,
-  ArrowLeft, Paperclip, Mic, X,
+  ArrowLeft, Paperclip, Mic, X, ChevronDown,
 } from "lucide-react";
 
 // mídia do WhatsApp: o texto traz "/uploads/whatsapp-..." - mostra a foto,
@@ -123,6 +123,15 @@ interface ChatMessage {
 export default function WhatsAppContacts() {
   const { toast } = useToast();
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  // rolagem das mensagens como no WhatsApp: abre já no fim; se o atendente
+  // subiu para ler, não puxa para baixo - mostra a seta (com as novas)
+  const messagesBoxRef = useRef<HTMLDivElement>(null);
+  const messagesContentRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+  const lastMsgKeyRef = useRef<string | null>(null);
+  const shownConvIdRef = useRef<number | null>(null);
+  const [showScrollDown, setShowScrollDown] = useState(false);
+  const [unseenCount, setUnseenCount] = useState(0);
   const [activeTab, setActiveTab] = useState("aguardando");
   const [status, setStatus] = useState<{ isInitialized: boolean; connectionStatus: string; hasQrCode: boolean; totalContacts?: number; totalMessages?: number }>({ 
     isInitialized: false, 
@@ -186,13 +195,62 @@ export default function WhatsAppContacts() {
     filterConversations();
   }, [searchTerm, conversations, activeTab]);
 
-  useEffect(() => {
-    scrollToBottom();
-  }, [chatMessages]);
-
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  const scrollToBottom = (smooth = false) => {
+    const box = messagesBoxRef.current;
+    if (!box) return;
+    box.scrollTo({ top: box.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+    stickToBottomRef.current = true;
+    setShowScrollDown(false);
+    setUnseenCount(0);
   };
+
+  const handleMessagesScroll = () => {
+    const box = messagesBoxRef.current;
+    if (!box) return;
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    stickToBottomRef.current = atBottom;
+    setShowScrollDown(!atBottom);
+    if (atBottom) setUnseenCount(0);
+  };
+
+  // antes de pintar: conversa aberta agora vai direto ao fim (sem animação);
+  // mensagem nova só desce sozinha se o atendente já estava no fim ou foi ele
+  // quem enviou - senão conta na seta
+  useLayoutEffect(() => {
+    const convId = selectedConversation?.id ?? null;
+    const last = chatMessages[chatMessages.length - 1];
+    const lastKey = last ? `${last.id}` : null;
+    if (convId !== shownConvIdRef.current) {
+      if (loadingMessages || !convId) return;
+      shownConvIdRef.current = convId;
+      lastMsgKeyRef.current = lastKey;
+      scrollToBottom(false);
+      return;
+    }
+    if (lastKey === lastMsgKeyRef.current) return;
+    const prevKey = lastMsgKeyRef.current;
+    lastMsgKeyRef.current = lastKey;
+    if (stickToBottomRef.current || last?.fromMe) {
+      scrollToBottom(true);
+    } else if (prevKey !== null) {
+      const prevIdx = chatMessages.findIndex((m) => `${m.id}` === prevKey);
+      setUnseenCount((n) => n + (prevIdx >= 0 ? chatMessages.length - 1 - prevIdx : 1));
+    }
+  }, [chatMessages, selectedConversation?.id, loadingMessages]);
+
+  // fotos carregam depois e aumentam a altura: se estava no fim, continua no fim
+  useEffect(() => {
+    const content = messagesContentRef.current;
+    if (!content || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (stickToBottomRef.current) {
+        const box = messagesBoxRef.current;
+        if (box) box.scrollTop = box.scrollHeight;
+      }
+    });
+    ro.observe(content);
+    return () => ro.disconnect();
+  }, [selectedConversation?.id, loadingMessages]);
 
   const fetchStatus = async () => {
     try {
@@ -1107,7 +1165,9 @@ export default function WhatsAppContacts() {
               </CardHeader>
               
               <CardContent className="flex-1 overflow-hidden p-0" style={{ minHeight: "400px", maxHeight: "calc(100vh - 320px)" }}>
-                <ScrollArea className="h-full p-4" style={{ height: "100%" }}>
+                <div className="relative h-full">
+                <div ref={messagesBoxRef} onScroll={handleMessagesScroll} className="h-full overflow-y-auto p-4">
+                  <div ref={messagesContentRef}>
                   {loadingMessages ? (
                     <div className="flex justify-center items-center h-40">
                       <Loader2 className="h-6 w-6 animate-spin text-primary" />
@@ -1148,7 +1208,25 @@ export default function WhatsAppContacts() {
                       <div ref={messagesEndRef} />
                     </div>
                   )}
-                </ScrollArea>
+                  </div>
+                </div>
+                {showScrollDown && (
+                  <button
+                    type="button"
+                    onClick={() => scrollToBottom(true)}
+                    className="absolute bottom-3 right-3 flex h-10 w-10 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-md hover:bg-muted"
+                    title="Ir para as mensagens mais recentes"
+                    aria-label="Ir para as mensagens mais recentes"
+                  >
+                    <ChevronDown className="h-5 w-5" />
+                    {unseenCount > 0 && (
+                      <span className="absolute -top-2 -right-1 min-w-5 rounded-full bg-green-600 px-1.5 text-center text-[11px] font-semibold leading-5 text-white">
+                        {unseenCount}
+                      </span>
+                    )}
+                  </button>
+                )}
+                </div>
               </CardContent>
               
               <div className="p-3 border-t flex-shrink-0">
