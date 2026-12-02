@@ -2,6 +2,8 @@ import type { Ticket } from "@shared/schema";
 import { pool } from "./db";
 import { storage } from "./storage";
 import { whatsappBaileysService } from "./whatsapp-baileys";
+import fs from "fs";
+import path from "path";
 
 async function resolveRecipient(ticket: Pick<Ticket, "clientId" | "createdByContactId">) {
   const client = await storage.getClient(ticket.clientId);
@@ -202,3 +204,70 @@ export function startWhatsAppReminderScheduler() {
   setTimeout(run, 10_000);
   reminderTimer = setInterval(run, 60_000);
 }
+
+// Para onde mandar a mensagem ao cliente: WhatsApp do contato que abriu o
+// chamado; senão a conversa do WhatsApp em que o G7Bot abriu o chamado; por
+// último o telefone da empresa
+async function closingRecipient(ticket: Ticket): Promise<{ to: string; name: string } | null> {
+  const client = await storage.getClient(ticket.clientId);
+  const clientName = client?.tradeName || client?.businessName || "";
+  if (ticket.createdByContactId) {
+    const contact = await storage.getClientContact(ticket.createdByContactId);
+    const phone = contact?.whatsapp || contact?.phone;
+    if (phone) return { to: normalizeWhatsAppNumber(phone), name: contact?.name || clientName };
+  }
+  const conv = await pool.query(
+    "SELECT phone_number, contact_name FROM whatsapp_conversations WHERE ticket_id = $1 ORDER BY created_at DESC LIMIT 1",
+    [ticket.id]
+  );
+  if (conv.rows[0]?.phone_number) {
+    const ph: string = conv.rows[0].phone_number;
+    return { to: ph.includes("@") ? ph : normalizeWhatsAppNumber(ph), name: conv.rows[0].contact_name || clientName };
+  }
+  if (client?.phone) return { to: normalizeWhatsAppNumber(client.phone), name: clientName };
+  return null;
+}
+
+// Chamado finalizado: avisa o cliente no WhatsApp com o que foi feito, o
+// anexo da finalização (se houver) e o link de avaliação
+export async function notifyTicketClosed(
+  ticket: Ticket,
+  resolutionNote: string,
+  options: { ratingToken?: string | null; attachmentFilename?: string | null } = {}
+): Promise<{ sent: boolean; warning: string | null }> {
+  if (!whatsappBaileysService.isConnected()) return { sent: false, warning: "WhatsApp não conectado - cliente não avisado" };
+  const recipient = await closingRecipient(ticket);
+  if (!recipient) return { sent: false, warning: "Cliente sem WhatsApp cadastrado - não avisado" };
+
+  const appUrl = (process.env.APP_URL || "").replace(/\/$/, "");
+  const ratingUrl = options.ratingToken && appUrl ? `${appUrl}/avaliacao/${options.ratingToken}` : null;
+  const message =
+    `Oi, ${firstName(recipient.name || "tudo bem")}! 😊\n\n` +
+    `Seu chamado *#${ticket.id} - ${ticket.title}* foi finalizado ✅\n\n` +
+    `🛠️ *O que foi feito:*\n${resolutionNote}\n\n` +
+    (options.attachmentFilename ? `📎 Segue também o arquivo da finalização.\n\n` : "") +
+    (ratingUrl ? `⭐ Como foi o atendimento? Avalie em um clique:\n${ratingUrl}\n\n` : "") +
+    `Se o problema voltar, é só responder esta mensagem.\nEquipe de Suporte RedeG7`;
+
+  // vai para a conversa do cliente no Chat (histórico do atendimento)
+  const result = await whatsappBaileysService.sendMessage(recipient.to, message, true);
+  if (!result.success) return { sent: false, warning: "Falha ao enviar a mensagem no WhatsApp" };
+
+  if (options.attachmentFilename) {
+    try {
+      const file = path.join(process.cwd(), "uploads", path.basename(options.attachmentFilename));
+      const ext = path.extname(file).slice(1).toLowerCase();
+      const mime: Record<string, string> = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif", pdf: "application/pdf" };
+      await whatsappBaileysService.sendMedia(recipient.to, {
+        buffer: fs.readFileSync(file),
+        mimetype: mime[ext] || "application/octet-stream",
+        fileName: path.basename(file),
+      });
+    } catch (err) {
+      console.error("[WHATSAPP-NOTIFY] Erro ao enviar o anexo da finalização:", err);
+    }
+  }
+  console.log(`[WHATSAPP-NOTIFY] Chamado #${ticket.id} finalizado: cliente avisado`);
+  return { sent: true, warning: null };
+}
+

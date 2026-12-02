@@ -1076,6 +1076,12 @@ class WhatsAppBaileysService {
     this.onMessageCallbacks.push(callback);
   }
 
+  // conectado ao WhatsApp agora? (usado ao finalizar conversa/chamado - o
+  // método não existia e o envio de avaliação/despedida falhava em silêncio)
+  isConnected(): boolean {
+    return this.connectionStatus === 'connected' && !!this.socket;
+  }
+
   async getStatus(): Promise<any> {
     const statusMessages: Record<string, string> = {
       'disconnected': 'Desconectado',
