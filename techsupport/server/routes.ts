@@ -4,7 +4,7 @@ import { storage } from "./storage";
 import { notificationService } from "./notificationService";
 import { aiService } from "./aiService";
 import { whatsappBaileysService } from "./whatsapp-baileys";
-import { notifyNewTicket } from "./whatsapp-ticket-notifications";
+import { notifyNewTicket, notifyTicketClosed } from "./whatsapp-ticket-notifications";
 import { AI_SECRET_KEYS, DEFAULT_MODELS } from "./aiProvider";
 import { contactIdFromClientPortalToken, deleteClientPortalSessionsOfContact } from "./client-portal-sessions";
 import { db } from "./db";
@@ -2160,63 +2160,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // Não interromper o fluxo se a notificação falhar
       }
       
-      // Enviar link de avaliação via WhatsApp
-      let whatsappSent = false;
-      let whatsappWarning = null;
-      try {
-        const client = ticket.clientId ? await storage.getClient(ticket.clientId) : null;
-        
-        // Tentar buscar o contato do cliente que criou o chamado
-        let contactPhone = null;
-        if (ticket.createdByContactId) {
-          const contact = await storage.getClientContact(ticket.createdByContactId);
-          if (contact) {
-            // Priorizar whatsapp, depois phone
-            contactPhone = contact.whatsapp || contact.phone || null;
-          }
-        }
-        
-        // Se não encontrou o contato, tentar o telefone do cliente
-        if (!contactPhone && client) {
-          contactPhone = client.phone || null;
-        }
-        
-        // Verificar se temos uma URL base válida (não localhost em produção)
-        const baseUrl = process.env.REPLIT_DEV_DOMAIN 
-          ? `https://${process.env.REPLIT_DEV_DOMAIN}` 
-          : process.env.APP_URL || null;
-        
-        if (!baseUrl) {
-          whatsappWarning = 'URL do sistema não configurada - link de avaliação não enviado';
-          console.warn(whatsappWarning);
-        } else if (!contactPhone) {
-          whatsappWarning = 'Contato sem telefone cadastrado - link de avaliação não enviado';
-          console.warn(whatsappWarning);
-        } else if (!whatsappBaileysService.isConnected()) {
-          whatsappWarning = 'WhatsApp não conectado - link de avaliação não enviado';
-          console.warn(whatsappWarning);
-        } else {
-          const ratingUrl = `${baseUrl}/avaliacao/${ratingToken}`;
-          
-          const ratingMessage = `✅ *Chamado Finalizado*\n\n` +
-            `Olá! Seu chamado *#${ticketId} - ${ticket.title}* foi resolvido.\n\n` +
-            `📋 *Solução:* ${req.body.resolutionNote}\n\n` +
-            `⭐ Por favor, avalie nosso atendimento clicando no link abaixo:\n` +
-            `${ratingUrl}\n\n` +
-            `Agradecemos por utilizar nosso suporte! 🙏`;
-          
-          const result = await whatsappBaileysService.sendMessage(contactPhone, ratingMessage, false);
-          if (result.success) {
-            whatsappSent = true;
-            console.log(`Link de avaliação enviado via WhatsApp para ${contactPhone}`);
-          } else {
-            whatsappWarning = 'Falha ao enviar mensagem WhatsApp';
-          }
-        }
-      } catch (whatsappError) {
-        console.error('Erro ao enviar link de avaliação via WhatsApp:', whatsappError);
-        whatsappWarning = 'Erro ao enviar link de avaliação via WhatsApp';
-      }
+      // Avisar o cliente no WhatsApp: o que foi feito + link de avaliação
+      const closedNotice = await notifyTicketClosed(ticket, req.body.resolutionNote, { ratingToken }).catch((err) => {
+        console.error('Erro ao avisar o cliente do chamado finalizado:', err);
+        return { sent: false, warning: 'Erro ao avisar o cliente no WhatsApp' };
+      });
+      const whatsappSent = closedNotice.sent;
+      const whatsappWarning = closedNotice.warning;
       
       res.json({ 
         success: true, 
@@ -2264,9 +2214,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(500).json({ success: false, message: 'Erro ao fechar ticket' });
       }
       
-      // Atualizar ticket com data de resolução e anexo
+      // Atualizar ticket com data de resolução, anexo e token de avaliação
       const resolvedAtDate = req.body.resolvedAt ? new Date(req.body.resolvedAt) : new Date();
-      const updateData: any = { resolvedAt: resolvedAtDate };
+      const ratingToken = uuidv4();
+      const updateData: any = { resolvedAt: resolvedAtDate, ratingToken, ratingRequestedAt: new Date() };
       
       if (fileInfo) {
         const existingAttachments = closedTicket.attachments || [];
@@ -2319,12 +2270,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // Não interromper o fluxo se a notificação falhar
       }
       
+      // Avisar o cliente no WhatsApp: o que foi feito, o anexo e o link de avaliação
+      const closedNotice = await notifyTicketClosed(ticket, req.body.resolutionNote, {
+        ratingToken,
+        attachmentFilename: fileInfo?.filename || null,
+      }).catch((err) => {
+        console.error('Erro ao avisar o cliente do chamado finalizado:', err);
+        return { sent: false, warning: 'Erro ao avisar o cliente no WhatsApp' };
+      });
+
       res.json({ 
         success: true, 
         message: 'Ticket fechado com sucesso', 
         ticket: closedTicket,
         activity: enrichedActivity,
-        attachment: fileInfo
+        attachment: fileInfo,
+        whatsappSent: closedNotice.sent,
+        whatsappWarning: closedNotice.warning
       });
     } catch (error) {
       console.error('Erro ao fechar ticket com anexo:', error);
