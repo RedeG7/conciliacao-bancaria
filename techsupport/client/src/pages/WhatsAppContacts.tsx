@@ -13,6 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -88,6 +89,28 @@ interface Conversation {
   finished_at: string | null;
 }
 
+// Agenda do Chat: contato do cadastro de clientes ou número novo que mandou mensagem
+// 5562984443322 -> (62) 98444-3322 (para mostrar na tela)
+function formatPhoneBR(raw: string): string {
+  let d = (raw || "").replace(/\D/g, "");
+  if ((d.length === 12 || d.length === 13) && d.startsWith("55")) d = d.slice(2);
+  if (d.length === 11) return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
+  if (d.length === 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
+  return raw;
+}
+const looksLikeNumber = (v: string) => !/[a-zA-ZÀ-ú]/.test(v || "");
+
+interface DirItem {
+  kind: "cadastrado" | "novo";
+  contactId: number | null;
+  clientId: number | null;
+  name: string;
+  clientName: string | null;
+  phone: string;
+  conversationId: number | null;
+  conversationStatus: string | null;
+}
+
 interface ChatMessage {
   id: string;
   remoteJid: string;
@@ -130,7 +153,15 @@ export default function WhatsAppContacts() {
 
   // Aba do painel esquerdo: conversas ou contatos
   const [leftPanel, setLeftPanel] = useState<"conversas" | "contatos">("conversas");
-  const [waContacts, setWaContacts] = useState<WhatsAppContact[]>([]);
+  const [waContacts, setWaContacts] = useState<DirItem[]>([]);
+  // busca de conversa: contatos/números para iniciar conversa
+  const [convSuggestions, setConvSuggestions] = useState<DirItem[]>([]);
+  // cadastrar número novo num cliente
+  const [linkTarget, setLinkTarget] = useState<DirItem | null>(null);
+  const [linkClients, setLinkClients] = useState<{ id: number; name: string }[]>([]);
+  const [linkClientId, setLinkClientId] = useState("");
+  const [linkName, setLinkName] = useState("");
+  const [linkSaving, setLinkSaving] = useState(false);
   const [contactSearch, setContactSearch] = useState("");
   const [syncingContacts, setSyncingContacts] = useState(false);
   const [startingFromContact, setStartingFromContact] = useState<string | null>(null);
@@ -227,10 +258,10 @@ export default function WhatsAppContacts() {
   const fetchWaContacts = async (showSpinner = false) => {
     if (showSpinner) setSyncingContacts(true);
     try {
-      const response = await apiRequest("GET", "/api/whatsapp/contacts");
+      const response = await apiRequest("GET", "/api/whatsapp/directory");
       if (response.ok) {
         const data = await response.json();
-        setWaContacts(data.contacts || []);
+        setWaContacts(data.items || []);
       }
     } catch (error) {
       console.error("Erro ao buscar contatos:", error);
@@ -239,42 +270,96 @@ export default function WhatsAppContacts() {
     }
   };
 
-  const startChatFromContact = async (contact: WhatsAppContact) => {
-    // Se já tem conversa, abre diretamente
-    if (contact.conversationId) {
-      const conv = conversations.find(c => c.id === contact.conversationId);
-      if (conv) {
-        setLeftPanel("conversas");
-        selectConversation(conv);
-        return;
-      }
-    }
-    setStartingFromContact(contact.id);
+  // Abre (ou cria) a conversa com o número - nada é enviado ao cliente; o
+  // atendente escreve a primeira mensagem
+  const openConversationFor = async (phone: string, name?: string | null) => {
+    setStartingFromContact(phone);
     try {
-      const response = await apiRequest("POST", "/api/whatsapp/message", {
-        to: contact.number,
-        message: "Olá! Como posso ajudar?"
-      });
-      if (response.ok) {
-        toast({ title: "Conversa iniciada", description: `Nova conversa com ${contact.name}` });
-        setLeftPanel("conversas");
-        setTimeout(() => fetchConversations(), 1200);
-        setTimeout(() => fetchWaContacts(), 1200);
-      } else {
-        const err = await response.json();
-        toast({ title: "Erro", description: err.message || "Não foi possível iniciar a conversa", variant: "destructive" });
-      }
-    } catch (error) {
-      toast({ title: "Erro", description: "Não foi possível iniciar a conversa", variant: "destructive" });
+      const response = await apiRequest("POST", "/api/whatsapp/conversations/open", { phone, name: name || null });
+      const data = await response.json();
+      if (!data.success) throw new Error(data.message);
+      setLeftPanel("conversas");
+      setActiveTab("todos");
+      setSearchTerm("");
+      await fetchConversations();
+      await selectConversation(data.conversation);
+    } catch (error: any) {
+      toast({ title: "Erro", description: error?.message || "Não foi possível abrir a conversa", variant: "destructive" });
     } finally {
       setStartingFromContact(null);
     }
   };
 
+  const startChatFromContact = async (item: DirItem) => {
+    const conv = item.conversationId ? conversations.find(c => c.id === item.conversationId) : null;
+    if (conv) {
+      setLeftPanel("conversas");
+      await selectConversation(conv);
+      return;
+    }
+    await openConversationFor(item.phone, item.name);
+  };
+
+  // Cadastrar número novo como contato de um cliente
+  const openLinkDialog = async (item: DirItem) => {
+    setLinkTarget(item);
+    setLinkName(item.name && !looksLikeNumber(item.name) ? item.name : "");
+    setLinkClientId("");
+    try {
+      const r = await apiRequest("GET", "/api/clients");
+      const list = await r.json();
+      setLinkClients((list || []).map((c: any) => ({ id: c.id, name: c.tradeName || c.businessName })));
+    } catch {
+      setLinkClients([]);
+    }
+  };
+
+  const saveLink = async () => {
+    if (!linkTarget || !linkClientId || !linkName.trim()) return;
+    setLinkSaving(true);
+    try {
+      const r = await apiRequest("POST", "/api/whatsapp/contacts/link", { phone: linkTarget.phone, name: linkName.trim(), clientId: Number(linkClientId) });
+      const data = await r.json();
+      if (!data.success) throw new Error(data.message);
+      toast({ title: "Contato cadastrado", description: `${linkName.trim()} agora é contato do cliente.` });
+      setLinkTarget(null);
+      fetchWaContacts();
+      fetchConversations();
+    } catch (error: any) {
+      toast({ title: "Erro", description: error?.message || "Não foi possível cadastrar", variant: "destructive" });
+    } finally {
+      setLinkSaving(false);
+    }
+  };
+
+  // Busca de conversa: também mostra contatos/números para iniciar conversa
+  useEffect(() => {
+    const term = searchTerm.trim();
+    if (leftPanel !== "conversas" || term.length < 2) {
+      setConvSuggestions([]);
+      return;
+    }
+    const t = setTimeout(async () => {
+      try {
+        const r = await apiRequest("GET", `/api/whatsapp/directory?search=${encodeURIComponent(term)}`);
+        const data = await r.json();
+        setConvSuggestions(data.items || []);
+      } catch {
+        setConvSuggestions([]);
+      }
+    }, 300);
+    return () => clearTimeout(t);
+  }, [searchTerm, leftPanel]);
+
   const filteredWaContacts = waContacts.filter(c => {
     if (!contactSearch) return true;
     const term = contactSearch.toLowerCase();
-    return c.name.toLowerCase().includes(term) || c.number.includes(term);
+    const digits = term.replace(/\D/g, "");
+    return (
+      c.name.toLowerCase().includes(term) ||
+      (c.clientName || "").toLowerCase().includes(term) ||
+      (digits.length >= 3 && c.phone.replace(/\D/g, "").includes(digits))
+    );
   });
 
   const fetchConversations = async () => {
@@ -333,34 +418,9 @@ export default function WhatsAppContacts() {
 
   const startNewChat = async () => {
     if (!newContactNumber.trim()) return;
-    
-    const cleanNumber = newContactNumber.replace(/\D/g, '');
-    
-    try {
-      const response = await apiRequest("POST", "/api/whatsapp/message", {
-        to: cleanNumber,
-        message: "Olá! Como posso ajudar?"
-      });
-      
-      if (response.ok) {
-        toast({
-          title: "Sucesso",
-          description: "Nova conversa iniciada",
-        });
-        setNewContactNumber("");
-        setShowNewContact(false);
-        setTimeout(() => {
-          fetchConversations();
-        }, 1000);
-      }
-    } catch (error) {
-      console.error("Erro ao iniciar conversa:", error);
-      toast({
-        title: "Erro",
-        description: "Não foi possível iniciar a conversa",
-        variant: "destructive",
-      });
-    }
+    await openConversationFor(newContactNumber.trim());
+    setNewContactNumber("");
+    setShowNewContact(false);
   };
 
   const startAttending = async () => {
@@ -744,7 +804,7 @@ export default function WhatsAppContacts() {
                   <div className="relative flex-1">
                     <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
                     <Input
-                      placeholder="Buscar conversa..."
+                      placeholder="Buscar conversa, cliente ou número..."
                       value={searchTerm}
                       onChange={(e) => setSearchTerm(e.target.value)}
                       className="pl-8 text-sm h-8"
@@ -758,7 +818,7 @@ export default function WhatsAppContacts() {
                 {showNewContact && (
                   <div className="flex gap-2">
                     <Input
-                      placeholder="Ex: 5511999999999"
+                      placeholder="WhatsApp com DDD, ex: 62 99999-9999"
                       value={newContactNumber}
                       onChange={(e) => setNewContactNumber(e.target.value)}
                       className="text-sm h-8"
@@ -814,7 +874,7 @@ export default function WhatsAppContacts() {
                   variant="outline"
                   className="h-8 w-8 p-0"
                   onClick={() => fetchWaContacts(true)}
-                  title="Sincronizar contatos"
+                  title="Atualizar contatos"
                   disabled={syncingContacts}
                 >
                   <RefreshCw className={`h-4 w-4 ${syncingContacts ? 'animate-spin' : ''}`} />
@@ -879,7 +939,47 @@ export default function WhatsAppContacts() {
                 )
               )}
 
-              {/* Lista de Contatos */}
+              {/* Busca: contatos do cadastro / número digitado para iniciar conversa */}
+              {leftPanel === "conversas" && searchTerm.trim().length >= 2 && (() => {
+                const shownIds = new Set(filteredConversations.map((c) => c.id));
+                const options = convSuggestions.filter((i) => !i.conversationId || !shownIds.has(i.conversationId)).slice(0, 8);
+                const digits = searchTerm.replace(/\D/g, "");
+                const typedNumber = digits.length >= 10 && !convSuggestions.some((i) => i.phone.replace(/\D/g, "").endsWith(digits.slice(-8)));
+                if (!options.length && !typedNumber) return null;
+                return (
+                  <div className="border-t">
+                    <p className="px-3 pt-3 pb-1 text-xs font-medium text-muted-foreground">Iniciar conversa com</p>
+                    {typedNumber && (
+                      <button
+                        type="button"
+                        className="w-full p-3 flex items-center gap-3 text-left hover:bg-muted"
+                        onClick={() => openConversationFor(digits)}
+                      >
+                        <MessageSquarePlus className="h-4 w-4 text-primary" />
+                        <span className="text-sm">Número {formatPhoneBR(digits)}</span>
+                      </button>
+                    )}
+                    {options.map((item) => (
+                      <button
+                        key={`s-${item.kind}-${item.contactId ?? item.phone}`}
+                        type="button"
+                        className="w-full p-3 flex items-center gap-3 text-left hover:bg-muted"
+                        onClick={() => startChatFromContact(item)}
+                      >
+                        <MessageSquarePlus className="h-4 w-4 shrink-0 text-primary" />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-medium">{looksLikeNumber(item.name) ? formatPhoneBR(item.name) : item.name}</span>
+                          <span className="block truncate text-xs text-muted-foreground">
+                            {item.clientName ? `${item.clientName} · ` : ""}{formatPhoneBR(item.phone)}
+                          </span>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
+
+              {/* Lista de Contatos: cadastro de clientes + números novos */}
               {leftPanel === "contatos" && (
                 syncingContacts && waContacts.length === 0 ? (
                   <div className="flex justify-center items-center h-40">
@@ -889,55 +989,60 @@ export default function WhatsAppContacts() {
                   <div className="text-center py-10 px-4 text-muted-foreground">
                     <Users className="h-12 w-12 mx-auto mb-3 opacity-20" />
                     <p className="text-sm font-medium mb-1">
-                      {contactSearch ? "Nenhum contato encontrado" : "Nenhum contato sincronizado"}
+                      {contactSearch ? "Nenhum contato encontrado" : "Nenhum contato ainda"}
                     </p>
                     <p className="text-xs">
-                      {status.connectionStatus === 'connected'
-                        ? "Os contatos aparecerão aqui conforme forem trocando mensagens"
-                        : "Conecte ao WhatsApp para sincronizar contatos"}
+                      Aparecem aqui os contatos do cadastro de clientes com WhatsApp e os números que mandarem mensagem.
                     </p>
                   </div>
                 ) : (
                   <div className="divide-y">
-                    {filteredWaContacts.map((contact) => (
-                      <div
-                        key={contact.id}
-                        className="p-3 flex items-center space-x-3 hover:bg-muted transition group"
-                      >
+                    {filteredWaContacts.map((item) => (
+                      <div key={`${item.kind}-${item.contactId ?? item.phone}`} className="p-3 flex items-center gap-3 hover:bg-muted transition">
                         <Avatar className="h-10 w-10 flex-shrink-0">
-                          {contact.profilePictureUrl ? (
-                            <AvatarImage src={contact.profilePictureUrl} alt={contact.name} />
-                          ) : null}
                           <AvatarFallback className="bg-primary/10 text-primary text-sm font-semibold">
-                            {contact.name.charAt(0).toUpperCase()}
+                            {looksLikeNumber(item.name) ? "#" : item.name.charAt(0).toUpperCase()}
                           </AvatarFallback>
                         </Avatar>
                         <div className="flex-1 min-w-0">
-                          <p className="font-medium text-sm truncate">{contact.name}</p>
+                          <p className="font-medium text-sm truncate">{looksLikeNumber(item.name) ? formatPhoneBR(item.name) : item.name}</p>
                           <p className="text-xs text-muted-foreground truncate flex items-center gap-1">
                             <Phone className="h-3 w-3 flex-shrink-0" />
-                            +{contact.number}
+                            {formatPhoneBR(item.phone)}
                           </p>
-                          {contact.conversationId && (
-                            <Badge variant="outline" className="text-[10px] mt-0.5 py-0 h-4 px-1.5 text-blue-600 border-blue-200 bg-blue-50">
-                              Conversa ativa
+                          {item.kind === "cadastrado" ? (
+                            <Badge variant="outline" className="text-[10px] mt-0.5 py-0 h-4 px-1.5 max-w-full truncate text-blue-700 border-blue-200 bg-blue-50">
+                              {item.clientName}
+                            </Badge>
+                          ) : (
+                            <Badge variant="outline" className="text-[10px] mt-0.5 py-0 h-4 px-1.5 text-amber-700 border-amber-200 bg-amber-50">
+                              Não cadastrado
                             </Badge>
                           )}
                         </div>
-                        <Button
-                          size="sm"
-                          variant={contact.conversationId ? "outline" : "default"}
-                          className="h-8 px-2 opacity-0 group-hover:opacity-100 transition-opacity"
-                          onClick={() => startChatFromContact(contact)}
-                          disabled={startingFromContact === contact.id}
-                          title={contact.conversationId ? "Abrir conversa" : "Iniciar conversa"}
-                        >
-                          {startingFromContact === contact.id ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <MessageSquarePlus className="h-3.5 w-3.5" />
+                        <div className="flex shrink-0 flex-col gap-1 sm:flex-row">
+                          {item.kind === "novo" && (
+                            <Button size="sm" variant="outline" className="h-8 px-2 text-xs" onClick={() => openLinkDialog(item)} title="Cadastrar no cliente">
+                              <Plus className="h-3.5 w-3.5 mr-1" /> Cadastrar
+                            </Button>
                           )}
-                        </Button>
+                          <Button
+                            size="sm"
+                            variant={item.conversationId ? "outline" : "default"}
+                            className="h-8 px-2 text-xs"
+                            onClick={() => startChatFromContact(item)}
+                            disabled={startingFromContact === item.phone}
+                            title={item.conversationId ? "Abrir conversa" : "Iniciar conversa"}
+                          >
+                            {startingFromContact === item.phone ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <>
+                                <MessageSquarePlus className="h-3.5 w-3.5 mr-1" /> Conversar
+                              </>
+                            )}
+                          </Button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -1146,6 +1251,41 @@ export default function WhatsAppContacts() {
           )}
         </Card>
       </div>
+
+      <Dialog open={!!linkTarget} onOpenChange={(open) => !open && setLinkTarget(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Cadastrar contato no cliente</DialogTitle>
+            <DialogDescription>
+              O número {formatPhoneBR(linkTarget?.phone || "")} passa a ser contato do cliente escolhido (o G7Bot reconhece a empresa nas próximas mensagens).
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="space-y-2">
+              <Label htmlFor="linkName">Nome do contato</Label>
+              <Input id="linkName" value={linkName} onChange={(e) => setLinkName(e.target.value)} placeholder="Ex.: Maria da Silva" />
+            </div>
+            <div className="space-y-2">
+              <Label>Cliente (empresa)</Label>
+              <Select value={linkClientId} onValueChange={setLinkClientId}>
+                <SelectTrigger><SelectValue placeholder="Selecione o cliente" /></SelectTrigger>
+                <SelectContent className="max-h-72">
+                  {linkClients.map((c) => (
+                    <SelectItem key={c.id} value={String(c.id)}>{c.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <DialogFooter className="flex gap-2">
+            <Button variant="outline" onClick={() => setLinkTarget(null)}>Cancelar</Button>
+            <Button onClick={saveLink} disabled={linkSaving || !linkClientId || !linkName.trim()}>
+              {linkSaving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Plus className="h-4 w-4 mr-2" />}
+              Cadastrar
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={showFinishDialog} onOpenChange={setShowFinishDialog}>
         <DialogContent className="sm:max-w-md">

@@ -2943,6 +2943,113 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
   
+  // Agenda do Chat: contatos do cadastro de clientes com WhatsApp/telefone +
+  // números que mandaram mensagem e ainda não estão cadastrados ("novo")
+  app.get('/api/whatsapp/directory', isAuthenticated, async (req, res) => {
+    try {
+      const { pool } = await import('./db');
+      const tenantId = getActiveTenantId(req);
+      const term = String(req.query.search || '').trim().toLowerCase();
+      const termDigits = term.replace(/\D/g, '');
+      const contacts = await pool.query(
+        `SELECT cc.id, cc.client_id, cc.name, cc.whatsapp, cc.phone, cc.email,
+                COALESCE(c.trade_name, c.business_name) AS client_name
+           FROM client_contacts cc JOIN clients c ON c.id = cc.client_id
+          WHERE COALESCE(cc.is_active, true) AND COALESCE(c.is_active, true)
+            AND (COALESCE(cc.whatsapp, '') <> '' OR COALESCE(cc.phone, '') <> '')
+            AND ($1::int IS NULL OR c.tenant_id = $1)
+          ORDER BY client_name, cc.name`,
+        [tenantId]
+      );
+      const convs = await pool.query(
+        `SELECT DISTINCT ON (phone_number) id, phone_number, contact_name, status, client_id, last_message_at
+           FROM whatsapp_conversations ORDER BY phone_number, created_at DESC`
+      );
+      const key = (p: string | null | undefined) => whatsappBaileysService.phoneMatchKey(p);
+      const convByKey = new Map<string, any>();
+      for (const c of convs.rows) {
+        const k = key(c.phone_number);
+        if (k) convByKey.set(k, c);
+      }
+      const usedKeys = new Set<string>();
+      const items: any[] = [];
+      for (const c of contacts.rows) {
+        const phone = c.whatsapp || c.phone;
+        const k = key(phone);
+        const conv = k ? convByKey.get(k) : undefined;
+        if (k) usedKeys.add(k);
+        items.push({
+          kind: 'cadastrado', contactId: c.id, clientId: c.client_id, name: c.name, clientName: c.client_name,
+          phone, conversationId: conv?.id ?? null, conversationStatus: conv?.status ?? null,
+        });
+      }
+      for (const c of convs.rows) {
+        const k = key(c.phone_number);
+        if (k && usedKeys.has(k)) continue;
+        if (!k && !String(c.phone_number).includes('@lid')) continue;
+        items.push({
+          kind: 'novo', contactId: null, clientId: c.client_id, name: c.contact_name || c.phone_number, clientName: null,
+          phone: c.phone_number, conversationId: c.id, conversationStatus: c.status, lastMessageAt: c.last_message_at,
+        });
+      }
+      const filtered = term
+        ? items.filter((i) =>
+            String(i.name || '').toLowerCase().includes(term) ||
+            String(i.clientName || '').toLowerCase().includes(term) ||
+            (termDigits.length >= 3 && String(i.phone || '').replace(/\D/g, '').includes(termDigits)))
+        : items;
+      res.json({ success: true, items: filtered.slice(0, 300) });
+    } catch (error) {
+      console.error('Erro na agenda do WhatsApp:', error);
+      res.status(500).json({ success: false, items: [], message: 'Erro ao buscar contatos' });
+    }
+  });
+
+  // Abrir conversa com um contato/número (nada é enviado ao cliente)
+  app.post('/api/whatsapp/conversations/open', isAuthenticated, async (req, res) => {
+    try {
+      const phone = String(req.body.phone || '').trim();
+      if (!phone || (!phone.includes('@') && phone.replace(/\D/g, '').length < 10)) {
+        return res.status(400).json({ success: false, message: 'Informe o WhatsApp com DDD' });
+      }
+      const conversation = await whatsappBaileysService.openConversation(phone, req.body.name || null);
+      res.json({ success: true, conversation });
+    } catch (error) {
+      console.error('Erro ao abrir conversa:', error);
+      res.status(500).json({ success: false, message: 'Erro ao abrir conversa' });
+    }
+  });
+
+  // Cadastrar número novo do Chat como contato de um cliente
+  app.post('/api/whatsapp/contacts/link', isAuthenticated, async (req, res) => {
+    try {
+      const { pool } = await import('./db');
+      const clientId = parseInt(req.body.clientId);
+      const name = String(req.body.name || '').trim();
+      const phone = String(req.body.phone || '').trim();
+      if (!clientId || !name || !phone) {
+        return res.status(400).json({ success: false, message: 'Cliente, nome e número são obrigatórios' });
+      }
+      const client = await storage.getClient(clientId);
+      if (!client) return res.status(404).json({ success: false, message: 'Cliente não encontrado' });
+      const tenantId = getActiveTenantId(req);
+      if (tenantId !== null && client.tenantId !== tenantId) {
+        return res.status(403).json({ success: false, message: 'Cliente de outro escritório' });
+      }
+      const contact = await storage.createClientContact({
+        clientId, name, whatsapp: phone.includes('@') ? null : phone, phone: null, isPrimary: false, isActive: true,
+      } as any);
+      await pool.query(
+        'UPDATE whatsapp_conversations SET client_id = $1, contact_name = $2 WHERE phone_number = $3',
+        [clientId, name, phone.includes('@') ? phone : phone.replace(/\D/g, '')]
+      );
+      res.json({ success: true, contact });
+    } catch (error) {
+      console.error('Erro ao cadastrar contato do Chat:', error);
+      res.status(500).json({ success: false, message: 'Erro ao cadastrar contato' });
+    }
+  });
+
   app.get('/api/whatsapp/chat/:contactId', isAuthenticated, async (req, res) => {
     try {
       const { contactId } = req.params;
@@ -3084,7 +3191,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         [conversationId]
       );
       const conv = convRow.rows[0] || {};
-      const ticketId: number | null = conv.ticket_id || null;
+      let ticketId: number | null = conv.ticket_id || null;
+      // chamado já avaliado (de um atendimento anterior): não pede de novo a
+      // avaliação dele — este atendimento recebe o pedido de nota próprio
+      if (ticketId) {
+        const t = await pool.query('SELECT rating FROM tickets WHERE id = $1', [ticketId]);
+        if (!t.rows[0] || t.rows[0].rating) ticketId = null;
+      }
       const phoneNumber: string = conv.phone_number || '';
       // atendimento encerrado: o G7Bot volta a responder este cliente
       if (phoneNumber) whatsappBaileysService.resumeBot(phoneNumber);
