@@ -1,8 +1,16 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.2.0';
+export const VERSAO = '1.2.1';
 
 export const NOVIDADES = [
+  {
+    versao: '1.2.1',
+    data: '2026-12-03',
+    itens: [
+      'Mensagens novas aparecem sem precisar atualizar a página: a tela percebe quando a ligação em tempo real cai, reconecta sozinha e busca o que chegou nesse meio tempo',
+      'A tela também confere a fila e a conversa aberta a cada 30 segundos e ao voltar para a aba',
+    ],
+  },
   {
     versao: '1.2.0',
     data: '2026-12-03',

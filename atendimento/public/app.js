@@ -185,6 +185,7 @@ async function iniciar() {
   await carregarCadastros();
   montarLayout();
   conectarEventos();
+  vigiarConexao();
   window.addEventListener('hashchange', rotear);
   if ('Notification' in window && Notification.permission === 'default') {
     setTimeout(() => Notification.requestPermission().catch(() => {}), 4000);
@@ -271,14 +272,71 @@ function rotear() {
 }
 
 // ------------------------------------------------------------------ tempo real
+// A ligação em tempo real pode cair sem aviso (rede, proxy, computador que
+// dormiu). Por isso: o servidor manda "ping" a cada 15s; sem sinal por 40s a
+// tela reconecta. Toda reconexão, volta à aba e a cada 30s a tela também
+// busca o que mudou (sincronizar), então nada fica faltando até atualizar.
 let fonte;
+let ultimoSinal = Date.now();
+let jaAbriu = false;
 function conectarEventos() {
   fonte?.close();
   fonte = new EventSource('/api/eventos');
-  fonte.addEventListener('atendimento', (e) => aoMudarAtendimento(JSON.parse(e.data)));
-  fonte.addEventListener('mensagem', (e) => aoChegarMensagem(JSON.parse(e.data)));
-  fonte.addEventListener('conexao', (e) => aoMudarConexao(JSON.parse(e.data)));
-  fonte.addEventListener('oculto', (e) => aoOcultarAtendimento(JSON.parse(e.data)));
+  ultimoSinal = Date.now();
+  const ouvir = (tipo, fn) => fonte.addEventListener(tipo, (e) => {
+    ultimoSinal = Date.now();
+    try { fn(JSON.parse(e.data || '{}')); } catch (err) { console.error(err); }
+  });
+  ouvir('ping', () => {});
+  ouvir('atendimento', aoMudarAtendimento);
+  ouvir('mensagem', aoChegarMensagem);
+  ouvir('conexao', aoMudarConexao);
+  ouvir('oculto', aoOcultarAtendimento);
+  fonte.onopen = () => {
+    ultimoSinal = Date.now();
+    if (jaAbriu) sincronizar(); // voltou depois de cair: busca o que perdeu
+    jaAbriu = true;
+  };
+}
+
+function vigiarConexao() {
+  setInterval(() => {
+    if (document.hidden) return;
+    if (Date.now() - ultimoSinal > 40000) { conectarEventos(); sincronizar(); }
+  }, 10000);
+  setInterval(() => { if (!document.hidden) sincronizar(); }, 30000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    if (Date.now() - ultimoSinal > 40000) conectarEventos();
+    sincronizar();
+  });
+  window.addEventListener('online', () => { conectarEventos(); sincronizar(); });
+}
+
+let sincronizando = false;
+async function sincronizar() {
+  if (sincronizando || !E.eu) return;
+  sincronizando = true;
+  try {
+    if (rotaAtual() === 'atendimentos') {
+      await carregarLista(true);
+      const id = E.detalhe?.atendimento?.id;
+      if (id) {
+        const d = await api(`/atendimentos/${id}`).catch(() => null);
+        if (d && E.detalhe?.atendimento?.id === id) {
+          const msgsMudaram = d.mensagens.length !== E.detalhe.mensagens.length
+            || d.mensagens.some((m) => !E.detalhe.mensagens.some((x) => x.id === m.id));
+          const atMudou = JSON.stringify(d.atendimento) !== JSON.stringify(E.detalhe.atendimento);
+          if (msgsMudaram) { E.detalhe.mensagens = d.mensagens; desenharMensagens(true); }
+          if (atMudou) {
+            Object.assign(E.detalhe, { atendimento: d.atendimento, contato: d.contato, anteriores: d.anteriores });
+            desenharCabecalhoChat(); desenharFaixa(); desenharDetalhe();
+          }
+        }
+      }
+    }
+    await atualizarBolinha();
+  } catch { /* tenta de novo na próxima */ } finally { sincronizando = false; }
 }
 
 function aoMudarAtendimento(a) {
@@ -383,17 +441,18 @@ async function telaAtendimentos(id) {
 
 const FILTROS = [['fila', 'Fila'], ['meus', 'Meus'], ['atendimento', 'Em atendimento'], ['ia', 'Com a IA'], ['finalizado', 'Finalizados']];
 
-async function carregarLista() {
+async function carregarLista(silencioso = false) {
   const p = new URLSearchParams();
   if (E.filtro === 'meus') { p.set('status', 'abertos'); p.set('meus', '1'); } else p.set('status', E.filtro === 'finalizado' ? 'finalizado' : 'abertos');
   if (E.busca) p.set('busca', E.busca);
   if (E.setorFiltro) p.set('setor', E.setorFiltro);
   try {
     const lista = await api(`/atendimentos?${p}`);
-    // mantém os finalizados só quando a aba é Finalizados
+    // sincronização: só redesenha se algo mudou (não perde a rolagem à toa)
+    if (silencioso && JSON.stringify(lista) === JSON.stringify(E.lista)) return;
     E.lista = lista;
     desenharLista();
-  } catch (e) { falhou(e); }
+  } catch (e) { if (!silencioso) falhou(e); }
 }
 
 function filtrar(lista) {

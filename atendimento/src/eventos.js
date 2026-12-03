@@ -12,11 +12,12 @@ export function assinar(office, res, usuario = null) {
     Connection: 'keep-alive',
     'X-Accel-Buffering': 'no',
   });
-  res.write('retry: 3000\n\n');
+  res.flushHeaders?.();
+  res.write('retry: 3000\nevent: ping\ndata: {}\n\n');
   if (!clientes.has(office)) clientes.set(office, new Set());
   const cliente = { res, usuario };
   clientes.get(office).add(cliente);
-  const ping = setInterval(() => res.write(': ping\n\n'), 25000);
+  const ping = setInterval(() => res.write('event: ping\ndata: {}\n\n'), 15000);
   res.on('close', () => {
     clearInterval(ping);
     clientes.get(office)?.delete(cliente);
