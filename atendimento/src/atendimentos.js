@@ -35,7 +35,7 @@ export async function buscarAtendimento(office, id) {
 
 async function avisarMudanca(office, id) {
   const a = await buscarAtendimento(office, id);
-  if (a) emitir(office, 'atendimento', a);
+  if (a) emitir(office, 'atendimento', a, a);
   return a;
 }
 
@@ -50,7 +50,8 @@ async function gravarMensagem({ atendimento, autor, autorId = null, autorNome = 
   );
   if (!m) return null; // eco repetido
   await q('UPDATE atendimentos SET ultima_mensagem_em = GREATEST(ultima_mensagem_em, $2) WHERE id = $1', [atendimento.id, data]);
-  emitir(atendimento.office, 'mensagem', m);
+  const dono = await um('SELECT id, setor_id, atendente_id FROM atendimentos WHERE id = $1', [atendimento.id]);
+  emitir(atendimento.office, 'mensagem', m, dono || atendimento);
   return m;
 }
 
@@ -281,7 +282,7 @@ async function avisarEquipe(a, cfg, titulo) {
   if (!ligado(cfg.avisar_equipe)) return;
   const equipe = await todos(
     `SELECT whatsapp FROM usuarios WHERE office = $1 AND ativo AND COALESCE(whatsapp, '') <> ''
-        AND (cardinality(setores) = 0 OR $2::int = ANY(setores) OR $2::int IS NULL)`,
+        AND (cardinality(setores) = 0 OR $2::int = ANY(setores))`,
     [a.office, a.setor_id]
   );
   const vistos = new Set();

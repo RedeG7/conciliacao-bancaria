@@ -1,8 +1,11 @@
 // Avisos em tempo real para as telas abertas (Server-Sent Events), separados
 // por escritório: mensagem nova, atendimento mudou, conexão mudou, QR Code.
-const clientes = new Map(); // office -> Set<res>
+// Aviso de atendimento só chega a quem pode ver aquele setor.
+import { podeVer } from './acesso.js';
 
-export function assinar(office, res) {
+const clientes = new Map(); // office -> Set<{ res, usuario }>
+
+export function assinar(office, res, usuario = null) {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache, no-transform',
@@ -11,17 +14,24 @@ export function assinar(office, res) {
   });
   res.write('retry: 3000\n\n');
   if (!clientes.has(office)) clientes.set(office, new Set());
-  clientes.get(office).add(res);
+  const cliente = { res, usuario };
+  clientes.get(office).add(cliente);
   const ping = setInterval(() => res.write(': ping\n\n'), 25000);
   res.on('close', () => {
     clearInterval(ping);
-    clientes.get(office)?.delete(res);
+    clientes.get(office)?.delete(cliente);
   });
 }
 
-export function emitir(office, tipo, dados = {}) {
+// alvo: o atendimento a que o aviso se refere ({ id, setor_id, atendente_id }).
+// Quem não pode vê-lo recebe "oculto" (para sumir da tela) no lugar da mudança.
+export function emitir(office, tipo, dados = {}, alvo = null) {
   const lista = clientes.get(office);
   if (!lista?.size) return;
   const msg = `event: ${tipo}\ndata: ${JSON.stringify(dados)}\n\n`;
-  for (const res of lista) res.write(msg);
+  const oculto = alvo ? `event: oculto\ndata: ${JSON.stringify({ id: alvo.id })}\n\n` : '';
+  for (const { res, usuario } of lista) {
+    if (!alvo || podeVer(usuario, alvo)) res.write(msg);
+    else if (tipo === 'atendimento') res.write(oculto);
+  }
 }

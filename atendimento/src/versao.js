@@ -1,8 +1,17 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.1.0';
+export const VERSAO = '1.2.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.2.0',
+    data: '2026-12-03',
+    itens: [
+      'Setores da equipe: quem tem setores marcados no cadastro só vê os atendimentos desses setores, na fila, na conversa, no histórico do cliente, nos avisos e nos relatórios. Vale também para gestores',
+      'Atendimento transferido para um setor que a pessoa não atende some da tela dela na hora',
+      'Conversas sem setor ficam só com quem atende todos os setores',
+    ],
+  },
   {
     versao: '1.1.0',
     data: '2026-12-03',

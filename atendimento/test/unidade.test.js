@@ -88,3 +88,17 @@ test('markdown vira formatação do WhatsApp', () => {
 test('versão visível bate com a primeira novidade', () => {
   assert.equal(NOVIDADES[0].versao, VERSAO);
 });
+
+test('acesso por setor', async () => {
+  const { podeVer, condicaoSQL } = await import('../src/acesso.js');
+  const livre = { id: 1, setores: [] };
+  const fiscal = { id: 2, setores: [10] };
+  assert.equal(podeVer(livre, { setor_id: 99, atendente_id: null }), true);
+  assert.equal(podeVer(fiscal, { setor_id: 10, atendente_id: null }), true);
+  assert.equal(podeVer(fiscal, { setor_id: 11, atendente_id: null }), false);
+  assert.equal(podeVer(fiscal, { setor_id: null, atendente_id: null }), false);
+  assert.equal(podeVer(fiscal, { setor_id: 11, atendente_id: 2 }), true);
+  const p = ['x'];
+  assert.equal(condicaoSQL(livre, p), null);
+  assert.match(condicaoSQL(fiscal, p), /ANY\(\$2::int\[\]\) OR a\.atendente_id = \$3/);
+});

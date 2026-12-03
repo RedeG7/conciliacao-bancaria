@@ -4,6 +4,7 @@
 //   TMA  - tempo médio de atendimento (assumiu -> finalizou)
 //   CSAT - nota média dada pelos clientes (1 a 5) e % de notas 4 e 5
 import { todos, um } from './db.js';
+import { condicaoSQL } from './acesso.js';
 
 const TZ = 'America/Sao_Paulo';
 // No SQL, fuso fixo de Brasília (sem horário de verão desde 2019): não depende
@@ -11,7 +12,7 @@ const TZ = 'America/Sao_Paulo';
 const TZ_SQL = "INTERVAL '-03:00'";
 const min = (a, b) => `EXTRACT(EPOCH FROM (${b} - ${a})) / 60.0`;
 
-export function filtros(office, f = {}) {
+export function filtros(office, f = {}, usuario = null) {
   const hoje = new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date());
   const valida = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(d || '') ? d : null);
   const ate = valida(f.ate) || hoje;
@@ -33,11 +34,13 @@ export function filtros(office, f = {}) {
       cond.push(`${coluna} = $${params.length}`);
     }
   }
+  const soMeusSetores = condicaoSQL(usuario, params);
+  if (soMeusSetores) cond.push(soMeusSetores);
   return { de, ate, params, where: cond.join(' AND ') };
 }
 
-export async function relatorio(office, f = {}) {
-  const { de, ate, params, where } = filtros(office, f);
+export async function relatorio(office, f = {}, usuario = null) {
+  const { de, ate, params, where } = filtros(office, f, usuario);
   const base = `FROM atendimentos a WHERE ${where}`;
 
   const resumo = await um(
@@ -128,21 +131,23 @@ export async function relatorio(office, f = {}) {
 }
 
 // Situação agora (não depende do período)
-export async function agora(office) {
+export async function agora(office, usuario = null) {
+  const params = [office];
+  const soMeusSetores = condicaoSQL(usuario, params, 'atendimentos');
   return um(
     `SELECT COUNT(*) FILTER (WHERE status = 'ia')::int AS com_ia,
             COUNT(*) FILTER (WHERE status = 'fila')::int AS na_fila,
             COUNT(*) FILTER (WHERE status = 'atendimento')::int AS em_atendimento,
             MAX(${min('fila_em', 'NOW()')}) FILTER (WHERE status = 'fila') AS maior_espera,
             COUNT(*) FILTER (WHERE status = 'finalizado' AND finalizado_em >= date_trunc('day', NOW() AT TIME ZONE ${TZ_SQL}) AT TIME ZONE ${TZ_SQL})::int AS finalizados_hoje
-       FROM atendimentos WHERE office = $1`,
-    [office]
+       FROM atendimentos WHERE office = $1${soMeusSetores ? ` AND ${soMeusSetores}` : ''}`,
+    params
   );
 }
 
 // Linhas para exportar (CSV)
-export async function linhasExportacao(office, f = {}) {
-  const { params, where } = filtros(office, f);
+export async function linhasExportacao(office, f = {}, usuario = null) {
+  const { params, where } = filtros(office, f, usuario);
   return todos(
     `SELECT a.protocolo, to_char(a.criado_em AT TIME ZONE ${TZ_SQL}, 'DD/MM/YYYY HH24:MI') AS aberto_em,
             a.status, COALESCE(c.nome, '') AS contato, COALESCE(c.empresa, '') AS empresa, a.telefone,

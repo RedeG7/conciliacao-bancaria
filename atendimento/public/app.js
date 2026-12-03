@@ -101,6 +101,11 @@ function duracao(min) {
 const minutosDesde = (d) => (d ? (Date.now() - new Date(d).getTime()) / 60000 : null);
 const pct = (v) => (v == null ? '—' : `${Math.round(v * 100)}%`);
 const ehGestor = () => E.eu?.usuario?.papel === 'gestor';
+// setores que a pessoa enxerga (sem setores no cadastro = todos)
+const meusSetores = () => {
+  const ids = (E.eu?.usuario?.setores || []).map(Number);
+  return ids.length ? E.setores.filter((s) => ids.includes(Number(s.id))) : E.setores;
+};
 
 function modal({ titulo, corpo, pe = '', largo = false, aoAbrir }) {
   const fundo = document.createElement('div');
@@ -273,6 +278,7 @@ function conectarEventos() {
   fonte.addEventListener('atendimento', (e) => aoMudarAtendimento(JSON.parse(e.data)));
   fonte.addEventListener('mensagem', (e) => aoChegarMensagem(JSON.parse(e.data)));
   fonte.addEventListener('conexao', (e) => aoMudarConexao(JSON.parse(e.data)));
+  fonte.addEventListener('oculto', (e) => aoOcultarAtendimento(JSON.parse(e.data)));
 }
 
 function aoMudarAtendimento(a) {
@@ -283,6 +289,18 @@ function aoMudarAtendimento(a) {
     if (rotaAtual() === 'atendimentos') { desenharCabecalhoChat(); desenharDetalhe(); desenharFaixa(); }
   }
   if (rotaAtual() === 'atendimentos') desenharLista();
+  atualizarBolinha();
+}
+
+// foi para um setor que a pessoa não atende: sai da tela
+function aoOcultarAtendimento({ id }) {
+  const antes = E.lista.length;
+  E.lista = E.lista.filter((x) => x.id !== id);
+  if (E.detalhe?.atendimento?.id === id && rotaAtual() === 'atendimentos') {
+    toast('Este atendimento foi para outro setor.');
+    location.hash = '#/atendimentos';
+  }
+  if (antes !== E.lista.length && rotaAtual() === 'atendimentos') desenharLista();
   atualizarBolinha();
 }
 
@@ -344,7 +362,7 @@ async function telaAtendimentos(id) {
             <button class="btn primario icone" data-nova title="Nova conversa">${ic('mais')}</button>
           </div>
           <div class="filtros-fila" id="filtros"></div>
-          ${E.setores.length ? `<select class="entrada" id="setor-filtro" style="height:32px;font-size:13px"><option value="">Todos os setores</option>${E.setores.map((s) => `<option value="${s.id}" ${String(s.id) === E.setorFiltro ? 'selected' : ''}>${h(s.nome)}</option>`).join('')}</select>` : ''}
+          ${meusSetores().length > 1 ? `<select class="entrada" id="setor-filtro" style="height:32px;font-size:13px"><option value="">${meusSetores().length < E.setores.length ? 'Todos os meus setores' : 'Todos os setores'}</option>${meusSetores().map((s) => `<option value="${s.id}" ${String(s.id) === E.setorFiltro ? 'selected' : ''}>${h(s.nome)}</option>`).join('')}</select>` : ''}
         </div>
         <div class="lista" id="lista"></div>
       </section>
@@ -839,7 +857,7 @@ async function telaRelatorios() {
       <div class="presets">${[['Hoje', 0], ['7 dias', -6], ['30 dias', -29], ['90 dias', -89]].map(([t, d]) => `<button class="btn p" data-preset="${d}">${t}</button>`).join('')}</div>
       <label class="campo"><span>De</span><input type="date" class="entrada" id="r-de" value="${E.rel.de}"></label>
       <label class="campo"><span>Até</span><input type="date" class="entrada" id="r-ate" value="${E.rel.ate}"></label>
-      ${sel('r-setor', 'Setor', E.setores, E.rel.setor)}
+      ${sel('r-setor', 'Setor', meusSetores(), E.rel.setor)}
       ${sel('r-atendente', 'Atendente', E.equipe, E.rel.atendente)}
       ${sel('r-conexao', 'Conexão', E.conexoes, E.rel.conexao)}
       <button class="btn" id="r-exportar" style="margin-left:auto">${ic('baixar')} Exportar CSV</button>
@@ -1052,7 +1070,7 @@ function editarSetor(s = null) {
 function cfgEquipe() {
   const nomeSetores = (ids) => (ids.length ? ids.map((id) => h(E.setores.find((s) => s.id === id)?.nome || '')).join(', ') : 'Todos');
   $('#cfg').innerHTML = `<div style="display:flex;align-items:flex-start;gap:14px;margin-bottom:14px;flex-wrap:wrap">
-      <div class="ajuda" style="flex:1;min-width:260px;margin:0">Cadastre os colaboradores com o <b>mesmo usuário do Hub</b>: no primeiro acesso pelo card a pessoa já entra com o papel, os setores e o WhatsApp definidos aqui. Quem entra sem cadastro aparece sozinho como atendente (administrador do escritório no Hub entra como <b>gestor</b>). Atendente com setores marcados só vê as filas desses setores.</div>
+      <div class="ajuda" style="flex:1;min-width:260px;margin:0">Cadastre os colaboradores com o <b>mesmo usuário do Hub</b>: no primeiro acesso pelo card a pessoa já entra com o papel, os setores e o WhatsApp definidos aqui. Quem entra sem cadastro aparece sozinho como atendente (administrador do escritório no Hub entra como <b>gestor</b>). Quem tem setores marcados (atendente ou gestor) <b>só vê os atendimentos desses setores</b>, também nos relatórios; os outros setores ficam ocultos. Sem setor marcado, vê todos.</div>
       <button class="btn primario" id="nova-pessoa">${ic('mais')} Nova pessoa</button></div>
     <div class="cartao"><div class="corpo" style="overflow:auto"><table class="tabela"><thead><tr><th>Pessoa</th><th>Papel</th><th>Setores</th><th>WhatsApp para avisos</th><th>Último acesso</th><th></th></tr></thead><tbody>
     ${E.equipe.map((u) => `<tr style="${u.ativo ? '' : 'opacity:.5'}"><td><div style="display:flex;gap:10px;align-items:center">${avatar(u.nome, 'p')}<div><b>${h(u.nome)}</b><div style="font-size:12px;color:var(--text-3)">${h(u.login)}</div></div></div></td>
@@ -1072,7 +1090,7 @@ function editarPessoa(u = null) {
         <label class="campo"><span>Nome</span><input class="entrada" id="u-nome" value="${h(u?.nome || '')}"></label>
       </div>
       <label class="campo"><span>Papel</span><select class="entrada" id="u-papel"><option value="atendente">Atendente</option><option value="gestor" ${u?.papel === 'gestor' ? 'selected' : ''}>Gestor (Ajustes e Relatórios)</option></select></label>
-      <div class="campo"><span>Setores que atende</span><div class="chips">${E.setores.map((s) => `<label class="chip-sel"><input type="checkbox" value="${s.id}" ${setores.includes(s.id) ? 'checked' : ''}>${h(s.nome)}</label>`).join('') || '<small>Cadastre setores primeiro.</small>'}</div><small>Nenhum marcado = todos os setores.</small></div>
+      <div class="campo"><span>Setores que atende</span><div class="chips">${E.setores.map((s) => `<label class="chip-sel"><input type="checkbox" value="${s.id}" ${setores.includes(s.id) ? 'checked' : ''}>${h(s.nome)}</label>`).join('') || '<small>Cadastre setores primeiro.</small>'}</div><small>Marcando setores, a pessoa só vê os atendimentos deles (e os que estiverem com ela). Nenhum marcado = vê todos.</small></div>
       <label class="campo"><span>WhatsApp para avisos</span><input class="entrada" id="u-wa" value="${h(u?.whatsapp || '')}" placeholder="62999999999"><small>Recebe aviso quando chega cliente na fila do setor.</small></label>
       ${u ? `<label class="linha-chave" style="border:0;padding:4px 0"><span class="chave"><input type="checkbox" id="u-ativo" ${u.ativo ? 'checked' : ''}><span></span></span><span class="txt"><b>Acesso ativo</b></span></label>` : ''}`,
     pe: `${u && !u.ultimo_acesso ? '<button class="btn perigo" id="u-del" style="margin-right:auto">Excluir</button>' : ''}<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="u-ok">${u ? 'Salvar' : 'Cadastrar'}</button>`,

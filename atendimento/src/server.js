@@ -16,6 +16,7 @@ import { relatorio, agora, linhasExportacao, paraCSV } from './relatorios.js';
 import { resumirParaAtendente, comportamentos } from './bot.js';
 import { configIA, rodarIA, MODELOS_PADRAO } from './ia.js';
 import { VERSAO, NOVIDADES } from './versao.js';
+import { podeVer, condicaoSQL } from './acesso.js';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 16 * 1024 * 1024 } });
@@ -96,7 +97,14 @@ api.post('/escritorio', r(async (req, res) => {
   res.json({ ok: true });
 }));
 
-api.get('/eventos', (req, res) => assinar(req.office, res));
+api.get('/eventos', (req, res) => assinar(req.office, res, req.usuario));
+
+// atendimento de setor que a pessoa não atende: nem abre, nem mexe
+api.use('/atendimentos/:id', r(async (req, res, next) => {
+  const a = await um('SELECT id, setor_id, atendente_id FROM atendimentos WHERE office = $1 AND id = $2', [req.office, Number(req.params.id)]);
+  if (!a || !podeVer(req.usuario, a)) return res.status(404).json({ erro: 'Atendimento não encontrado ou de outro setor.' });
+  next();
+}));
 
 // ------------------------------------------------ atendimentos
 api.get('/atendimentos', r(async (req, res) => {
@@ -107,11 +115,9 @@ api.get('/atendimentos', r(async (req, res) => {
   else if (['ia', 'fila', 'atendimento', 'finalizado'].includes(status)) cond.push(`a.status = '${status}'`);
   if (meus === '1') { params.push(req.usuario.id); cond.push(`a.atendente_id = $${params.length}`); }
   if (Number(setor)) { params.push(Number(setor)); cond.push(`a.setor_id = $${params.length}`); }
-  // atendente com setores definidos só vê os atendimentos desses setores (e os dele)
-  if (req.usuario.papel !== 'gestor' && req.usuario.setores.length) {
-    params.push(req.usuario.setores, req.usuario.id);
-    cond.push(`(a.setor_id = ANY($${params.length - 1}) OR a.setor_id IS NULL OR a.atendente_id = $${params.length})`);
-  }
+  // quem tem setores no cadastro só vê os atendimentos desses setores (e os dele)
+  const soMeusSetores = condicaoSQL(req.usuario, params);
+  if (soMeusSetores) cond.push(soMeusSetores);
   if (busca) {
     params.push(`%${String(busca).toLowerCase()}%`);
     const p = `$${params.length}`;
@@ -138,8 +144,9 @@ api.get('/atendimentos/:id', r(async (req, res) => {
   const [mensagens, contato, anteriores] = await Promise.all([
     atend.mensagensDo(req.office, a.id),
     um('SELECT * FROM contatos WHERE id = $1', [a.contato_id]),
-    todos(`SELECT id, protocolo, status, assunto, criado_em, avaliacao FROM atendimentos
-            WHERE office = $1 AND telefone = $2 AND id <> $3 ORDER BY criado_em DESC LIMIT 10`, [req.office, a.telefone, a.id]),
+    todos(`SELECT id, protocolo, status, assunto, criado_em, avaliacao, setor_id, atendente_id FROM atendimentos
+            WHERE office = $1 AND telefone = $2 AND id <> $3 ORDER BY criado_em DESC LIMIT 30`, [req.office, a.telefone, a.id])
+      .then((l) => l.filter((x) => podeVer(req.usuario, x)).slice(0, 10)),
   ]);
   res.json({ atendimento: a, mensagens, contato, anteriores });
 }));
@@ -174,7 +181,7 @@ api.post('/atendimentos/:id/assunto', r(async (req, res) => {
   await q('UPDATE atendimentos SET assunto = $3, prioridade = COALESCE($4, prioridade) WHERE office = $1 AND id = $2',
     [req.office, Number(req.params.id), String(req.body.assunto || '').slice(0, 200) || null, ['baixa', 'normal', 'alta'].includes(req.body.prioridade) ? req.body.prioridade : null]);
   const a = await atend.buscarAtendimento(req.office, Number(req.params.id));
-  emitir(req.office, 'atendimento', a);
+  emitir(req.office, 'atendimento', a, a);
   res.json(a);
 }));
 api.post('/atendimentos/:id/resumo', r(async (req, res) => {
@@ -225,7 +232,7 @@ api.get('/conexoes', r(async (req, res) => {
     `SELECT x.*, s.nome AS setor_nome FROM conexoes x LEFT JOIN setores s ON s.id = x.setor_id WHERE x.office = $1 ORDER BY x.nome`, [req.office]);
   res.json(lista.map((c) => { const st = whatsapp.estado(c.id); return { ...c, ...st, numero: st.numero || c.numero }; }));
 }));
-api.get('/agora', r(async (req, res) => res.json(await agora(req.office))));
+api.get('/agora', r(async (req, res) => res.json(await agora(req.office, req.usuario))));
 
 // ------------------------------------------------ só gestor
 const gestor = express.Router();
@@ -371,9 +378,9 @@ gestor.post('/config/testar-ia', r(async (req, res) => {
   res.json({ resposta, provedor: conf.provedor, modelo: conf.modelo });
 }));
 
-gestor.get('/relatorios', r(async (req, res) => res.json(await relatorio(req.office, req.query))));
+gestor.get('/relatorios', r(async (req, res) => res.json(await relatorio(req.office, req.query, req.usuario))));
 gestor.get('/relatorios/exportar', r(async (req, res) => {
-  const linhas = await linhasExportacao(req.office, req.query);
+  const linhas = await linhasExportacao(req.office, req.query, req.usuario);
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="atendimentos_${req.query.de || ''}_${req.query.ate || ''}.csv"`);
   res.send(paraCSV(linhas));
