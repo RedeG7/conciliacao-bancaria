@@ -1,0 +1,17 @@
+// Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
+// coloque a novidade no topo de NOVIDADES (o teste confere que batem).
+export const VERSAO = '1.0.0';
+
+export const NOVIDADES = [
+  {
+    versao: '1.0.0',
+    data: '2026-12-03',
+    itens: [
+      'Primeira versão do Sistema de Atendimento',
+      'Várias conexões de WhatsApp por escritório, cada uma com QR Code e setor padrão',
+      'Assistente de IA (Claude ou ChatGPT) com persona e comportamentos escolhidos em Configurações: triagem e setor, responder dúvidas, abrir protocolo e resumo para o atendente',
+      'Atendimentos com fila por setor, assumir, transferir, notas internas, respostas rápidas e avaliação do cliente',
+      'Relatórios: volume, tempo de espera, tempo de atendimento, resolvidos pela IA, satisfação, horários de pico e exportação',
+    ],
+  },
+];

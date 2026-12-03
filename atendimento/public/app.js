@@ -1,0 +1,1174 @@
+// Sistema de Atendimento - tela (SPA sem build). Rotas por hash:
+//   #/atendimentos[/id]  #/painel  #/contatos  #/relatorios  #/config/<aba>
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const h = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const ICONES = {
+  chat: '<path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 3.5V17H6.5A2.5 2.5 0 0 1 4 14.5z"/>',
+  painel: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="4" rx="1.5"/><rect x="13" y="10" width="7" height="10" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/>',
+  contatos: '<circle cx="9" cy="8.5" r="3.5"/><path d="M3 19c.8-3.2 3.2-5 6-5s5.2 1.8 6 5"/><path d="M16 5.5a3.2 3.2 0 0 1 0 6.2M18 14.3c1.6.7 2.6 2.4 3 4.7"/>',
+  relatorios: '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>',
+  config: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  busca: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  enviar: '<path d="M4 12 20 4l-6 16-2.5-6.5z"/>',
+  clipe: '<path d="m20 11.5-8.2 8.2a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.4 8.4a1.7 1.7 0 0 1-2.4-2.4l7.7-7.7"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+  check: '<path d="m5 12 5 5 9-10"/>',
+  seta: '<path d="M15 5l-7 7 7 7"/>',
+  mais: '<path d="M12 5v14M5 12h14"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+  ia: '<path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z"/>',
+  transferir: '<path d="M4 8h13l-3-3M20 16H7l3 3"/>',
+  x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  wa: '<path d="M12 3.5a8.5 8.5 0 0 0-7.4 12.7L3.5 20.5l4.4-1.1A8.5 8.5 0 1 0 12 3.5z"/><path d="M9 8.5c.2 2.7 2.8 5.3 5.5 5.6l1.2-1.3-1.7-.9-.8.7c-.9-.4-1.8-1.3-2.2-2.2l.7-.8-.9-1.7z"/>',
+  sair: '<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10"/>',
+  lua: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
+  baixar: '<path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/>',
+  estrela: '<path d="m12 4 2.4 5 5.4.6-4 3.7 1.1 5.3L12 16l-4.9 2.6 1.1-5.3-4-3.7 5.4-.6z"/>',
+  lixo: '<path d="M5 7h14M10 7V5h4v2M7 7l1 13h8l1-13"/>',
+};
+const ic = (n, extra = '') => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" ${extra}>${ICONES[n] || ''}</svg>`;
+
+const STATUS = { ia: 'Com a IA', fila: 'Na fila', atendimento: 'Em atendimento', finalizado: 'Finalizado' };
+const CORES_AVATAR = ['#2563eb', '#7c3aed', '#0891b2', '#db2777', '#ea580c', '#16a34a', '#4f46e5', '#0d9488'];
+
+const E = {
+  eu: null, setores: [], equipe: [], conexoes: [], respostas: [],
+  lista: [], filtro: 'fila', busca: '', setorFiltro: '',
+  atualId: null, detalhe: null, modoCompositor: 'msg', resumoIA: null, mostrarDetalhe: false,
+  rel: { de: '', ate: '', setor: '', atendente: '', conexao: '' },
+};
+
+// ------------------------------------------------------------------ util
+async function api(caminho, opts = {}) {
+  const init = { method: opts.method || 'GET', headers: {} };
+  if (opts.body instanceof FormData) init.body = opts.body;
+  else if (opts.body !== undefined) { init.body = JSON.stringify(opts.body); init.headers['Content-Type'] = 'application/json'; }
+  const r = await fetch(`/api${caminho}`, init);
+  if (r.status === 401) { telaSemSessao(); throw new Error('Sessão expirada'); }
+  const dados = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(dados.erro || `Erro ${r.status}`);
+  return dados;
+}
+
+function toast(msg, erro = false) {
+  const t = document.createElement('div');
+  t.className = `toast${erro ? ' erro' : ''}`;
+  t.textContent = msg;
+  $('#toasts').append(t);
+  setTimeout(() => t.remove(), erro ? 6000 : 3200);
+}
+const falhou = (e) => toast(e.message || String(e), true);
+
+function iniciais(nome) {
+  const p = String(nome || '?').trim().split(/\s+/);
+  return ((p[0]?.[0] || '') + (p.length > 1 ? p[p.length - 1][0] : '')).toUpperCase() || '?';
+}
+function corDe(txt) {
+  let n = 0;
+  for (const c of String(txt)) n = (n * 31 + c.charCodeAt(0)) >>> 0;
+  return CORES_AVATAR[n % CORES_AVATAR.length];
+}
+const avatar = (nome, cls = '') => `<div class="avatar ${cls}" style="background:${corDe(nome)}">${h(iniciais(nome))}</div>`;
+
+function telefoneBonito(t) {
+  const s = String(t || '');
+  if (s.includes('@')) return s.split('@')[0];
+  const m = s.match(/^55(\d{2})(\d{4,5})(\d{4})$/);
+  return m ? `(${m[1]}) ${m[2]}-${m[3]}` : s;
+}
+const nomeContato = (a) => a.contato_nome || telefoneBonito(a.telefone);
+
+function hora(d) {
+  const dt = new Date(d);
+  const hoje = new Date();
+  if (dt.toDateString() === hoje.toDateString()) return dt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  const ontem = new Date(hoje); ontem.setDate(ontem.getDate() - 1);
+  if (dt.toDateString() === ontem.toDateString()) return 'ontem';
+  return dt.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+}
+function duracao(min) {
+  if (min != null) min = Number(min);
+  if (min == null || !Number.isFinite(min)) return '—';
+  if (min < 1) return `${Math.max(1, Math.round(min * 60))}s`;
+  if (min < 60) return `${Math.round(min)} min`;
+  const hh = Math.floor(min / 60); const mm = Math.round(min % 60);
+  if (hh >= 48) return `${Math.round(hh / 24)} dias`;
+  return mm ? `${hh}h ${mm}min` : `${hh}h`;
+}
+const minutosDesde = (d) => (d ? (Date.now() - new Date(d).getTime()) / 60000 : null);
+const pct = (v) => (v == null ? '—' : `${Math.round(v * 100)}%`);
+const ehGestor = () => E.eu?.usuario?.papel === 'gestor';
+
+function modal({ titulo, corpo, pe = '', largo = false, aoAbrir }) {
+  const fundo = document.createElement('div');
+  fundo.className = 'fundo-modal';
+  fundo.innerHTML = `<div class="modal ${largo ? 'largo' : ''}" role="dialog" aria-modal="true">
+    <div class="cab"><h3>${h(titulo)}</h3><button class="btn fantasma icone p" data-fechar aria-label="Fechar">${ic('x')}</button></div>
+    <div class="corpo">${corpo}</div>${pe ? `<div class="pe">${pe}</div>` : ''}</div>`;
+  const fechar = () => fundo.remove();
+  fundo.addEventListener('click', (e) => { if (e.target === fundo || e.target.closest('[data-fechar]')) fechar(); });
+  document.addEventListener('keydown', function esc(e) { if (e.key === 'Escape') { fechar(); document.removeEventListener('keydown', esc); } });
+  document.body.append(fundo);
+  aoAbrir?.(fundo, fechar);
+  $('input, textarea, select', fundo)?.focus();
+  return { el: fundo, fechar };
+}
+
+function confirmar(titulo, texto, botao = 'Confirmar', perigo = false) {
+  return new Promise((ok) => {
+    modal({
+      titulo, corpo: `<p style="margin:0;color:var(--text-2)">${h(texto)}</p>`,
+      pe: `<button class="btn" data-fechar>Cancelar</button><button class="btn ${perigo ? 'perigo cheio' : 'primario'}" data-sim>${h(botao)}</button>`,
+      aoAbrir: (el, fechar) => {
+        $('[data-sim]', el).onclick = () => { fechar(); ok(true); };
+        el.addEventListener('click', (e) => { if (e.target.closest('[data-fechar]')) ok(false); });
+      },
+    });
+  });
+}
+
+// dica (tooltip) dos gráficos
+document.addEventListener('mousemove', (e) => {
+  const alvo = e.target.closest('[data-dica]');
+  const d = $('#dica');
+  if (!alvo) { d.hidden = true; return; }
+  d.innerHTML = alvo.dataset.dica;
+  d.hidden = false;
+  const r = d.getBoundingClientRect();
+  let x = e.clientX + 14; let y = e.clientY + 14;
+  if (x + r.width > innerWidth - 8) x = e.clientX - r.width - 14;
+  if (y + r.height > innerHeight - 8) y = e.clientY - r.height - 14;
+  d.style.left = `${x}px`; d.style.top = `${y}px`;
+});
+
+// tema
+function aplicarTema() {
+  let t = null;
+  try { t = localStorage.getItem('atend_tema'); } catch { /* sem storage */ }
+  if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
+}
+function alternarTema() {
+  const escuroAgora = document.documentElement.dataset.theme
+    ? document.documentElement.dataset.theme === 'dark'
+    : matchMedia('(prefers-color-scheme: dark)').matches;
+  const novo = escuroAgora ? 'light' : 'dark';
+  try { localStorage.setItem('atend_tema', novo); } catch { /* sem storage */ }
+  document.documentElement.dataset.theme = novo;
+}
+aplicarTema();
+
+// ------------------------------------------------------------------ início
+function telaSemSessao() {
+  const hub = E.eu?.hub || '';
+  $('#app').className = '';
+  $('#app').innerHTML = `<div class="tela-carregando"><div class="cartao" style="max-width:420px;text-align:center"><div class="corpo" style="padding:28px">
+    <div class="marca" style="margin:0 auto 14px">${ic('chat', 'width="22" height="22"')}</div>
+    <h2 style="margin:0 0 8px;font-size:18px">Sistema de Atendimento</h2>
+    <p style="color:var(--text-2);margin:0 0 16px">Entre pelo card <b>Atendimento</b> do Hub para acessar.</p>
+    ${hub ? `<a class="btn primario" href="${h(hub)}">Ir para o Hub</a>` : ''}</div></div></div>`;
+}
+
+async function iniciar() {
+  try {
+    E.eu = await api('/eu');
+  } catch {
+    return telaSemSessao();
+  }
+  await carregarCadastros();
+  montarLayout();
+  conectarEventos();
+  window.addEventListener('hashchange', rotear);
+  if ('Notification' in window && Notification.permission === 'default') {
+    setTimeout(() => Notification.requestPermission().catch(() => {}), 4000);
+  }
+  rotear();
+}
+
+async function carregarCadastros() {
+  const [setores, equipe, conexoes, respostas] = await Promise.all([
+    api('/setores'), api('/equipe'), api('/conexoes'), api('/respostas'),
+  ]);
+  Object.assign(E, { setores, equipe, conexoes, respostas });
+}
+
+function montarLayout() {
+  const u = E.eu.usuario;
+  const itens = [
+    ['atendimentos', 'chat', 'Atender'],
+    ['painel', 'painel', 'Painel'],
+    ['contatos', 'contatos', 'Contatos'],
+    ...(ehGestor() ? [['relatorios', 'relatorios', 'Relatórios'], ['config', 'config', 'Ajustes']] : []),
+  ];
+  const escritorios = E.eu.escritorios;
+  $('#app').className = '';
+  $('#app').innerHTML = `<div class="layout">
+    <nav class="lateral" aria-label="Menu">
+      <div class="marca" title="Atendimento">${ic('chat', 'width="22" height="22"')}</div>
+      ${itens.map(([r, i, t]) => `<a class="nav-item" href="#/${r}" data-rota="${r}">${ic(i)}<span>${t}</span>${r === 'atendimentos' ? '<span class="bolinha" id="bolinha-fila" hidden></span>' : ''}</a>`).join('')}
+      <div class="espaco"></div>
+      <button class="nav-item" data-acao="tema" title="Tema claro/escuro">${ic('lua')}<span>Tema</span></button>
+      <button class="rodape-versao" data-acao="novidades" title="Novidades">v${h(E.eu.versao)}</button>
+    </nav>
+    <div class="principal">
+      <header class="topo">
+        <div><h1 id="titulo">Atendimento</h1></div>
+        <span class="sub" id="subtitulo"></span>
+        <div class="direita">
+          ${escritorios ? `<select class="entrada" id="sel-escritorio" style="width:220px" aria-label="Escritório">${escritorios.map((o) => `<option value="${h(o.id)}" ${o.id === E.eu.escritorio.id ? 'selected' : ''}>${h(o.name)}</option>`).join('')}</select>`
+            : `<span class="sub">${h(E.eu.escritorio.nome)}</span>`}
+          ${avatar(u.nome)}
+          <div style="line-height:1.2"><b style="font-size:13px">${h(u.nome)}</b><div class="sub" style="font-size:11.5px">${u.papel === 'gestor' ? 'Gestor' : 'Atendente'}</div></div>
+          ${E.eu.hub ? `<a class="btn fantasma icone" href="${h(E.eu.hub)}" title="Voltar ao Hub">${ic('sair')}</a>` : ''}
+        </div>
+      </header>
+      <main class="conteudo" id="conteudo"></main>
+    </div></div>`;
+  $('#sel-escritorio')?.addEventListener('change', async (e) => {
+    try { await api('/escritorio', { method: 'POST', body: { office: e.target.value } }); location.hash = '#/atendimentos'; location.reload(); } catch (err) { falhou(err); }
+  });
+  document.addEventListener('click', aoClicarGlobal);
+  atualizarBolinha();
+}
+
+function aoClicarGlobal(e) {
+  const b = e.target.closest('[data-acao]');
+  if (!b) return;
+  const acao = b.dataset.acao;
+  if (acao === 'tema') alternarTema();
+  if (acao === 'novidades') {
+    modal({
+      titulo: `Novidades · versão ${E.eu.versao}`,
+      corpo: E.eu.novidades.map((n) => `<div><b>Versão ${h(n.versao)}</b> <span class="sub" style="color:var(--text-3)">${h(n.data)}</span><ul style="margin:6px 0 0;padding-left:18px;color:var(--text-2)">${n.itens.map((i) => `<li>${h(i)}</li>`).join('')}</ul></div>`).join(''),
+    });
+  }
+}
+
+function definirTitulo(t, sub = '') {
+  $('#titulo').textContent = t;
+  $('#subtitulo').textContent = sub;
+  document.title = `${t} · Atendimento`;
+}
+
+function rotear() {
+  const [rota = 'atendimentos', p1, p2] = location.hash.replace(/^#\/?/, '').split('/');
+  $$('.nav-item[data-rota]').forEach((a) => a.classList.toggle('ativo', a.dataset.rota === rota));
+  const c = $('#conteudo');
+  c.className = 'conteudo';
+  if (rota === 'atendimentos') return telaAtendimentos(p1 ? Number(p1) : null);
+  if (rota === 'painel') return telaPainel();
+  if (rota === 'contatos') return telaContatos();
+  if (rota === 'relatorios' && ehGestor()) return telaRelatorios();
+  if (rota === 'config' && ehGestor()) return telaConfig(p1 || 'conexoes', p2);
+  location.hash = '#/atendimentos';
+}
+
+// ------------------------------------------------------------------ tempo real
+let fonte;
+function conectarEventos() {
+  fonte?.close();
+  fonte = new EventSource('/api/eventos');
+  fonte.addEventListener('atendimento', (e) => aoMudarAtendimento(JSON.parse(e.data)));
+  fonte.addEventListener('mensagem', (e) => aoChegarMensagem(JSON.parse(e.data)));
+  fonte.addEventListener('conexao', (e) => aoMudarConexao(JSON.parse(e.data)));
+}
+
+function aoMudarAtendimento(a) {
+  const i = E.lista.findIndex((x) => x.id === a.id);
+  if (i >= 0) E.lista[i] = a; else E.lista.unshift(a);
+  if (E.detalhe?.atendimento?.id === a.id) {
+    E.detalhe.atendimento = a;
+    if (rotaAtual() === 'atendimentos') { desenharCabecalhoChat(); desenharDetalhe(); desenharFaixa(); }
+  }
+  if (rotaAtual() === 'atendimentos') desenharLista();
+  atualizarBolinha();
+}
+
+function aoChegarMensagem(m) {
+  if (E.detalhe?.atendimento?.id === m.atendimento_id) {
+    if (!E.detalhe.mensagens.some((x) => x.id === m.id)) {
+      E.detalhe.mensagens.push(m);
+      desenharMensagens(true);
+    }
+    if (m.autor === 'cliente' && document.hasFocus()) api(`/atendimentos/${m.atendimento_id}/lido`, { method: 'POST' }).catch(() => {});
+  }
+  if (m.autor === 'cliente') avisarNova(m);
+}
+
+function avisarNova(m) {
+  const a = E.lista.find((x) => x.id === m.atendimento_id);
+  if (a && a.atendente_id && a.atendente_id !== E.eu.usuario.id) return; // de outro atendente
+  if (document.hasFocus() && E.detalhe?.atendimento?.id === m.atendimento_id) return;
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const o = ctx.createOscillator(); const g = ctx.createGain();
+    o.connect(g); g.connect(ctx.destination); o.frequency.value = 880; g.gain.value = 0.05;
+    o.start(); o.stop(ctx.currentTime + 0.12);
+  } catch { /* sem som */ }
+  if ('Notification' in window && Notification.permission === 'granted' && !document.hasFocus()) {
+    const n = new Notification(a ? nomeContato(a) : 'Nova mensagem', { body: m.corpo || 'Arquivo', tag: `at-${m.atendimento_id}` });
+    n.onclick = () => { window.focus(); location.hash = `#/atendimentos/${m.atendimento_id}`; };
+  }
+}
+
+function aoMudarConexao(d) {
+  const c = E.conexoes.find((x) => x.id === d.id);
+  if (d.numero == null) delete d.numero;
+  if (c) Object.assign(c, d);
+  if (rotaAtual() === 'config' && $('#lista-conexoes')) desenharConexoes();
+}
+
+const rotaAtual = () => location.hash.replace(/^#\/?/, '').split('/')[0] || 'atendimentos';
+
+async function atualizarBolinha() {
+  try {
+    const ag = await api('/agora');
+    const b = $('#bolinha-fila');
+    if (b) { b.hidden = !ag.na_fila; b.textContent = ag.na_fila; }
+  } catch { /* ignora */ }
+}
+
+// ------------------------------------------------------------------ atendimentos
+async function telaAtendimentos(id) {
+  definirTitulo('Atendimentos');
+  const c = $('#conteudo');
+  c.className = 'conteudo cheio';
+  if (!$('.caixa', c)) {
+    c.innerHTML = `<div class="caixa sem-detalhe">
+      <section class="lista-col">
+        <div class="lista-topo">
+          <div style="display:flex;gap:8px">
+            <div class="busca" style="flex:1">${ic('busca')}<input class="entrada" id="busca" placeholder="Buscar nome, empresa, número, protocolo" value="${h(E.busca)}"></div>
+            <button class="btn primario icone" data-nova title="Nova conversa">${ic('mais')}</button>
+          </div>
+          <div class="filtros-fila" id="filtros"></div>
+          ${E.setores.length ? `<select class="entrada" id="setor-filtro" style="height:32px;font-size:13px"><option value="">Todos os setores</option>${E.setores.map((s) => `<option value="${s.id}" ${String(s.id) === E.setorFiltro ? 'selected' : ''}>${h(s.nome)}</option>`).join('')}</select>` : ''}
+        </div>
+        <div class="lista" id="lista"></div>
+      </section>
+      <section class="chat-col" id="chat"></section>
+      <aside class="detalhe-col" id="detalhe"></aside>
+    </div>`;
+    let t;
+    $('#busca').addEventListener('input', (e) => { clearTimeout(t); t = setTimeout(() => { E.busca = e.target.value; carregarLista(); }, 250); });
+    $('#setor-filtro')?.addEventListener('change', (e) => { E.setorFiltro = e.target.value; carregarLista(); });
+    $('[data-nova]').onclick = novaConversa;
+    await carregarLista();
+  } else {
+    desenharLista();
+  }
+  if (id) await abrirAtendimento(id);
+  else { E.atualId = null; E.detalhe = null; desenharChatVazio(); }
+}
+
+const FILTROS = [['fila', 'Fila'], ['meus', 'Meus'], ['atendimento', 'Em atendimento'], ['ia', 'Com a IA'], ['finalizado', 'Finalizados']];
+
+async function carregarLista() {
+  const p = new URLSearchParams();
+  if (E.filtro === 'meus') { p.set('status', 'abertos'); p.set('meus', '1'); } else p.set('status', E.filtro === 'finalizado' ? 'finalizado' : 'abertos');
+  if (E.busca) p.set('busca', E.busca);
+  if (E.setorFiltro) p.set('setor', E.setorFiltro);
+  try {
+    const lista = await api(`/atendimentos?${p}`);
+    // mantém os finalizados só quando a aba é Finalizados
+    E.lista = lista;
+    desenharLista();
+  } catch (e) { falhou(e); }
+}
+
+function filtrar(lista) {
+  const meu = E.eu.usuario.id;
+  if (E.filtro === 'meus') return lista.filter((a) => a.atendente_id === meu && a.status !== 'finalizado');
+  if (E.filtro === 'finalizado') return lista.filter((a) => a.status === 'finalizado');
+  return lista.filter((a) => a.status === E.filtro);
+}
+
+function desenharLista() {
+  const el = $('#lista');
+  if (!el) return;
+  const abertos = E.lista.filter((a) => a.status !== 'finalizado');
+  const conta = {
+    fila: abertos.filter((a) => a.status === 'fila').length,
+    meus: abertos.filter((a) => a.atendente_id === E.eu.usuario.id).length,
+    atendimento: abertos.filter((a) => a.status === 'atendimento').length,
+    ia: abertos.filter((a) => a.status === 'ia').length,
+  };
+  $('#filtros').innerHTML = FILTROS.map(([k, t]) => `<button class="pilula ${E.filtro === k ? 'ativa' : ''}" data-filtro="${k}">${t}${conta[k] != null ? ` <b>${conta[k]}</b>` : ''}</button>`).join('');
+  $$('#filtros [data-filtro]').forEach((b) => b.onclick = () => {
+    const antes = E.filtro;
+    E.filtro = b.dataset.filtro;
+    if ((antes === 'finalizado') !== (E.filtro === 'finalizado')) carregarLista(); else desenharLista();
+  });
+  const itens = filtrar(E.lista).sort((x, y) => (x.status === 'fila' && y.status === 'fila'
+    ? new Date(x.fila_em || x.criado_em) - new Date(y.fila_em || y.criado_em)
+    : new Date(y.ultima_mensagem_em) - new Date(x.ultima_mensagem_em)));
+  if (!itens.length) {
+    el.innerHTML = `<div class="vazio">${ic('chat')}<div>${E.filtro === 'fila' ? 'Ninguém aguardando na fila. 🎉' : 'Nenhum atendimento aqui.'}</div></div>`;
+    return;
+  }
+  el.innerHTML = itens.map((a) => {
+    const espera = a.status === 'fila' ? minutosDesde(a.fila_em || a.criado_em) : null;
+    const previa = a.ultima_midia && !a.ultima_mensagem ? `[${a.ultima_midia}]` : (a.ultima_mensagem || '');
+    return `<div class="item ${a.id === E.atualId ? 'ativo' : ''}" data-id="${a.id}">
+      ${avatar(nomeContato(a))}
+      <div class="meio">
+        <div class="l1"><span class="nome">${h(nomeContato(a))}</span><span class="hora">${h(hora(a.ultima_mensagem_em))}</span></div>
+        <div class="previa">${h(previa.split('\n')[0])}</div>
+        <div class="l3">
+          ${a.setor_nome ? `<span class="etiqueta"><span class="cor-ponto" style="background:${h(a.setor_cor)}"></span>${h(a.setor_nome)}</span>` : ''}
+          ${E.filtro !== a.status ? `<span class="etiqueta ${a.status}">${STATUS[a.status]}</span>` : ''}
+          ${a.prioridade === 'alta' ? '<span class="etiqueta alta">Alta</span>' : ''}
+          ${a.atendente_nome && a.status === 'atendimento' && E.filtro !== 'meus' ? `<span class="etiqueta">${h(a.atendente_nome.split(' ')[0])}</span>` : ''}
+          ${espera != null ? `<span class="espera">⏱ ${duracao(espera)}</span>` : ''}
+          ${a.nao_lidas ? `<span class="naolidas">${a.nao_lidas}</span>` : ''}
+        </div>
+      </div></div>`;
+  }).join('');
+  $$('.item', el).forEach((it) => it.onclick = () => { location.hash = `#/atendimentos/${it.dataset.id}`; });
+}
+
+function desenharChatVazio() {
+  const caixa = $('.caixa');
+  caixa?.classList.add('sem-detalhe');
+  caixa?.classList.remove('com-chat');
+  $('#chat').innerHTML = `<div class="vazio" style="margin:auto">${ic('chat')}<h3 style="margin:6px 0;color:var(--text)">Escolha um atendimento</h3><div>As conversas da fila aparecem à esquerda, em tempo real.</div></div>`;
+  $('#detalhe').innerHTML = '';
+  desenharLista();
+}
+
+async function abrirAtendimento(id) {
+  E.atualId = id;
+  E.resumoIA = null;
+  E.modoCompositor = 'msg';
+  try {
+    E.detalhe = await api(`/atendimentos/${id}`);
+  } catch (e) { falhou(e); return; }
+  const caixa = $('.caixa');
+  caixa.classList.remove('sem-detalhe');
+  caixa.classList.add('com-chat');
+  $('#chat').innerHTML = `<div class="chat-cab" id="chat-cab"></div><div id="faixa"></div><div class="mensagens" id="mensagens"></div><div class="compositor" id="compositor" style="position:relative"></div>`;
+  desenharCabecalhoChat();
+  desenharFaixa();
+  desenharMensagens();
+  desenharCompositor();
+  desenharDetalhe();
+  desenharLista();
+  if (E.detalhe.atendimento.nao_lidas) api(`/atendimentos/${id}/lido`, { method: 'POST' }).catch(() => {});
+}
+
+function desenharCabecalhoChat() {
+  const a = E.detalhe.atendimento;
+  const el = $('#chat-cab');
+  if (!el) return;
+  const aberto = a.status !== 'finalizado';
+  el.innerHTML = `
+    <button class="btn fantasma icone voltar-lista" data-voltar aria-label="Voltar">${ic('seta')}</button>
+    ${avatar(nomeContato(a))}
+    <div class="info"><b>${h(nomeContato(a))}${a.contato_empresa ? ` · <span style="font-weight:500;color:var(--text-2)">${h(a.contato_empresa)}</span>` : ''}</b>
+      <small>${h(telefoneBonito(a.telefone))} · Protocolo ${h(a.protocolo)}${a.conexao_nome ? ` · ${h(a.conexao_nome)}` : ''}</small></div>
+    <div class="acoes">
+      ${aberto && a.status !== 'atendimento' ? `<button class="btn primario" data-assumir>${ic('check')}<span class="txt">Assumir</span></button>` : ''}
+      ${aberto ? `<button class="btn" data-transferir>${ic('transferir')}<span class="txt">Transferir</span></button>` : ''}
+      ${aberto ? `<button class="btn ok" data-finalizar>${ic('check')}<span class="txt">Finalizar</span></button>` : `<button class="btn" data-reabrir>Reabrir</button>`}
+      <button class="btn fantasma icone" data-info title="Detalhes">${ic('info')}</button>
+    </div>`;
+  $('[data-voltar]', el).onclick = () => { location.hash = '#/atendimentos'; };
+  $('[data-assumir]', el)?.addEventListener('click', () => acao('assumir'));
+  $('[data-transferir]', el)?.addEventListener('click', transferirModal);
+  $('[data-finalizar]', el)?.addEventListener('click', finalizarModal);
+  $('[data-reabrir]', el)?.addEventListener('click', () => acao('reabrir'));
+  $('[data-info]', el).onclick = () => { $('.caixa').classList.toggle('mostrar-detalhe'); };
+}
+
+function desenharFaixa() {
+  const a = E.detalhe?.atendimento;
+  const el = $('#faixa');
+  if (!el || !a) return;
+  if (a.status === 'ia') el.innerHTML = `<div class="faixa ia">${ic('ia', 'width="18" height="18"')} A assistente de IA está conversando com o cliente. Se você responder, assume o atendimento.<button class="btn p" data-faixa-assumir>Assumir agora</button></div>`;
+  else if (a.status === 'fila') el.innerHTML = `<div class="faixa fila">⏱ Aguardando atendente há ${duracao(minutosDesde(a.fila_em || a.criado_em))}${a.assunto ? ` · ${h(a.assunto)}` : ''}<button class="btn p primario" data-faixa-assumir>Assumir</button></div>`;
+  else if (a.status === 'finalizado') el.innerHTML = `<div class="faixa fim">${ic('check', 'width="18" height="18"')} Finalizado ${a.finalizado_em ? `em ${new Date(a.finalizado_em).toLocaleString('pt-BR')}` : ''}${a.avaliacao ? ` · Nota do cliente: ${'★'.repeat(a.avaliacao)}` : ''}${a.resolvido_por_ia ? ' · resolvido pela IA' : ''}</div>`;
+  else el.innerHTML = '';
+  $('[data-faixa-assumir]', el)?.addEventListener('click', () => acao('assumir'));
+}
+
+function corpoMensagem(m) {
+  let midia = '';
+  if (m.midia_url) {
+    const url = h(m.midia_url);
+    if (m.midia_tipo === 'imagem') midia = `<a href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="Imagem" loading="lazy"></a>`;
+    else if (m.midia_tipo === 'audio') midia = `<audio controls preload="none" src="${url}"></audio>`;
+    else if (m.midia_tipo === 'video') midia = `<video controls preload="none" src="${url}" style="max-width:280px;border-radius:10px"></video>`;
+    else midia = `<a class="anexo" href="${url}" target="_blank" rel="noopener">${ic('clipe', 'width="16" height="16"')} Abrir arquivo</a>`;
+  }
+  return midia + h(m.corpo).replace(/\*([^*\n]+)\*/g, '<b>$1</b>');
+}
+
+function desenharMensagens(rolar = false) {
+  const el = $('#mensagens');
+  if (!el || !E.detalhe) return;
+  const perto = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  let dia = '';
+  el.innerHTML = E.detalhe.mensagens.map((m) => {
+    const d = new Date(m.criado_em);
+    const dd = d.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: 'short' });
+    const sep = dd !== dia ? `<div class="dia-sep">${h(dd)}</div>` : '';
+    dia = dd;
+    const cls = m.autor === 'cliente' ? 'cliente' : m.autor === 'ia' ? 'ia' : m.autor === 'nota' ? 'nota' : m.autor === 'sistema' ? 'sistema' : 'eu';
+    const autor = m.autor === 'ia' ? `${ic('ia', 'width="13" height="13"')} ${h(m.autor_nome || 'Assistente')}`
+      : m.autor === 'nota' ? `📝 Nota interna · ${h(m.autor_nome || '')}`
+        : m.autor === 'sistema' ? 'Mensagem automática'
+          : m.autor === 'atendente' ? h(m.autor_nome || 'Atendente') : '';
+    return `${sep}<div class="msg ${cls}">${autor ? `<div class="autor">${autor}</div>` : ''}${corpoMensagem(m)}<div class="rod">${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</div></div>`;
+  }).join('') || '<div class="vazio">Nenhuma mensagem ainda. Escreva a primeira.</div>';
+  if (!rolar || perto) el.scrollTop = el.scrollHeight;
+  $$('img', el).forEach((img) => img.addEventListener('load', () => { if (!rolar || perto) el.scrollTop = el.scrollHeight; }, { once: true }));
+}
+
+function desenharCompositor() {
+  const el = $('#compositor');
+  if (!el) return;
+  const nota = E.modoCompositor === 'nota';
+  el.className = `compositor${nota ? ' nota' : ''}`;
+  el.innerHTML = `
+    <div class="modo"><button class="${!nota ? 'ativo' : ''}" data-modo="msg">Mensagem ao cliente</button><button class="${nota ? 'ativo nota' : ''}" data-modo="nota">Nota interna</button>
+      <span style="margin-left:auto;font-size:12px;color:var(--text-3);align-self:center">${nota ? 'Só a equipe vê' : 'Digite / para respostas rápidas · Enter envia'}</span></div>
+    <div class="linha">
+      ${!nota ? `<label class="btn fantasma icone" title="Enviar arquivo">${ic('clipe')}<input type="file" id="arquivo" hidden></label>
+      <button class="btn fantasma icone" id="gravar" title="Gravar áudio">${ic('mic')}</button>` : ''}
+      <textarea id="texto" rows="1" placeholder="${nota ? 'Escreva uma nota para a equipe…' : 'Escreva sua mensagem…'}"></textarea>
+      <button class="btn primario icone" id="enviar" title="Enviar">${ic('enviar')}</button>
+    </div>`;
+  $$('[data-modo]', el).forEach((b) => b.onclick = () => { E.modoCompositor = b.dataset.modo; desenharCompositor(); $('#texto').focus(); });
+  const ta = $('#texto');
+  ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(160, ta.scrollHeight)}px`; sugerirRespostas(ta); });
+  ta.addEventListener('keydown', (e) => {
+    const sug = $('.sugestoes', el);
+    if (sug && ['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(e.key)) {
+      const itens = $$('[data-r]', sug); let i = itens.findIndex((x) => x.classList.contains('sel'));
+      if (e.key === 'Escape') { sug.remove(); return; }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); i = (i + (e.key === 'ArrowDown' ? 1 : -1) + itens.length) % itens.length; itens.forEach((x, j) => x.classList.toggle('sel', j === i)); return; }
+      if ((e.key === 'Enter' || e.key === 'Tab') && itens[i]) { e.preventDefault(); itens[i].click(); return; }
+    }
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); enviar(); }
+  });
+  $('#enviar').onclick = enviar;
+  $('#arquivo')?.addEventListener('change', (e) => enviarArquivo(e.target.files[0]));
+  $('#gravar')?.addEventListener('click', gravarAudio);
+}
+
+function sugerirRespostas(ta) {
+  const el = $('#compositor');
+  $('.sugestoes', el)?.remove();
+  const v = ta.value;
+  if (!v.startsWith('/') || E.modoCompositor === 'nota') return;
+  const termo = v.slice(1).toLowerCase();
+  const achadas = E.respostas.filter((r) => r.atalho.toLowerCase().includes(termo) || r.texto.toLowerCase().includes(termo)).slice(0, 8);
+  if (!achadas.length) return;
+  const box = document.createElement('div');
+  box.className = 'sugestoes';
+  box.innerHTML = achadas.map((r, i) => `<div data-r="${r.id}" class="${i === 0 ? 'sel' : ''}"><b>/${h(r.atalho)}</b> — ${h(r.texto.slice(0, 120))}</div>`).join('');
+  el.append(box);
+  $$('[data-r]', box).forEach((d) => d.onclick = () => {
+    const r = E.respostas.find((x) => String(x.id) === d.dataset.r);
+    const a = E.detalhe.atendimento;
+    ta.value = r.texto.replace(/\{cliente\}/g, (a.contato_nome || '').split(' ')[0]).replace(/\{protocolo\}/g, a.protocolo).replace(/\{atendente\}/g, E.eu.usuario.nome.split(' ')[0]);
+    box.remove(); ta.focus(); ta.dispatchEvent(new Event('input'));
+  });
+}
+
+async function enviar() {
+  const ta = $('#texto');
+  const texto = ta.value.trim();
+  if (!texto) return;
+  const id = E.detalhe.atendimento.id;
+  const btn = $('#enviar');
+  btn.disabled = true;
+  try {
+    const m = await api(`/atendimentos/${id}/${E.modoCompositor === 'nota' ? 'nota' : 'mensagem'}`, { method: 'POST', body: { texto } });
+    ta.value = ''; ta.style.height = 'auto';
+    if (m && !E.detalhe.mensagens.some((x) => x.id === m.id)) { E.detalhe.mensagens.push(m); desenharMensagens(); }
+  } catch (e) { falhou(e); } finally { btn.disabled = false; ta.focus(); }
+}
+
+async function enviarArquivo(arquivo, legenda = '') {
+  if (!arquivo) return;
+  const fd = new FormData();
+  fd.append('arquivo', arquivo, arquivo.name || 'audio.webm');
+  if (legenda) fd.append('legenda', legenda);
+  toast('Enviando…');
+  try {
+    const m = await api(`/atendimentos/${E.detalhe.atendimento.id}/arquivo`, { method: 'POST', body: fd });
+    if (m && !E.detalhe.mensagens.some((x) => x.id === m.id)) { E.detalhe.mensagens.push(m); desenharMensagens(); }
+  } catch (e) { falhou(e); }
+}
+
+let gravador = null;
+async function gravarAudio() {
+  const b = $('#gravar');
+  if (gravador) { gravador.stop(); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const partes = [];
+    gravador = new MediaRecorder(stream);
+    gravador.ondataavailable = (e) => partes.push(e.data);
+    gravador.onstop = () => {
+      stream.getTracks().forEach((t) => t.stop());
+      const blob = new Blob(partes, { type: gravador.mimeType || 'audio/webm' });
+      gravador = null;
+      b.classList.remove('perigo'); b.title = 'Gravar áudio';
+      enviarArquivo(new File([blob], 'audio.webm', { type: blob.type }));
+    };
+    gravador.start();
+    b.classList.add('perigo'); b.title = 'Parar e enviar';
+    toast('Gravando… clique de novo no microfone para enviar.');
+  } catch (e) { falhou(new Error('Não foi possível usar o microfone.')); }
+}
+
+async function acao(nome, body) {
+  try {
+    const a = await api(`/atendimentos/${E.detalhe.atendimento.id}/${nome}`, { method: 'POST', body: body || {} });
+    if (a?.id) aoMudarAtendimento(a);
+    const r = await api(`/atendimentos/${E.detalhe.atendimento.id}`);
+    E.detalhe = r; desenharMensagens(); desenharCabecalhoChat(); desenharFaixa(); desenharDetalhe();
+  } catch (e) { falhou(e); }
+}
+
+function transferirModal() {
+  const a = E.detalhe.atendimento;
+  modal({
+    titulo: 'Transferir atendimento',
+    corpo: `<label class="campo"><span>Setor</span><select class="entrada" id="t-setor"><option value="">Manter (${h(a.setor_nome || 'sem setor')})</option>${E.setores.filter((s) => s.ativo).map((s) => `<option value="${s.id}">${h(s.nome)}</option>`).join('')}</select></label>
+      <label class="campo"><span>Atendente</span><select class="entrada" id="t-atendente"><option value="">Ninguém - volta para a fila do setor</option>${E.equipe.filter((u) => u.ativo && u.id !== E.eu.usuario.id).map((u) => `<option value="${u.id}">${h(u.nome)}</option>`).join('')}</select></label>
+      <label class="campo"><span>Motivo (nota interna)</span><textarea class="entrada" id="t-motivo" rows="2"></textarea></label>`,
+    pe: '<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="t-ok">Transferir</button>',
+    aoAbrir: (el, fechar) => {
+      $('#t-ok', el).onclick = async () => {
+        await acao('transferir', { setorId: $('#t-setor', el).value, atendenteId: $('#t-atendente', el).value, motivo: $('#t-motivo', el).value });
+        fechar(); toast('Atendimento transferido.');
+      };
+    },
+  });
+}
+
+function finalizarModal() {
+  modal({
+    titulo: 'Finalizar atendimento',
+    corpo: `<p style="margin:0;color:var(--text-2)">O cliente recebe a mensagem de encerramento com o protocolo e o pedido de avaliação (Configurações › Mensagens).</p>
+      <label class="linha-chave" style="border:0;padding:4px 0"><span class="chave"><input type="checkbox" id="f-silencioso"><span></span></span><span class="txt"><b>Finalizar sem enviar mensagem</b><p>Use quando a conversa já foi encerrada pelo celular.</p></span></label>`,
+    pe: '<button class="btn" data-fechar>Cancelar</button><button class="btn ok" id="f-ok">Finalizar</button>',
+    aoAbrir: (el, fechar) => {
+      $('#f-ok', el).onclick = async () => { fechar(); await acao('finalizar', { silencioso: $('#f-silencioso', el).checked }); toast('Atendimento finalizado.'); };
+    },
+  });
+}
+
+function desenharDetalhe() {
+  const el = $('#detalhe');
+  if (!el || !E.detalhe) return;
+  const { atendimento: a, contato: c, anteriores } = E.detalhe;
+  const resumoLigado = true;
+  el.innerHTML = `
+    <section style="text-align:center">
+      ${avatar(nomeContato(a), 'g').replace('class="avatar g"', 'class="avatar g" style="margin:0 auto 8px;background:' + corDe(nomeContato(a)) + '"')}
+      <b style="font-size:15px">${h(nomeContato(a))}</b>
+      <div style="color:var(--text-3);font-size:13px">${h(telefoneBonito(a.telefone))}</div>
+      <div style="margin-top:8px"><span class="etiqueta ${a.status}">${STATUS[a.status]}</span></div>
+    </section>
+    <section>
+      <h4>Atendimento <button class="btn fantasma p" data-editar-assunto>Editar</button></h4>
+      <dl class="dados">
+        <dt>Protocolo</dt><dd><b>${h(a.protocolo)}</b></dd>
+        <dt>Assunto</dt><dd>${h(a.assunto || '—')}</dd>
+        <dt>Setor</dt><dd>${a.setor_nome ? `<span class="cor-ponto" style="background:${h(a.setor_cor)}"></span> ${h(a.setor_nome)}` : '—'}</dd>
+        <dt>Atendente</dt><dd>${h(a.atendente_nome || '—')}</dd>
+        <dt>Prioridade</dt><dd>${h(a.prioridade)}</dd>
+        <dt>Conexão</dt><dd>${h(a.conexao_nome || '—')}</dd>
+        <dt>Aberto</dt><dd>${new Date(a.criado_em).toLocaleString('pt-BR')}</dd>
+      </dl>
+    </section>
+    ${resumoLigado ? `<section>
+      <h4>${ic('ia', 'width="14" height="14" style="margin-right:6px;color:var(--ia)"')}Resumo da IA <button class="btn fantasma p" data-resumo>${E.resumoIA ? 'Atualizar' : 'Gerar'}</button></h4>
+      ${E.resumoIA ? `<div class="resumo-ia"><b>Resumo</b>${h(E.resumoIA.resumo)}${E.resumoIA.pendente ? `<b>Pendente</b>${h(E.resumoIA.pendente)}` : ''}${E.resumoIA.sugestao ? `<b>Sugestão de resposta</b>${h(E.resumoIA.sugestao)}<div style="margin-top:8px"><button class="btn p" data-usar-sugestao>Usar sugestão</button></div>` : ''}</div>`
+        : a.resumo ? `<div class="resumo-ia">${h(a.resumo)}</div>` : '<div style="color:var(--text-3);font-size:13px">Peça um resumo da conversa e uma sugestão de resposta.</div>'}
+    </section>` : ''}
+    <section>
+      <h4>Contato <button class="btn fantasma p" data-editar-contato>Editar</button></h4>
+      <dl class="dados">
+        <dt>Nome</dt><dd>${h(c?.nome || '—')}</dd>
+        <dt>Empresa</dt><dd>${h(c?.empresa || '—')}</dd>
+        <dt>CNPJ/CPF</dt><dd>${h(c?.documento || '—')}</dd>
+        <dt>E-mail</dt><dd>${h(c?.email || '—')}</dd>
+      </dl>
+      ${c?.observacoes ? `<p style="font-size:13px;color:var(--text-2);white-space:pre-wrap;margin:10px 0 0">${h(c.observacoes)}</p>` : ''}
+    </section>
+    <section class="anteriores">
+      <h4>Atendimentos anteriores</h4>
+      ${anteriores.length ? anteriores.map((p) => `<a href="#/atendimentos/${p.id}"><span>${h(p.protocolo)}<br><small style="color:var(--text-3)">${h(p.assunto || STATUS[p.status])}</small></span><span style="color:var(--text-3);font-size:12px">${new Date(p.criado_em).toLocaleDateString('pt-BR')}${p.avaliacao ? `<br>${'★'.repeat(p.avaliacao)}` : ''}</span></a>`).join('') : '<div style="color:var(--text-3);font-size:13px">Primeiro atendimento deste contato.</div>'}
+    </section>`;
+  $('[data-resumo]', el).onclick = async (e) => {
+    e.target.disabled = true; e.target.textContent = 'Gerando…';
+    try { E.resumoIA = await api(`/atendimentos/${a.id}/resumo`, { method: 'POST' }); desenharDetalhe(); } catch (err) { falhou(err); e.target.disabled = false; e.target.textContent = 'Gerar'; }
+  };
+  $('[data-usar-sugestao]', el)?.addEventListener('click', () => {
+    E.modoCompositor = 'msg'; desenharCompositor();
+    const ta = $('#texto'); ta.value = E.resumoIA.sugestao; ta.focus(); ta.dispatchEvent(new Event('input'));
+  });
+  $('[data-editar-contato]', el).onclick = () => editarContato(c, async () => { E.detalhe = await api(`/atendimentos/${a.id}`); desenharDetalhe(); desenharCabecalhoChat(); });
+  $('[data-editar-assunto]', el).onclick = () => modal({
+    titulo: 'Assunto e prioridade',
+    corpo: `<label class="campo"><span>Assunto</span><input class="entrada" id="a-assunto" value="${h(a.assunto || '')}"></label>
+      <label class="campo"><span>Prioridade</span><select class="entrada" id="a-prio">${['baixa', 'normal', 'alta'].map((p) => `<option ${p === a.prioridade ? 'selected' : ''}>${p}</option>`).join('')}</select></label>`,
+    pe: '<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="a-ok">Salvar</button>',
+    aoAbrir: (m, fechar) => { $('#a-ok', m).onclick = async () => { try { const r = await api(`/atendimentos/${a.id}/assunto`, { method: 'POST', body: { assunto: $('#a-assunto', m).value, prioridade: $('#a-prio', m).value } }); aoMudarAtendimento(r); fechar(); } catch (e) { falhou(e); } }; },
+  });
+}
+
+function editarContato(c, depois) {
+  if (!c) return;
+  modal({
+    titulo: 'Editar contato',
+    corpo: `<div class="grade-form">
+      <label class="campo"><span>Nome</span><input class="entrada" id="c-nome" value="${h(c.nome || '')}"></label>
+      <label class="campo"><span>Empresa</span><input class="entrada" id="c-empresa" value="${h(c.empresa || '')}"></label>
+      <label class="campo"><span>CNPJ/CPF</span><input class="entrada" id="c-doc" value="${h(c.documento || '')}"></label>
+      <label class="campo"><span>E-mail</span><input class="entrada" id="c-email" value="${h(c.email || '')}"></label></div>
+      <label class="campo"><span>Observações</span><textarea class="entrada" id="c-obs">${h(c.observacoes || '')}</textarea></label>`,
+    pe: '<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="c-ok">Salvar</button>',
+    aoAbrir: (el, fechar) => {
+      $('#c-ok', el).onclick = async () => {
+        try {
+          await api(`/contatos/${c.id}`, { method: 'PUT', body: { nome: $('#c-nome', el).value, empresa: $('#c-empresa', el).value, documento: $('#c-doc', el).value, email: $('#c-email', el).value, observacoes: $('#c-obs', el).value } });
+          fechar(); toast('Contato salvo.'); depois?.();
+        } catch (e) { falhou(e); }
+      };
+    },
+  });
+}
+
+function novaConversa(numero = '', nome = '') {
+  const conectadas = E.conexoes.filter((c) => c.status === 'conectado');
+  if (!E.conexoes.length) return toast('Cadastre uma conexão de WhatsApp em Ajustes › Conexões.', true);
+  modal({
+    titulo: 'Nova conversa',
+    corpo: `<label class="campo"><span>WhatsApp do cliente (com DDD)</span><input class="entrada" id="n-num" value="${h(typeof numero === 'string' ? numero : '')}" placeholder="(62) 99999-9999"></label>
+      <label class="campo"><span>Nome</span><input class="entrada" id="n-nome" value="${h(typeof nome === 'string' ? nome : '')}"></label>
+      <label class="campo"><span>Enviar pela conexão</span><select class="entrada" id="n-con">${E.conexoes.map((c) => `<option value="${c.id}" ${c.status !== 'conectado' ? 'disabled' : ''}>${h(c.nome)}${c.status !== 'conectado' ? ' (desconectada)' : ''}</option>`).join('')}</select></label>
+      ${!conectadas.length ? '<div class="ajuda">Nenhuma conexão está conectada agora.</div>' : ''}`,
+    pe: '<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="n-ok">Abrir conversa</button>',
+    aoAbrir: (el, fechar) => {
+      $('#n-ok', el).onclick = async () => {
+        try {
+          const a = await api('/conversas', { method: 'POST', body: { numero: $('#n-num', el).value, nome: $('#n-nome', el).value, conexaoId: $('#n-con', el).value } });
+          fechar(); E.filtro = 'meus'; aoMudarAtendimento(a); location.hash = `#/atendimentos/${a.id}`;
+        } catch (e) { falhou(e); }
+      };
+    },
+  });
+}
+
+// ------------------------------------------------------------------ painel
+async function telaPainel() {
+  definirTitulo('Painel', 'Situação agora');
+  const c = $('#conteudo');
+  c.innerHTML = '<div class="spinner" style="margin:40px auto"></div>';
+  try {
+    const [ag, lista] = await Promise.all([api('/agora'), api('/atendimentos?status=abertos')]);
+    const fila = lista.filter((a) => a.status === 'fila').sort((x, y) => new Date(x.fila_em || x.criado_em) - new Date(y.fila_em || y.criado_em));
+    const porAtendente = {};
+    for (const a of lista.filter((x) => x.status === 'atendimento')) porAtendente[a.atendente_nome || 'Pelo celular'] = (porAtendente[a.atendente_nome || 'Pelo celular'] || 0) + 1;
+    const conexoes = E.conexoes;
+    c.innerHTML = `
+      <div class="kpis">
+        <div class="kpi destaque"><div class="rot">Na fila agora</div><div class="val">${ag.na_fila}</div><div class="det">maior espera: ${duracao(ag.maior_espera)}</div></div>
+        <div class="kpi"><div class="rot">Em atendimento</div><div class="val">${ag.em_atendimento}</div><div class="det">com pessoas da equipe</div></div>
+        <div class="kpi"><div class="rot">${ic('ia', 'width="15" height="15" style="color:var(--ia)"')} Com a IA</div><div class="val">${ag.com_ia}</div><div class="det">conversando agora</div></div>
+        <div class="kpi"><div class="rot">Finalizados hoje</div><div class="val">${ag.finalizados_hoje}</div><div class="det">desde 0h</div></div>
+      </div>
+      <div class="grade-2">
+        <div class="cartao"><div class="cab"><h3>Fila por ordem de chegada</h3><div class="acoes"><a class="btn p" href="#/atendimentos">Abrir atendimentos</a></div></div><div class="corpo">
+          ${fila.length ? `<table class="tabela"><thead><tr><th>Cliente</th><th>Setor</th><th>Assunto</th><th class="num">Espera</th></tr></thead><tbody>${fila.slice(0, 12).map((a) => `<tr style="cursor:pointer" onclick="location.hash='#/atendimentos/${a.id}'"><td>${h(nomeContato(a))}</td><td>${h(a.setor_nome || '—')}</td><td>${h(a.assunto || '—')}</td><td class="num">${duracao(minutosDesde(a.fila_em || a.criado_em))}</td></tr>`).join('')}</tbody></table>` : '<div class="vazio">Ninguém aguardando. 🎉</div>'}
+        </div></div>
+        <div class="cartao"><div class="cab"><h3>Atendimentos por pessoa</h3></div><div class="corpo">
+          ${Object.keys(porAtendente).length ? barrasH(Object.entries(porAtendente).map(([nome, total]) => ({ nome, total })), 'total', (v) => v) : '<div class="vazio">Ninguém em atendimento agora.</div>'}
+        </div></div>
+      </div>
+      <div class="cartao"><div class="cab"><h3>Conexões de WhatsApp</h3>${ehGestor() ? '<div class="acoes"><a class="btn p" href="#/config/conexoes">Gerenciar</a></div>' : ''}</div><div class="corpo">
+        ${conexoes.length ? `<div class="chips">${conexoes.map((x) => `<span class="etiqueta ${x.status === 'conectado' ? 'finalizado' : 'fila'}"><span class="ponto"></span>${h(x.nome)}${x.numero ? ` · ${h(telefoneBonito(x.numero))}` : ''} · ${x.status === 'conectado' ? 'conectada' : 'desconectada'}</span>`).join('')}</div>` : '<div class="vazio">Nenhuma conexão cadastrada.</div>'}
+      </div></div>`;
+  } catch (e) { falhou(e); }
+}
+
+// ------------------------------------------------------------------ contatos
+async function telaContatos() {
+  definirTitulo('Contatos');
+  const c = $('#conteudo');
+  c.innerHTML = `<div class="cartao"><div class="cab"><div class="busca" style="flex:1;max-width:420px">${ic('busca')}<input class="entrada" id="c-busca" placeholder="Buscar por nome, empresa, número ou CNPJ"></div></div><div class="corpo" id="c-lista"><div class="spinner" style="margin:20px auto"></div></div></div>`;
+  const carregar = async () => {
+    const lista = await api(`/contatos?busca=${encodeURIComponent($('#c-busca').value)}`);
+    $('#c-lista').innerHTML = lista.length ? `<div style="overflow:auto"><table class="tabela"><thead><tr><th>Contato</th><th>Empresa</th><th>WhatsApp</th><th>CNPJ/CPF</th><th class="num">Atendimentos</th><th>Último</th><th></th></tr></thead><tbody>
+      ${lista.map((x) => `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(x.nome || x.telefone, 'p')}<b>${h(x.nome || '—')}</b></div></td><td>${h(x.empresa || '—')}</td><td>${h(telefoneBonito(x.telefone))}</td><td>${h(x.documento || '—')}</td><td class="num">${x.atendimentos}</td><td>${x.ultimo ? new Date(x.ultimo).toLocaleDateString('pt-BR') : '—'}</td>
+      <td style="white-space:nowrap"><button class="btn p" data-editar="${x.id}">Editar</button> <button class="btn p" data-conversar="${x.id}">Conversar</button></td></tr>`).join('')}
+      </tbody></table></div>` : '<div class="vazio">Nenhum contato ainda. Eles aparecem aqui quando mandam mensagem.</div>';
+    $$('[data-editar]').forEach((b) => b.onclick = () => editarContato(lista.find((x) => String(x.id) === b.dataset.editar), carregar));
+    $$('[data-conversar]').forEach((b) => b.onclick = () => { const x = lista.find((y) => String(y.id) === b.dataset.conversar); novaConversa(x.telefone.includes('@') ? '' : x.telefone, x.nome || ''); });
+  };
+  let t;
+  $('#c-busca').addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => carregar().catch(falhou), 250); });
+  carregar().catch(falhou);
+}
+
+// ------------------------------------------------------------------ relatórios
+function hojeISO(delta = 0) {
+  const d = new Date(); d.setDate(d.getDate() + delta);
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(d);
+}
+
+async function telaRelatorios() {
+  definirTitulo('Relatórios', 'Atendimentos abertos no período');
+  if (!E.rel.de) { E.rel.de = hojeISO(-29); E.rel.ate = hojeISO(); }
+  const c = $('#conteudo');
+  const sel = (id, rot, itens, val) => `<label class="campo"><span>${rot}</span><select class="entrada" id="${id}"><option value="">Todos</option>${itens.map((x) => `<option value="${x.id}" ${String(x.id) === String(val) ? 'selected' : ''}>${h(x.nome)}</option>`).join('')}</select></label>`;
+  c.innerHTML = `
+    <div class="filtros-rel">
+      <div class="presets">${[['Hoje', 0], ['7 dias', -6], ['30 dias', -29], ['90 dias', -89]].map(([t, d]) => `<button class="btn p" data-preset="${d}">${t}</button>`).join('')}</div>
+      <label class="campo"><span>De</span><input type="date" class="entrada" id="r-de" value="${E.rel.de}"></label>
+      <label class="campo"><span>Até</span><input type="date" class="entrada" id="r-ate" value="${E.rel.ate}"></label>
+      ${sel('r-setor', 'Setor', E.setores, E.rel.setor)}
+      ${sel('r-atendente', 'Atendente', E.equipe, E.rel.atendente)}
+      ${sel('r-conexao', 'Conexão', E.conexoes, E.rel.conexao)}
+      <button class="btn" id="r-exportar" style="margin-left:auto">${ic('baixar')} Exportar CSV</button>
+    </div>
+    <div id="r-corpo"><div class="spinner" style="margin:40px auto"></div></div>`;
+  const ler = () => { E.rel = { de: $('#r-de').value, ate: $('#r-ate').value, setor: $('#r-setor').value, atendente: $('#r-atendente').value, conexao: $('#r-conexao').value }; };
+  $$('#r-de, #r-ate, #r-setor, #r-atendente, #r-conexao').forEach((x) => x.addEventListener('change', () => { ler(); carregarRelatorio(); }));
+  $$('[data-preset]').forEach((b) => b.onclick = () => { $('#r-de').value = hojeISO(Number(b.dataset.preset)); $('#r-ate').value = hojeISO(); ler(); carregarRelatorio(); });
+  $('#r-exportar').onclick = () => { ler(); location.href = `/api/relatorios/exportar?${new URLSearchParams(E.rel)}`; };
+  carregarRelatorio();
+}
+
+async function carregarRelatorio() {
+  const el = $('#r-corpo');
+  try {
+    const r = await api(`/relatorios?${new URLSearchParams(E.rel)}`);
+    const s = r.resumo;
+    el.innerHTML = `
+      <div class="kpis">
+        <div class="kpi destaque"><div class="rot">Atendimentos</div><div class="val">${s.total}</div><div class="det">${s.contatos} contatos · ${s.finalizados} finalizados</div></div>
+        <div class="kpi"><div class="rot">Espera na fila (TME)</div><div class="val">${duracao(s.tme)}</div><div class="det">até uma pessoa assumir</div></div>
+        <div class="kpi"><div class="rot">1ª resposta</div><div class="val">${duracao(s.tpr)}</div><div class="det">de uma pessoa da equipe</div></div>
+        <div class="kpi"><div class="rot">Duração (TMA)</div><div class="val">${duracao(s.tma)}</div><div class="det">de assumir a finalizar</div></div>
+        <div class="kpi"><div class="rot">${ic('ia', 'width="15" height="15" style="color:var(--ia)"')} Resolvidos pela IA</div><div class="val">${pct(s.taxa_ia)}</div><div class="det">${s.resolvidos_ia} sem precisar de pessoa</div></div>
+        <div class="kpi"><div class="rot">${ic('estrela', 'width="15" height="15" style="color:var(--warn)"')} Satisfação</div><div class="val">${s.csat ? s.csat.toFixed(1).replace('.', ',') : '—'}</div><div class="det">${s.avaliados ? `${pct(s.taxa_satisfacao)} notas 4-5 · ${s.avaliados} avaliações` : 'sem avaliações'}</div></div>
+      </div>
+      <div class="cartao" style="margin-bottom:16px"><div class="cab"><h3>Atendimentos por dia</h3></div><div class="corpo">
+        <div class="legenda"><span><i style="background:var(--serie-1)"></i>Com pessoa da equipe</span><span><i style="background:var(--serie-2)"></i>Resolvidos pela IA</span></div>
+        <div class="grafico">${graficoDias(r.porDia)}</div></div></div>
+      <div class="grade-2">
+        <div class="cartao"><div class="cab"><h3>Por setor</h3></div><div class="corpo">${r.porSetor.length ? barrasH(r.porSetor, 'total', (v) => v, (l) => `TME ${duracao(l.tme)} · TMA ${duracao(l.tma)}${l.csat ? ` · nota ${l.csat.toFixed(1)}` : ''}`) : '<div class="vazio">Sem dados.</div>'}</div></div>
+        <div class="cartao"><div class="cab"><h3>Horários de pico</h3></div><div class="corpo">${mapaCalor(r.mapaCalor)}</div></div>
+      </div>
+      <div class="grade-2">
+        <div class="cartao"><div class="cab"><h3>Notas dos clientes</h3></div><div class="corpo">${barrasH([5, 4, 3, 2, 1].map((n) => ({ nome: `${n} ★`, total: r.notas.find((x) => x.nota === n)?.total || 0 })), 'total', (v) => v)}</div></div>
+        <div class="cartao"><div class="cab"><h3>Por conexão</h3></div><div class="corpo">${r.porConexao.length ? barrasH(r.porConexao, 'total', (v) => v) : '<div class="vazio">Sem dados.</div>'}</div></div>
+      </div>
+      <div class="cartao"><div class="cab"><h3>Desempenho por atendente</h3></div><div class="corpo" style="overflow:auto">
+        ${r.porAtendente.length ? `<table class="tabela"><thead><tr><th>Atendente</th><th class="num">Atendimentos</th><th class="num">Finalizados</th><th class="num">Espera (TME)</th><th class="num">Duração (TMA)</th><th class="num">Nota</th><th class="num">Avaliações</th></tr></thead><tbody>
+        ${r.porAtendente.map((l) => `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(l.nome, 'p')}${h(l.nome)}</div></td><td class="num">${l.total}</td><td class="num">${l.finalizados}</td><td class="num">${duracao(l.tme)}</td><td class="num">${duracao(l.tma)}</td><td class="num">${l.csat ? l.csat.toFixed(1).replace('.', ',') : '—'}</td><td class="num">${l.avaliados}</td></tr>`).join('')}
+        </tbody></table>` : '<div class="vazio">Sem dados.</div>'}
+      </div></div>`;
+  } catch (e) { falhou(e); el.innerHTML = ''; }
+}
+
+// barras horizontais (uma série): nome, trilho, valor
+function barrasH(linhas, campo, fmt, extra) {
+  const max = Math.max(1, ...linhas.map((l) => l[campo] || 0));
+  return `<div class="barras-h">${linhas.map((l) => {
+    const v = l[campo] || 0;
+    const dica = `<b>${h(l.nome)}</b>: ${fmt(v)}${extra ? `<br>${h(extra(l))}` : ''}`;
+    return `<div class="linha" data-dica="${h(dica)}"><span>${l.cor ? `<span class="cor-ponto" style="background:${h(l.cor)};margin-right:6px"></span>` : ''}${h(l.nome)}</span><div class="trilho"><div class="enche${v ? '' : ' zero'}" style="width:${(v / max) * 100}%"></div></div><span class="valor">${fmt(v)}</span></div>`;
+  }).join('')}</div>`;
+}
+
+// colunas empilhadas por dia: pessoa (azul, embaixo) + IA (laranja, em cima), 2px de vão
+function graficoDias(dias) {
+  const W = 900; const H = 220; const esq = 34; const base = H - 24; const topo = 10;
+  const max = Math.max(4, ...dias.map((d) => d.total));
+  const passo = Math.pow(10, Math.floor(Math.log10(max))) * (max / Math.pow(10, Math.floor(Math.log10(max))) > 5 ? 2 : 1);
+  const teto = Math.ceil(max / passo) * passo;
+  const y = (v) => base - (v / teto) * (base - topo);
+  const larg = (W - esq) / Math.max(1, dias.length);
+  const bw = Math.max(2, Math.min(28, larg * 0.62));
+  let grade = '';
+  for (let v = 0; v <= teto; v += passo) grade += `<line class="${v === 0 ? 'base-l' : 'grade-l'}" x1="${esq}" x2="${W}" y1="${y(v)}" y2="${y(v)}"/><text x="${esq - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+  const cada = Math.ceil(dias.length / 10);
+  let barras = '';
+  dias.forEach((d, i) => {
+    const x = esq + i * larg + (larg - bw) / 2;
+    const pessoa = d.total - d.ia;
+    const [, mm, dd] = d.dia.split('-');
+    const dica = h(`<b>${dd}/${mm}</b><br>${d.total} atendimentos<br>${pessoa} com pessoa · ${d.ia} pela IA`);
+    const yP = y(pessoa);
+    const yT = y(d.total);
+    if (pessoa > 0) barras += `<path d="${colunaArredondada(x, yP, bw, base - yP, d.ia > 0 ? 0 : 4)}" fill="var(--serie-1)"/>`;
+    if (d.ia > 0) barras += `<path d="${colunaArredondada(x, yT, bw, Math.max(1, yP - yT - (pessoa > 0 ? 2 : 0)), 4)}" fill="var(--serie-2)"/>`;
+    barras += `<rect x="${esq + i * larg}" y="${topo}" width="${larg}" height="${base - topo}" fill="transparent" data-dica="${dica}"/>`;
+    if (i % cada === 0) barras += `<text x="${x + bw / 2}" y="${H - 6}" text-anchor="middle">${dd}/${mm}</text>`;
+  });
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Atendimentos por dia">${grade}${barras}</svg>`;
+}
+function colunaArredondada(x, y, w, hgt, r) {
+  if (hgt <= 0) return '';
+  r = Math.min(r, w / 2, hgt);
+  return `M${x},${y + hgt}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + hgt}Z`;
+}
+
+function mapaCalor(celulas) {
+  const dias = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+  const mapa = new Map(celulas.map((c) => [`${c.dow}-${c.hora}`, c.total]));
+  const max = Math.max(1, ...celulas.map((c) => c.total));
+  const nivel = (v) => (v ? Math.min(6, 1 + Math.floor((v / max) * 5.999)) : 0);
+  let html = '<div class="calor"><span></span>';
+  for (let hr = 0; hr < 24; hr++) html += `<span class="h">${hr % 3 === 0 ? hr : ''}</span>`;
+  for (const dow of [1, 2, 3, 4, 5, 6, 0]) {
+    html += `<span class="d">${dias[dow]}</span>`;
+    for (let hr = 0; hr < 24; hr++) {
+      const v = mapa.get(`${dow}-${hr}`) || 0;
+      html += `<span class="c" style="background:var(--seq-${nivel(v)})" data-dica="${h(`<b>${dias[dow]} ${hr}h</b>: ${v} atendimento${v === 1 ? '' : 's'}`)}"></span>`;
+    }
+  }
+  html += '</div><div class="escala">menos ' + [0, 1, 2, 3, 4, 5, 6].map((n) => `<i style="background:var(--seq-${n})"></i>`).join('') + ` mais (máx. ${max})</div>`;
+  return html;
+}
+
+// ------------------------------------------------------------------ configurações
+const ABAS_CONFIG = [['conexoes', 'Conexões'], ['setores', 'Setores'], ['equipe', 'Equipe'], ['ia', 'Assistente de IA'], ['mensagens', 'Mensagens automáticas'], ['respostas', 'Respostas rápidas']];
+
+async function telaConfig(aba) {
+  definirTitulo('Ajustes');
+  const c = $('#conteudo');
+  c.innerHTML = `<div class="abas">${ABAS_CONFIG.map(([k, t]) => `<a class="aba ${k === aba ? 'ativa' : ''}" href="#/config/${k}" style="text-decoration:none">${t}</a>`).join('')}</div><div id="cfg"></div>`;
+  await carregarCadastros().catch(falhou);
+  ({ conexoes: cfgConexoes, setores: cfgSetores, equipe: cfgEquipe, ia: cfgIA, mensagens: cfgMensagens, respostas: cfgRespostas }[aba] || cfgConexoes)();
+}
+
+function cfgConexoes() {
+  $('#cfg').innerHTML = `<div style="display:flex;align-items:center;margin-bottom:14px"><p style="margin:0;color:var(--text-2)">Cada conexão é um número de WhatsApp. Conecte quantos números quiser e escolha o setor que recebe as conversas de cada um.</p>
+    <button class="btn primario" id="nova-conexao" style="margin-left:auto">${ic('mais')} Nova conexão</button></div><div class="conexoes" id="lista-conexoes"></div>`;
+  $('#nova-conexao').onclick = () => editarConexao();
+  desenharConexoes();
+}
+
+function desenharConexoes() {
+  const el = $('#lista-conexoes');
+  if (!el) return;
+  const txt = { conectado: 'Conectado', qr: 'Aguardando leitura do QR Code', conectando: 'Conectando…', desconectado: 'Desconectado' };
+  el.innerHTML = E.conexoes.length ? E.conexoes.map((x) => `
+    <div class="cartao conexao"><div class="corpo">
+      <div class="topo-c"><div class="icone-wa">${ic('wa', 'width="24" height="24"')}</div>
+        <div style="flex:1;min-width:0"><b style="font-size:15px">${h(x.nome)}</b><div class="status ${x.status}"><i></i>${txt[x.status] || x.status}</div></div>
+        <button class="btn fantasma p" data-editar-con="${x.id}">Editar</button></div>
+      <dl class="dados" style="margin-top:12px"><dt>Número</dt><dd>${x.numero ? h(telefoneBonito(x.numero)) : '—'}</dd><dt>Setor padrão</dt><dd>${h(x.setor_nome || 'Nenhum (a IA faz a triagem)')}</dd><dt>Assistente de IA</dt><dd>${x.ia_ativa ? 'Ligada' : 'Desligada nesta conexão'}</dd></dl>
+      ${x.erro && x.status !== 'conectado' ? `<div class="ajuda" style="margin-top:10px">${h(x.erro)}</div>` : ''}
+      ${x.status === 'qr' && x.qr ? `<div class="qr-box"><img src="${h(x.qr)}" alt="QR Code"></div><ol class="passos"><li>Abra o WhatsApp no celular deste número</li><li>Toque em <b>Dispositivos conectados › Conectar dispositivo</b></li><li>Aponte a câmera para o código</li></ol>` : ''}
+      <div style="display:flex;gap:8px;margin-top:14px">
+        ${x.status === 'conectado' ? `<button class="btn perigo" data-desc="${x.id}">Desconectar</button>` : `<button class="btn primario" data-con="${x.id}" ${x.status === 'conectando' ? 'disabled' : ''}>${x.status === 'qr' ? 'Gerar novo QR Code' : 'Conectar'}</button>`}
+      </div></div></div>`).join('') : `<div class="cartao"><div class="vazio">${ic('wa')}<div>Nenhuma conexão ainda. Clique em <b>Nova conexão</b> e leia o QR Code com o celular.</div></div></div>`;
+  $$('[data-con]', el).forEach((b) => b.onclick = async () => { b.disabled = true; try { const st = await api(`/conexoes/${b.dataset.con}/conectar`, { method: 'POST' }); aoMudarConexao({ id: Number(b.dataset.con), ...st }); } catch (e) { falhou(e); b.disabled = false; } });
+  $$('[data-desc]', el).forEach((b) => b.onclick = async () => {
+    if (!await confirmar('Desconectar WhatsApp', 'O número sai do sistema e será preciso ler o QR Code de novo para voltar.', 'Desconectar', true)) return;
+    try { await api(`/conexoes/${b.dataset.desc}/desconectar`, { method: 'POST' }); await carregarCadastros(); desenharConexoes(); } catch (e) { falhou(e); }
+  });
+  $$('[data-editar-con]', el).forEach((b) => b.onclick = () => editarConexao(E.conexoes.find((x) => String(x.id) === b.dataset.editarCon)));
+}
+
+function editarConexao(x = null) {
+  modal({
+    titulo: x ? 'Editar conexão' : 'Nova conexão de WhatsApp',
+    corpo: `<label class="campo"><span>Nome</span><input class="entrada" id="x-nome" value="${h(x?.nome || '')}" placeholder="Ex.: Fiscal, Departamento Pessoal, Geral"></label>
+      <label class="campo"><span>Setor padrão</span><select class="entrada" id="x-setor"><option value="">Nenhum - a IA faz a triagem</option>${E.setores.map((s) => `<option value="${s.id}" ${s.id === x?.setor_id ? 'selected' : ''}>${h(s.nome)}</option>`).join('')}</select><small>As conversas deste número começam neste setor.</small></label>
+      <label class="linha-chave" style="border:0;padding:4px 0"><span class="chave"><input type="checkbox" id="x-ia" ${x ? (x.ia_ativa ? 'checked' : '') : 'checked'}><span></span></span><span class="txt"><b>Assistente de IA nesta conexão</b><p>Desligado, as conversas vão direto para a fila.</p></span></label>`,
+    pe: `${x ? '<button class="btn perigo" id="x-del" style="margin-right:auto">Excluir</button>' : ''}<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="x-ok">${x ? 'Salvar' : 'Criar e conectar'}</button>`,
+    aoAbrir: (el, fechar) => {
+      $('#x-ok', el).onclick = async () => {
+        try {
+          const body = { nome: $('#x-nome', el).value, setorId: $('#x-setor', el).value, iaAtiva: $('#x-ia', el).checked };
+          const r = await api(x ? `/conexoes/${x.id}` : '/conexoes', { method: x ? 'PUT' : 'POST', body });
+          fechar();
+          if (!x) await api(`/conexoes/${r.id}/conectar`, { method: 'POST' });
+          await carregarCadastros(); desenharConexoes();
+        } catch (e) { falhou(e); }
+      };
+      $('#x-del', el)?.addEventListener('click', async () => {
+        if (!await confirmar('Excluir conexão', `A conexão "${x.nome}" será desconectada e excluída. O histórico dos atendimentos continua.`, 'Excluir', true)) return;
+        try { await api(`/conexoes/${x.id}`, { method: 'DELETE' }); fechar(); await carregarCadastros(); desenharConexoes(); } catch (e) { falhou(e); }
+      });
+    },
+  });
+}
+
+function cfgSetores() {
+  $('#cfg').innerHTML = `<div style="display:flex;align-items:center;margin-bottom:14px"><p style="margin:0;color:var(--text-2)">Setores organizam as filas (ex.: Fiscal, Pessoal, Contábil, Societário, Financeiro). A <b>base de conhecimento</b> de cada setor é o que a IA usa para responder dúvidas.</p>
+    <button class="btn primario" id="novo-setor" style="margin-left:auto">${ic('mais')} Novo setor</button></div>
+    <div class="cartao"><div class="corpo">${E.setores.length ? `<table class="tabela"><thead><tr><th>Setor</th><th>Descrição</th><th>Base de conhecimento</th><th>Situação</th><th></th></tr></thead><tbody>
+    ${E.setores.map((s) => `<tr><td><span class="cor-ponto" style="background:${h(s.cor)}"></span> <b>${h(s.nome)}</b></td><td>${h(s.descricao || '—')}</td><td>${s.conhecimento ? `${s.conhecimento.length.toLocaleString('pt-BR')} caracteres` : '<span style="color:var(--text-3)">vazia</span>'}</td><td>${s.ativo ? 'Ativo' : 'Inativo'}</td><td><button class="btn p" data-setor="${s.id}">Editar</button></td></tr>`).join('')}
+    </tbody></table>` : '<div class="vazio">Nenhum setor ainda.</div>'}</div></div>`;
+  $('#novo-setor').onclick = () => editarSetor();
+  $$('[data-setor]').forEach((b) => b.onclick = () => editarSetor(E.setores.find((s) => String(s.id) === b.dataset.setor)));
+}
+
+function editarSetor(s = null) {
+  modal({
+    titulo: s ? `Setor ${s.nome}` : 'Novo setor', largo: true,
+    corpo: `<div class="grade-form"><label class="campo"><span>Nome</span><input class="entrada" id="s-nome" value="${h(s?.nome || '')}"></label>
+      <label class="campo"><span>Cor</span><input type="color" class="entrada" id="s-cor" value="${h(s?.cor || '#2563eb')}" style="padding:4px"></label>
+      <label class="campo"><span>Ordem</span><input type="number" class="entrada" id="s-ordem" value="${s?.ordem || 0}"></label></div>
+      <label class="campo"><span>Descrição (ajuda a IA a escolher o setor)</span><input class="entrada" id="s-desc" value="${h(s?.descricao || '')}" placeholder="Ex.: guias de impostos, DAS, notas fiscais, parcelamentos"></label>
+      <label class="campo"><span>Base de conhecimento</span><textarea class="entrada" id="s-con" rows="10" placeholder="Perguntas frequentes, prazos, documentos necessários, horários... A IA só responde o que estiver aqui.">${h(s?.conhecimento || '')}</textarea></label>
+      ${s ? `<label class="linha-chave" style="border:0;padding:4px 0"><span class="chave"><input type="checkbox" id="s-ativo" ${s.ativo ? 'checked' : ''}><span></span></span><span class="txt"><b>Setor ativo</b></span></label>` : ''}`,
+    pe: `${s ? '<button class="btn perigo" id="s-del" style="margin-right:auto">Excluir</button>' : ''}<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="s-ok">Salvar</button>`,
+    aoAbrir: (el, fechar) => {
+      $('#s-ok', el).onclick = async () => {
+        try {
+          const body = { nome: $('#s-nome', el).value, cor: $('#s-cor', el).value, ordem: $('#s-ordem', el).value, descricao: $('#s-desc', el).value, conhecimento: $('#s-con', el).value, ativo: s ? $('#s-ativo', el).checked : true };
+          await api(s ? `/setores/${s.id}` : '/setores', { method: s ? 'PUT' : 'POST', body });
+          fechar(); await carregarCadastros(); cfgSetores(); toast('Setor salvo.');
+        } catch (e) { falhou(e); }
+      };
+      $('#s-del', el)?.addEventListener('click', async () => {
+        if (!await confirmar('Excluir setor', 'Os atendimentos deste setor ficam sem setor.', 'Excluir', true)) return;
+        try { await api(`/setores/${s.id}`, { method: 'DELETE' }); fechar(); await carregarCadastros(); cfgSetores(); } catch (e) { falhou(e); }
+      });
+    },
+  });
+}
+
+function cfgEquipe() {
+  $('#cfg').innerHTML = `<div class="ajuda" style="margin-bottom:14px">As pessoas aparecem aqui depois do primeiro acesso pelo card do Hub. Administradores do escritório no Hub entram como <b>gestor</b>. Atendente com setores marcados só vê as filas desses setores. Com o WhatsApp preenchido, a pessoa recebe aviso quando chega cliente na fila.</div>
+    <div class="cartao"><div class="corpo" style="overflow:auto"><table class="tabela"><thead><tr><th>Pessoa</th><th>Papel</th><th>Setores</th><th>WhatsApp para avisos</th><th>Último acesso</th><th></th></tr></thead><tbody>
+    ${E.equipe.map((u) => `<tr style="${u.ativo ? '' : 'opacity:.5'}"><td><div style="display:flex;gap:10px;align-items:center">${avatar(u.nome, 'p')}<div><b>${h(u.nome)}</b><div style="font-size:12px;color:var(--text-3)">${h(u.login)}</div></div></div></td>
+      <td>${u.papel === 'gestor' ? 'Gestor' : 'Atendente'}</td><td>${u.setores.length ? u.setores.map((id) => h(E.setores.find((s) => s.id === id)?.nome || '')).join(', ') : 'Todos'}</td>
+      <td>${u.whatsapp ? h(telefoneBonito(u.whatsapp)) : '—'}</td><td>${u.ultimo_acesso ? new Date(u.ultimo_acesso).toLocaleDateString('pt-BR') : '—'}</td>
+      <td><button class="btn p" data-u="${u.id}">Editar</button></td></tr>`).join('')}</tbody></table></div></div>`;
+  $$('[data-u]').forEach((b) => b.onclick = () => {
+    const u = E.equipe.find((x) => String(x.id) === b.dataset.u);
+    modal({
+      titulo: u.nome,
+      corpo: `<label class="campo"><span>Papel</span><select class="entrada" id="u-papel"><option value="atendente">Atendente</option><option value="gestor" ${u.papel === 'gestor' ? 'selected' : ''}>Gestor (Ajustes e Relatórios)</option></select></label>
+        <div class="campo"><span>Setores que atende</span><div class="chips">${E.setores.map((s) => `<label class="chip-sel"><input type="checkbox" value="${s.id}" ${u.setores.includes(s.id) ? 'checked' : ''}>${h(s.nome)}</label>`).join('') || '<small>Cadastre setores primeiro.</small>'}</div><small>Nenhum marcado = todos os setores.</small></div>
+        <label class="campo"><span>WhatsApp para avisos</span><input class="entrada" id="u-wa" value="${h(u.whatsapp || '')}" placeholder="62999999999"></label>
+        <label class="linha-chave" style="border:0;padding:4px 0"><span class="chave"><input type="checkbox" id="u-ativo" ${u.ativo ? 'checked' : ''}><span></span></span><span class="txt"><b>Acesso ativo</b></span></label>`,
+      pe: '<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="u-ok">Salvar</button>',
+      aoAbrir: (el, fechar) => {
+        $('#u-ok', el).onclick = async () => {
+          try {
+            await api(`/equipe/${u.id}`, { method: 'PUT', body: { papel: $('#u-papel', el).value, setores: $$('.chip-sel input:checked', el).map((i) => Number(i.value)), whatsapp: $('#u-wa', el).value, ativo: $('#u-ativo', el).checked } });
+            fechar(); await carregarCadastros(); cfgEquipe(); toast('Salvo.');
+          } catch (e) { falhou(e); }
+        };
+      },
+    });
+  });
+}
+
+const COMPORTAMENTOS = [
+  ['ia_triagem', 'Triagem e setor', 'Entende o assunto, identifica o cliente e coloca o atendimento na fila do setor certo.'],
+  ['ia_responder', 'Responder dúvidas', 'Responde sozinha com a base de conhecimento dos setores e passa para uma pessoa quando não souber.'],
+  ['ia_protocolo', 'Abrir protocolo', 'Registra a solicitação com assunto, descrição e prioridade e informa o número do protocolo ao cliente.'],
+  ['ia_resumo', 'Resumo para o atendente', 'Ao transferir, deixa um resumo da conversa; no painel do atendimento, gera resumo e sugestão de resposta.'],
+];
+
+async function cfgIA() {
+  const el = $('#cfg');
+  el.innerHTML = '<div class="spinner" style="margin:30px auto"></div>';
+  const c = await api('/config').catch(falhou);
+  if (!c) return;
+  const chaveInfo = (k, ok) => (ok ? `<small style="color:var(--ok)">✓ Chave cadastrada (deixe em branco para manter) · <a href="#" data-apagar="${k}">remover</a></small>` : '<small>Nenhuma chave cadastrada.</small>');
+  el.innerHTML = `
+    <div class="grade-2">
+      <div class="cartao"><div class="cab"><h3>Assistente</h3></div><div class="corpo" style="display:flex;flex-direction:column;gap:14px">
+        <label class="linha-chave" style="border:0;padding:0"><span class="chave"><input type="checkbox" id="ia_ativa" ${c.ia_ativa === 'true' ? 'checked' : ''}><span></span></span><span class="txt"><b>Assistente de IA ligada</b><p>Desligada, toda conversa nova vai direto para a fila.</p></span></label>
+        <label class="campo"><span>Nome da assistente</span><input class="entrada" id="ia_nome" value="${h(c.ia_nome)}"></label>
+        <label class="campo"><span>Persona</span><textarea class="entrada" id="ia_persona" rows="8">${h(c.ia_persona)}</textarea><small>Quem ela é, o tom de voz, o que pode ou não dizer. Ex.: "Você é a Clara, do escritório X. Seja objetiva e cordial, trate por você."</small></label>
+      </div></div>
+      <div class="cartao"><div class="cab"><h3>Como a IA vai atuar</h3></div><div class="corpo">
+        ${COMPORTAMENTOS.map(([k, t, d]) => `<label class="linha-chave"><span class="chave"><input type="checkbox" id="${k}" ${c[k] === 'true' ? 'checked' : ''}><span></span></span><span class="txt"><b>${t}</b><p>${d}</p></span></label>`).join('')}
+      </div></div>
+    </div>
+    <div class="cartao"><div class="cab"><h3>Provedor de IA</h3></div><div class="corpo" style="display:flex;flex-direction:column;gap:14px">
+      <div class="grade-form">
+        <label class="campo"><span>Provedor</span><select class="entrada" id="ia_provedor"><option value="anthropic">Claude (Anthropic)</option><option value="openai" ${c.ia_provedor === 'openai' ? 'selected' : ''}>ChatGPT (OpenAI)</option></select></label>
+        <label class="campo"><span>Modelo do Claude</span><input class="entrada" id="ia_modelo_anthropic" value="${h(c.ia_modelo_anthropic)}" placeholder="${h(c.modelos_padrao.anthropic)}"></label>
+        <label class="campo"><span>Modelo do ChatGPT</span><input class="entrada" id="ia_modelo_openai" value="${h(c.ia_modelo_openai)}" placeholder="${h(c.modelos_padrao.openai)}"></label>
+      </div>
+      <div class="grade-form">
+        <label class="campo"><span>Chave da Anthropic</span><input type="password" class="entrada" id="ia_chave_anthropic" autocomplete="off" placeholder="sk-ant-...">${c.chave_ambiente && !c.ia_chave_anthropic_configurada ? '<small>Usando a chave do servidor.</small>' : chaveInfo('ia_chave_anthropic', c.ia_chave_anthropic_configurada)}</label>
+        <label class="campo"><span>Chave da OpenAI</span><input type="password" class="entrada" id="ia_chave_openai" autocomplete="off" placeholder="sk-...">${chaveInfo('ia_chave_openai', c.ia_chave_openai_configurada)}<small>Também usada para transcrever áudios, mesmo com o Claude.</small></label>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+        <button class="btn primario" id="ia-salvar">Salvar</button>
+        <button class="btn" id="ia-testar">${ic('ia')} Testar a assistente</button>
+        <span id="ia-teste" style="color:var(--text-2);font-size:13px"></span>
+      </div>
+    </div></div>`;
+  $$('[data-apagar]', el).forEach((a) => a.onclick = async (e) => { e.preventDefault(); if (!await confirmar('Remover chave', 'A chave de API será apagada.', 'Remover', true)) return; await api(`/config/chave/${a.dataset.apagar}`, { method: 'DELETE' }).catch(falhou); cfgIA(); });
+  const salvar = async () => {
+    const body = {};
+    for (const k of ['ia_nome', 'ia_persona', 'ia_provedor', 'ia_modelo_anthropic', 'ia_modelo_openai', 'ia_chave_anthropic', 'ia_chave_openai']) body[k] = $(`#${k}`, el).value;
+    for (const k of ['ia_ativa', ...COMPORTAMENTOS.map((x) => x[0])]) body[k] = $(`#${k}`, el).checked;
+    await api('/config', { method: 'PUT', body });
+  };
+  $('#ia-salvar').onclick = async () => { try { await salvar(); toast('Configuração da IA salva.'); cfgIA(); } catch (e) { falhou(e); } };
+  $('#ia-testar').onclick = async (e) => {
+    e.target.disabled = true; $('#ia-teste').textContent = 'Perguntando…';
+    try { await salvar(); const r = await api('/config/testar-ia', { method: 'POST', body: {} }); $('#ia-teste').textContent = `${r.modelo}: "${r.resposta}"`; } catch (err) { $('#ia-teste').textContent = ''; falhou(err); }
+    e.target.disabled = false;
+  };
+}
+
+async function cfgMensagens() {
+  const el = $('#cfg');
+  const c = await api('/config').catch(falhou);
+  if (!c) return;
+  const campos = [
+    ['msg_assumir', 'Quando um atendente assume', 'Enviada ao clicar em Assumir.'],
+    ['msg_finalizar', 'Ao finalizar', 'Despedida com o protocolo.'],
+    ['msg_avaliacao', 'Pedido de avaliação', 'O cliente responde com uma nota de 1 a 5.'],
+    ['msg_agradece_avaliacao', 'Agradecimento pela avaliação', 'Use {estrelas} para mostrar a nota.'],
+    ['msg_sem_ia', 'Recebimento sem a IA', 'Quando a IA está desligada (ou falha), confirma o recebimento com o protocolo.'],
+  ];
+  el.innerHTML = `<div class="ajuda" style="margin-bottom:14px">Campos que você pode usar: <code>{cliente}</code> primeiro nome, <code>{atendente}</code>, <code>{protocolo}</code>, <code>{setor}</code>. Negrito do WhatsApp: <code>*texto*</code>.</div>
+    <div class="cartao"><div class="corpo" style="display:flex;flex-direction:column;gap:16px">
+      ${campos.map(([k, t, d]) => `<label class="campo"><span>${t}</span><textarea class="entrada" id="${k}" rows="3">${h(c[k])}</textarea><small>${d}</small></label>`).join('')}
+      <label class="linha-chave"><span class="chave"><input type="checkbox" id="pedir_avaliacao" ${c.pedir_avaliacao === 'true' ? 'checked' : ''}><span></span></span><span class="txt"><b>Pedir avaliação ao finalizar</b></span></label>
+      <label class="linha-chave"><span class="chave"><input type="checkbox" id="avisar_equipe" ${c.avisar_equipe === 'true' ? 'checked' : ''}><span></span></span><span class="txt"><b>Avisar a equipe no WhatsApp</b><p>Quando um cliente entra na fila, avisa quem atende o setor (WhatsApp cadastrado em Equipe).</p></span></label>
+      <div><button class="btn primario" id="m-salvar">Salvar</button></div>
+    </div></div>`;
+  $('#m-salvar').onclick = async () => {
+    const body = {};
+    for (const [k] of campos) body[k] = $(`#${k}`).value;
+    body.pedir_avaliacao = $('#pedir_avaliacao').checked;
+    body.avisar_equipe = $('#avisar_equipe').checked;
+    try { await api('/config', { method: 'PUT', body }); toast('Mensagens salvas.'); } catch (e) { falhou(e); }
+  };
+}
+
+function cfgRespostas() {
+  $('#cfg').innerHTML = `<div style="display:flex;align-items:center;margin-bottom:14px"><p style="margin:0;color:var(--text-2)">No atendimento, digite <b>/</b> e o atalho para inserir o texto. Use <code>{cliente}</code>, <code>{protocolo}</code> e <code>{atendente}</code>.</p>
+    <button class="btn primario" id="nova-resp" style="margin-left:auto">${ic('mais')} Nova resposta</button></div>
+    <div class="cartao"><div class="corpo">${E.respostas.length ? `<table class="tabela"><thead><tr><th>Atalho</th><th>Texto</th><th></th></tr></thead><tbody>${E.respostas.map((r) => `<tr><td><b>/${h(r.atalho)}</b></td><td style="white-space:pre-wrap">${h(r.texto)}</td><td style="white-space:nowrap"><button class="btn p" data-r="${r.id}">Editar</button> <button class="btn p perigo" data-rdel="${r.id}">${ic('lixo')}</button></td></tr>`).join('')}</tbody></table>` : '<div class="vazio">Nenhuma resposta rápida.</div>'}</div></div>`;
+  const editar = (r = null) => modal({
+    titulo: r ? 'Editar resposta' : 'Nova resposta rápida',
+    corpo: `<label class="campo"><span>Atalho</span><input class="entrada" id="r-at" value="${h(r?.atalho || '')}" placeholder="bomdia"></label><label class="campo"><span>Texto</span><textarea class="entrada" id="r-tx" rows="5">${h(r?.texto || '')}</textarea></label>`,
+    pe: '<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="r-ok">Salvar</button>',
+    aoAbrir: (el, fechar) => { $('#r-ok', el).onclick = async () => { try { await api(r ? `/respostas/${r.id}` : '/respostas', { method: r ? 'PUT' : 'POST', body: { atalho: $('#r-at', el).value, texto: $('#r-tx', el).value } }); fechar(); await carregarCadastros(); cfgRespostas(); } catch (e) { falhou(e); } }; },
+  });
+  $('#nova-resp').onclick = () => editar();
+  $$('[data-r]').forEach((b) => b.onclick = () => editar(E.respostas.find((r) => String(r.id) === b.dataset.r)));
+  $$('[data-rdel]').forEach((b) => b.onclick = async () => { if (!await confirmar('Excluir resposta', 'A resposta rápida será excluída.', 'Excluir', true)) return; await api(`/respostas/${b.dataset.rdel}`, { method: 'DELETE' }).catch(falhou); await carregarCadastros(); cfgRespostas(); });
+}
+
+// atualiza os tempos de espera a cada 30s
+setInterval(() => { if (rotaAtual() === 'atendimentos') { desenharLista(); desenharFaixa(); } }, 30000);
+
+iniciar();

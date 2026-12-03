@@ -1,0 +1,387 @@
+// Conexões de WhatsApp (Baileys), várias por escritório: cada conexão tem a
+// própria sessão em DATA_DIR/wa/<id> e o próprio QR Code. Lógica herdada do
+// TechSupportCRM (techsupport/server/whatsapp-baileys.ts): reconexão com
+// espera crescente, contato "@lid" trocado pelo número real, número conferido
+// com/sem o 9, mídia baixada, eco das mensagens do sistema ignorado.
+// Este módulo não conhece atendimentos: entrega cada mensagem ao handler.
+import makeWASocket, {
+  DisconnectReason,
+  useMultiFileAuthState,
+  makeCacheableSignalKeyStore,
+  fetchLatestBaileysVersion,
+  downloadMediaMessage,
+} from '@whiskeysockets/baileys';
+import QRCode from 'qrcode';
+import pino from 'pino';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { chaveTelefone, jidDaChave, candidatosNumero, chaveComparacao, textoDaMensagem, desembrulhar } from './util.js';
+
+const DATA_DIR = process.env.DATA_DIR || path.resolve('data');
+export const PASTA_UPLOADS = path.join(DATA_DIR, 'uploads');
+const PASTA_WA = path.join(DATA_DIR, 'wa');
+fs.mkdirSync(PASTA_UPLOADS, { recursive: true });
+fs.mkdirSync(PASTA_WA, { recursive: true });
+
+const logger = pino({ level: 'silent' });
+
+export function salvarArquivo(buffer, ext, id) {
+  const e = (ext || 'bin').replace(/[^a-z0-9]/gi, '').slice(0, 5).toLowerCase() || 'bin';
+  const nome = `${Date.now()}-${String(id || Math.random().toString(36).slice(2)).replace(/[^A-Za-z0-9]/g, '').slice(0, 20)}.${e}`;
+  fs.writeFileSync(path.join(PASTA_UPLOADS, nome), buffer);
+  return nome;
+}
+
+// Áudio gravado no navegador (webm/mp4) -> OGG/Opus (mensagem de voz).
+// Sem ffmpeg devolve null (vai como arquivo de áudio comum).
+function paraOggOpus(entrada) {
+  return new Promise((resolve) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'atend-audio-'));
+    const src = path.join(tmp, 'in');
+    const dst = path.join(tmp, 'out.ogg');
+    fs.writeFileSync(src, entrada);
+    execFile('ffmpeg', ['-y', '-i', src, '-vn', '-c:a', 'libopus', '-b:a', '32k', '-ac', '1', '-ar', '48000', dst], { timeout: 60000 }, (err) => {
+      const out = !err && fs.existsSync(dst) ? fs.readFileSync(dst) : null;
+      if (err) console.error('[wa] ffmpeg não converteu o áudio:', err.message);
+      fs.rmSync(tmp, { recursive: true, force: true });
+      resolve(out);
+    });
+  });
+}
+
+class Conexao {
+  constructor(gerenciador, id, office) {
+    this.g = gerenciador;
+    this.id = id;
+    this.office = office;
+    this.socket = null;
+    this.status = 'desconectado'; // desconectado | conectando | qr | conectado
+    this.qr = null;
+    this.erro = null;
+    this.tentativas = 0;
+    this.iniciando = false;
+    this.parado = false;
+    this.pasta = path.join(PASTA_WA, String(id));
+    this.idsDoSistema = new Set(); // mensagens enviadas pelo sistema (o eco não é "atendente pelo celular")
+    this.lidParaNumero = new Map();
+    this.cacheNumero = new Map();
+  }
+
+  temSessao() {
+    try {
+      const creds = JSON.parse(fs.readFileSync(path.join(this.pasta, 'creds.json'), 'utf8'));
+      return !!creds?.me?.id;
+    } catch {
+      return false;
+    }
+  }
+
+  mudar(status, extra = {}) {
+    this.status = status;
+    this.g.avisar(this, { status, ...extra });
+  }
+
+  async iniciar() {
+    if (this.iniciando || (this.status === 'conectado' && this.socket)) return;
+    this.iniciando = true;
+    this.parado = false;
+    this.erro = null;
+    this.mudar('conectando');
+    try {
+      fs.mkdirSync(this.pasta, { recursive: true });
+      const { state, saveCreds } = await useMultiFileAuthState(this.pasta);
+      const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined }));
+      const sock = makeWASocket({
+        ...(version ? { version } : {}),
+        auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
+        printQRInTerminal: false,
+        logger,
+        browser: ['Atendimento', 'Chrome', '124.0.0'],
+        connectTimeoutMs: 60000,
+        defaultQueryTimeoutMs: 60000,
+        keepAliveIntervalMs: 30000,
+        emitOwnEvents: true,
+        markOnlineOnConnect: false,
+        syncFullHistory: false,
+      });
+      this.socket = sock;
+      sock.ev.on('creds.update', saveCreds);
+      sock.ev.on('connection.update', (u) => this.aoMudarConexao(sock, u).catch((e) => console.error('[wa] connection.update:', e)));
+      sock.ev.on('messages.upsert', (m) => this.aoReceber(m).catch((e) => console.error('[wa] messages.upsert:', e)));
+    } catch (err) {
+      console.error(`[wa ${this.id}] erro ao iniciar:`, err);
+      this.erro = err?.message || String(err);
+      this.mudar('desconectado');
+    } finally {
+      this.iniciando = false;
+    }
+  }
+
+  async aoMudarConexao(sock, { connection, lastDisconnect, qr }) {
+    if (sock !== this.socket) return; // socket antigo
+    if (qr) {
+      this.qr = await QRCode.toDataURL(qr, { errorCorrectionLevel: 'M', margin: 2, width: 280 });
+      this.mudar('qr', { qr: this.qr });
+    }
+    if (connection === 'open') {
+      this.qr = null;
+      this.tentativas = 0;
+      this.erro = null;
+      const numero = chaveTelefone(sock.user?.id || '');
+      this.numero = numero;
+      this.mudar('conectado', { numero });
+      this.g.aoConectar?.(this, numero);
+    }
+    if (connection === 'close') {
+      const codigo = lastDisconnect?.error?.output?.statusCode;
+      this.qr = null;
+      this.socket = null;
+      if (this.parado) return this.mudar('desconectado');
+      if (codigo === DisconnectReason.loggedOut) {
+        this.erro = 'O WhatsApp foi desconectado pelo celular. Leia o QR Code de novo.';
+        this.limparSessao();
+        return this.mudar('desconectado', { erro: this.erro });
+      }
+      if (codigo === DisconnectReason.connectionReplaced) {
+        this.erro = 'Esta sessão foi aberta em outro lugar. Clique em Conectar para voltar.';
+        return this.mudar('desconectado', { erro: this.erro });
+      }
+      // queda de rede/servidor: tenta sempre, esperando cada vez mais (até 1 min)
+      this.tentativas++;
+      const espera = Math.min(60000, 5000 * 2 ** Math.min(this.tentativas - 1, 4));
+      this.erro = codigo ? `Conexão caiu (código ${codigo}). Reconectando...` : 'Reconectando...';
+      this.mudar('conectando', { erro: this.erro });
+      setTimeout(() => { if (!this.parado) this.iniciar(); }, espera);
+    }
+  }
+
+  async parar(apagarSessao = false) {
+    this.parado = true;
+    const s = this.socket;
+    this.socket = null;
+    try {
+      if (s && apagarSessao) await s.logout();
+      else s?.end?.(undefined);
+    } catch { /* já caiu */ }
+    if (apagarSessao) this.limparSessao();
+    this.qr = null;
+    this.mudar('desconectado');
+  }
+
+  limparSessao() {
+    try {
+      fs.rmSync(this.pasta, { recursive: true, force: true });
+    } catch (e) {
+      console.error('[wa] erro ao limpar a sessão:', e.message);
+    }
+  }
+
+  // JID da conversa: o número real quando o WhatsApp mandou o "@lid"
+  chaveDoChat(remoteJid, alt) {
+    if (!remoteJid.endsWith('@lid')) return chaveTelefone(remoteJid);
+    if (alt && alt.endsWith('@s.whatsapp.net')) {
+      this.lidParaNumero.set(remoteJid, alt);
+      return chaveTelefone(alt);
+    }
+    const conhecido = this.lidParaNumero.get(remoteJid);
+    return chaveTelefone(conhecido || remoteJid);
+  }
+
+  async aoReceber({ messages, type }) {
+    const historico = type !== 'notify';
+    for (const msg of messages || []) {
+      const remote = msg.key?.remoteJid;
+      if (!remote || !msg.message) continue;
+      // grupos, listas, canais e status ficam de fora do atendimento
+      if (!(remote.endsWith('@s.whatsapp.net') || remote.endsWith('@lid'))) continue;
+      if (historico) continue;
+      const conteudo = desembrulhar(msg.message);
+      if (conteudo.protocolMessage || conteudo.reactionMessage || conteudo.senderKeyDistributionMessage && !textoDaMensagem(conteudo)) continue;
+      let texto = textoDaMensagem(conteudo);
+      const deMim = !!msg.key.fromMe;
+      const waId = msg.key.id;
+      // eco do que o próprio sistema mandou: já está gravado
+      if (deMim && waId && this.idsDoSistema.has(waId)) continue;
+
+      let midia = null;
+      if (conteudo.imageMessage || conteudo.audioMessage || conteudo.documentMessage || conteudo.videoMessage || conteudo.stickerMessage) {
+        midia = await this.baixarMidia(msg, conteudo).catch((e) => {
+          console.error('[wa] erro ao baixar mídia:', e?.message || e);
+          return null;
+        });
+      }
+      if (texto === null && !midia) continue;
+      const chave = this.chaveDoChat(remote, msg.key.remoteJidAlt || msg.key.senderPn);
+      const ts = Number(msg.messageTimestamp) ? Number(msg.messageTimestamp) * 1000 : Date.now();
+      await this.g.handler?.({
+        conexaoId: this.id,
+        office: this.office,
+        chave,
+        nome: deMim ? null : msg.pushName || null,
+        texto: texto || '',
+        deMim,
+        waId,
+        data: new Date(ts),
+        midia,
+      });
+    }
+  }
+
+  async baixarMidia(msg, c) {
+    const buffer = await downloadMediaMessage(msg, 'buffer', {}, { logger, reuploadRequest: this.socket?.updateMediaMessage });
+    if (c.imageMessage) {
+      const mime = (c.imageMessage.mimetype || 'image/jpeg').split(';')[0];
+      const nome = salvarArquivo(buffer, (mime.split('/')[1] || 'jpg').replace('jpeg', 'jpg'), msg.key.id);
+      return { tipo: 'imagem', arquivo: nome, mime, buffer: buffer.length <= 5 * 1024 * 1024 ? buffer : null };
+    }
+    if (c.audioMessage) {
+      const mime = c.audioMessage.mimetype || 'audio/ogg';
+      return { tipo: 'audio', arquivo: salvarArquivo(buffer, 'ogg', msg.key.id), mime, buffer };
+    }
+    if (c.stickerMessage) {
+      return { tipo: 'imagem', arquivo: salvarArquivo(buffer, 'webp', msg.key.id), mime: 'image/webp', buffer: null };
+    }
+    const d = c.documentMessage || c.videoMessage;
+    const nomeOrig = c.documentMessage?.fileName || 'arquivo';
+    const ext = (nomeOrig.split('.').pop() || (d.mimetype || '').split('/')[1] || 'bin');
+    return { tipo: c.videoMessage ? 'video' : 'documento', arquivo: salvarArquivo(buffer, ext, msg.key.id), mime: d.mimetype || '', nomeOriginal: nomeOrig, buffer: null };
+  }
+
+  // Conta real do número no WhatsApp (muitos celulares estão sem o 9)
+  async jidParaEnvio(chave) {
+    if (String(chave).includes('@')) return chave;
+    const digitos = String(chave).replace(/\D/g, '');
+    if (this.cacheNumero.has(digitos)) return this.cacheNumero.get(digitos);
+    for (const c of candidatosNumero(digitos)) {
+      try {
+        const r = await this.socket?.onWhatsApp(c);
+        const hit = r?.find((x) => x.exists);
+        if (hit?.jid) {
+          this.cacheNumero.set(digitos, hit.jid);
+          return hit.jid;
+        }
+      } catch (e) {
+        console.error('[wa] não deu para conferir o número:', e?.message || e);
+        break;
+      }
+    }
+    return jidDaChave(candidatosNumero(digitos)[0]);
+  }
+
+  async enviar(chave, conteudo) {
+    if (!this.socket || this.status !== 'conectado') throw new Error('Esta conexão de WhatsApp não está conectada.');
+    const jid = await this.jidParaEnvio(chave);
+    const enviada = await this.socket.sendMessage(jid, conteudo);
+    const id = enviada?.key?.id || null;
+    if (id) {
+      this.idsDoSistema.add(id);
+      if (this.idsDoSistema.size > 2000) this.idsDoSistema.delete(this.idsDoSistema.values().next().value);
+    }
+    return id;
+  }
+}
+
+class Gerenciador {
+  constructor() {
+    this.conexoes = new Map(); // id -> Conexao
+    this.handler = null;
+    this.aoMudar = null;
+    this.aoConectar = null;
+  }
+
+  pegar(id, office) {
+    let c = this.conexoes.get(Number(id));
+    if (!c) {
+      c = new Conexao(this, Number(id), office);
+      this.conexoes.set(Number(id), c);
+    }
+    return c;
+  }
+
+  avisar(c, dados) {
+    this.aoMudar?.(c.office, { id: c.id, ...dados });
+  }
+
+  estado(id) {
+    const c = this.conexoes.get(Number(id));
+    if (!c) return { status: 'desconectado', qr: null, erro: null };
+    return { status: c.status, qr: c.qr, erro: c.erro, numero: c.numero || null };
+  }
+
+  async conectar(id, office) {
+    await this.pegar(id, office).iniciar();
+    return this.estado(id);
+  }
+
+  async desconectar(id, apagarSessao = true) {
+    const c = this.conexoes.get(Number(id));
+    if (c) await c.parar(apagarSessao);
+    else if (apagarSessao) fs.rmSync(path.join(PASTA_WA, String(id)), { recursive: true, force: true });
+  }
+
+  async remover(id) {
+    await this.desconectar(id, true);
+    this.conexoes.delete(Number(id));
+  }
+
+  // Na subida do servidor: reconecta as conexões que já leram o QR Code
+  async restaurar(lista) {
+    for (const { id, office } of lista) {
+      const c = this.pegar(id, office);
+      if (c.temSessao()) {
+        console.log(`[wa] restaurando a conexão #${id}`);
+        c.iniciar();
+      }
+    }
+  }
+
+  async enviarTexto(id, chave, texto) {
+    const c = this.conexoes.get(Number(id));
+    if (!c) throw new Error('Conexão de WhatsApp não encontrada ou desconectada.');
+    return c.enviar(chave, { text: texto });
+  }
+
+  async enviarMidia(id, chave, { buffer, mimetype, nome }, legenda = '') {
+    const c = this.conexoes.get(Number(id));
+    if (!c) throw new Error('Conexão de WhatsApp não encontrada ou desconectada.');
+    const mime = (mimetype || 'application/octet-stream').split(';')[0];
+    const ext = (String(nome).split('.').pop() || mime.split('/')[1] || 'bin').toLowerCase();
+    let conteudo;
+    let tipo;
+    let arquivo;
+    if (mime.startsWith('image/')) {
+      arquivo = salvarArquivo(buffer, ext === 'jpeg' ? 'jpg' : ext);
+      conteudo = { image: buffer, caption: legenda || undefined, mimetype: mime };
+      tipo = 'imagem';
+    } else if (mime.startsWith('audio/')) {
+      const ogg = mime === 'audio/ogg' ? buffer : await paraOggOpus(buffer);
+      const audio = ogg || buffer;
+      arquivo = salvarArquivo(audio, ogg ? 'ogg' : ext);
+      conteudo = ogg ? { audio, mimetype: 'audio/ogg; codecs=opus', ptt: true } : { audio, mimetype: mime };
+      tipo = 'audio';
+    } else {
+      arquivo = salvarArquivo(buffer, ext);
+      conteudo = { document: buffer, mimetype: mime, fileName: nome, caption: legenda || undefined };
+      tipo = 'documento';
+    }
+    const waId = await c.enviar(chave, conteudo);
+    return { waId, arquivo, tipo };
+  }
+
+  // é o número da própria conexão? (avisos internos nunca vão para ele)
+  ehNumeroDeConexao(numero) {
+    const k = chaveComparacao(numero);
+    if (!k) return false;
+    for (const c of this.conexoes.values()) if (c.numero && chaveComparacao(c.numero) === k) return true;
+    return false;
+  }
+
+  conectadaDoEscritorio(office) {
+    for (const c of this.conexoes.values()) if (c.office === office && c.status === 'conectado') return c.id;
+    return null;
+  }
+}
+
+export const whatsapp = new Gerenciador();

@@ -2757,6 +2757,18 @@ _APPS_HOME = [
         # via /api/sso/whatsapp (api.py).
         "url": "/api/sso/whatsapp" if os.environ.get("DOMINIO_WHATSAPP") else None,
     },
+    {
+        "id": "atendimento",
+        "icone": "🎧",
+        "titulo": "Atendimento",
+        "descricao": "Atendimento aos clientes pelo WhatsApp com assistente de IA, filas por setor, protocolos e relatórios. Abre em outra aba, já logado.",
+        "departamento": "Gestão",
+        "tela": None,
+        # app separado (pasta atendimento/, servico "atendimento" do
+        # docker-compose), no subdominio DOMINIO_ATENDIMENTO - entra ja logado
+        # via /api/sso/atendimento (api.py).
+        "url": "/api/sso/atendimento" if os.environ.get("DOMINIO_ATENDIMENTO") else None,
+    },
 ]
 
 

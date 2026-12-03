@@ -1,0 +1,260 @@
+// Assistente de IA do atendimento pelo WhatsApp. Lógica herdada do G7Bot do
+// TechSupportCRM (identifica o cliente, abre o chamado, chama um atendente),
+// agora com persona e comportamentos escolhidos em Configurações:
+//   ia_triagem   - descobre o assunto e o setor e põe na fila certa
+//   ia_responder - responde dúvidas com a base de conhecimento dos setores
+//   ia_protocolo - registra a solicitação e informa o protocolo
+//   ia_resumo    - resume a conversa para o atendente (ao transferir e no painel)
+// As ferramentas só juntam "ações"; quem chama aplica no banco (atendimentos.js).
+import { configIA, rodarIA, paraWhatsApp } from './ia.js';
+import { ligado } from './config.js';
+
+export function comportamentos(cfg) {
+  return {
+    triagem: ligado(cfg.ia_triagem),
+    responder: ligado(cfg.ia_responder),
+    protocolo: ligado(cfg.ia_protocolo),
+    resumo: ligado(cfg.ia_resumo),
+  };
+}
+
+// IA conversa com o cliente? (ligada, com chave e com algum comportamento de conversa)
+export function iaConversa(cfg) {
+  const c = comportamentos(cfg);
+  return ligado(cfg.ia_ativa) && !!configIA(cfg).chave && (c.triagem || c.responder || c.protocolo);
+}
+
+export function ferramentas(cfg, setores) {
+  const c = comportamentos(cfg);
+  const lista = [
+    {
+      name: 'identificar_cliente',
+      description: 'Guarda os dados do cliente assim que ele informar (nome, empresa, CNPJ/CPF, e-mail). Chame sempre que descobrir algum desses dados.',
+      parameters: {
+        type: 'object',
+        properties: {
+          nome: { type: 'string', description: 'Nome da pessoa' },
+          empresa: { type: 'string', description: 'Nome da empresa do cliente' },
+          documento: { type: 'string', description: 'CNPJ ou CPF, só se o cliente informar' },
+          email: { type: 'string' },
+        },
+        required: [],
+      },
+    },
+    {
+      name: 'transferir_para_atendente',
+      description: 'Passa a conversa para uma pessoa da equipe. Chame SEMPRE que o cliente pedir para falar com uma pessoa, quando você não souber responder com segurança ou quando a solicitação precisar de alguém da equipe.',
+      parameters: {
+        type: 'object',
+        properties: {
+          motivo: { type: 'string', description: 'O que o cliente precisa, em uma frase' },
+          resumo: { type: 'string', description: 'Resumo da conversa para o atendente: quem é o cliente, o que pediu e o que já foi informado' },
+          setor_id: setores.length ? { type: 'number', description: 'Setor que deve atender (id da lista de setores), se já souber' } : undefined,
+        },
+        required: ['motivo'],
+      },
+    },
+  ];
+  if (c.triagem && setores.length) {
+    lista.push({
+      name: 'definir_setor',
+      description: 'Registra o setor responsável e o assunto do atendimento assim que você entender do que se trata.',
+      parameters: {
+        type: 'object',
+        properties: {
+          setor_id: { type: 'number', description: 'id do setor, da lista de setores' },
+          assunto: { type: 'string', description: 'Assunto em poucas palavras (ex.: "2ª via da guia do DAS")' },
+        },
+        required: ['setor_id', 'assunto'],
+      },
+    });
+  }
+  if (c.protocolo) {
+    lista.push({
+      name: 'registrar_protocolo',
+      description: 'Registra a solicitação do cliente no sistema (fica na fila do setor) e devolve o número do protocolo para informar ao cliente. Use quando tiver entendido o pedido.',
+      parameters: {
+        type: 'object',
+        properties: {
+          assunto: { type: 'string', description: 'Título curto da solicitação' },
+          descricao: { type: 'string', description: 'Descrição completa do que o cliente pediu' },
+          prioridade: { type: 'string', enum: ['baixa', 'normal', 'alta'] },
+          setor_id: setores.length ? { type: 'number', description: 'Setor responsável (id)' } : undefined,
+        },
+        required: ['assunto', 'descricao'],
+      },
+    });
+    lista.push({
+      name: 'consultar_protocolos',
+      description: 'Lista os últimos atendimentos e protocolos deste cliente, com a situação de cada um.',
+      parameters: { type: 'object', properties: {}, required: [] },
+    });
+  }
+  if (c.responder) {
+    lista.push({
+      name: 'encerrar_atendimento',
+      description: 'Encerra o atendimento quando a dúvida do cliente foi resolvida por você e ele confirmou que não precisa de mais nada.',
+      parameters: {
+        type: 'object',
+        properties: { resumo: { type: 'string', description: 'O que foi perguntado e respondido' } },
+        required: ['resumo'],
+      },
+    });
+  }
+  // tira os campos opcionais vazios (setor_id sem setores)
+  for (const f of lista) {
+    for (const [k, v] of Object.entries(f.parameters.properties)) if (v === undefined) delete f.parameters.properties[k];
+  }
+  return lista;
+}
+
+export function montarSistema({ cfg, setores, contato, atendimento, escritorio }) {
+  const c = comportamentos(cfg);
+  const persona = String(cfg.ia_persona || '').trim();
+  const nome = String(cfg.ia_nome || 'Assistente').trim();
+  const partes = [];
+  partes.push(`Você é ${nome}, assistente virtual${escritorio ? ` de ${escritorio}` : ''} no WhatsApp.`);
+  if (persona) partes.push(`PERSONA (siga sempre):\n${persona}`);
+
+  const conhecido = [contato?.nome && `nome: ${contato.nome}`, contato?.empresa && `empresa: ${contato.empresa}`, contato?.documento && `documento: ${contato.documento}`]
+    .filter(Boolean).join(', ');
+  partes.push(`CLIENTE: ${conhecido || 'ainda não identificado'}. Protocolo deste atendimento: ${atendimento.protocolo}.`
+    + (atendimento.setor_nome ? ` Setor atual: ${atendimento.setor_nome}.` : '')
+    + (atendimento.assunto ? ` Assunto: ${atendimento.assunto}.` : ''));
+
+  if (setores.length) {
+    partes.push('SETORES DO ESCRITÓRIO:\n' + setores.map((s) => `- id ${s.id}: ${s.nome}${s.descricao ? ` - ${s.descricao}` : ''}`).join('\n'));
+  }
+
+  const oQueFazer = [];
+  if (!contato?.nome && !contato?.empresa) oQueFazer.push('Descubra com naturalidade o nome do cliente e a empresa, e registre com identificar_cliente.');
+  if (c.triagem) oQueFazer.push('TRIAGEM: entenda o assunto e escolha o setor certo com definir_setor.');
+  if (c.responder) {
+    oQueFazer.push('DÚVIDAS: responda você mesmo quando a resposta estiver na BASE DE CONHECIMENTO abaixo. Depois de responder, pergunte se ajudou; se o cliente confirmar que está resolvido, use encerrar_atendimento.');
+  } else {
+    oQueFazer.push('Você NÃO responde dúvidas técnicas: depois de entender o pedido, transfira para um atendente.');
+  }
+  if (c.protocolo) oQueFazer.push('PROTOCOLO: quando o pedido precisar da equipe (guia, documento, alteração, problema), registre com registrar_protocolo e informe o número ao cliente, dizendo que a equipe vai dar retorno. Depois disso, transfira para o atendente.');
+  oQueFazer.push('Se o cliente pedir uma pessoa, ou você não souber responder com segurança, use transferir_para_atendente com um resumo da conversa.');
+  partes.push('O QUE FAZER:\n' + oQueFazer.map((t) => `- ${t}`).join('\n'));
+
+  if (c.responder) {
+    const base = setores.filter((s) => String(s.conhecimento || '').trim())
+      .map((s) => `### ${s.nome}\n${String(s.conhecimento).trim()}`).join('\n\n');
+    partes.push(`BASE DE CONHECIMENTO:\n${base || '(vazia - transfira as dúvidas para um atendente)'}`);
+  }
+
+  partes.push(`REGRAS:
+- Mensagens curtas, como no WhatsApp: no máximo 2 parágrafos pequenos, sem listas longas
+- Use no máximo um emoji por mensagem
+- Nunca invente informação, valores, prazos ou datas: se não estiver na base de conhecimento, transfira para um atendente
+- Nunca peça senhas, códigos de verificação ou dados de cartão
+- Formatação do WhatsApp: negrito com UM asterisco (*assim*); nunca use ** nem títulos com #`);
+  return partes.join('\n\n');
+}
+
+// Roda a IA para a mensagem do cliente. Devolve a resposta e as ações pedidas
+// pelas ferramentas; consultarProtocolos() vem de quem chama (banco).
+export async function responderCliente({ cfg, setores, contato, atendimento, escritorio, mensagem, imagens = [], consultarProtocolos }) {
+  const acoes = {};
+  const idsSetores = new Set(setores.map((s) => Number(s.id)));
+  const setorValido = (v) => (idsSetores.has(Number(v)) ? Number(v) : null);
+  const ctx = atendimento.ia_contexto || {};
+  const historico = Array.isArray(ctx.historico) ? ctx.historico : [];
+
+  const executar = async (nome, input) => {
+    if (nome === 'identificar_cliente') {
+      acoes.contato = { ...(acoes.contato || {}), ...limpar(input, ['nome', 'empresa', 'documento', 'email']) };
+      return { ok: true };
+    }
+    if (nome === 'definir_setor') {
+      const s = setorValido(input.setor_id);
+      if (!s) return { erro: 'Setor não encontrado. Use um id da lista de setores.' };
+      acoes.setorId = s;
+      if (input.assunto) acoes.assunto = String(input.assunto).slice(0, 200);
+      return { ok: true };
+    }
+    if (nome === 'registrar_protocolo') {
+      acoes.protocolo = {
+        assunto: String(input.assunto || '').slice(0, 200),
+        descricao: String(input.descricao || ''),
+        prioridade: ['baixa', 'normal', 'alta'].includes(input.prioridade) ? input.prioridade : 'normal',
+      };
+      const s = setorValido(input.setor_id);
+      if (s) acoes.setorId = s;
+      return { ok: true, protocolo: atendimento.protocolo };
+    }
+    if (nome === 'consultar_protocolos') {
+      return consultarProtocolos ? await consultarProtocolos() : [];
+    }
+    if (nome === 'transferir_para_atendente') {
+      acoes.transferir = { motivo: String(input.motivo || ''), resumo: String(input.resumo || '') };
+      const s = setorValido(input.setor_id);
+      if (s) acoes.setorId = s;
+      return { ok: true, aviso: 'Avise o cliente, em uma frase, que um atendente vai continuar a conversa.' };
+    }
+    if (nome === 'encerrar_atendimento') {
+      acoes.encerrar = { resumo: String(input.resumo || '') };
+      return { ok: true, aviso: 'Despeça-se do cliente em uma frase.' };
+    }
+    return { erro: `Ferramenta desconhecida: ${nome}` };
+  };
+
+  const resposta = await rodarIA(configIA(cfg), {
+    system: montarSistema({ cfg, setores, contato, atendimento, escritorio }),
+    historico,
+    mensagem,
+    imagens,
+    ferramentas: ferramentas(cfg, setores),
+    executar,
+    esforco: 'low',
+  });
+  const texto = paraWhatsApp(resposta);
+  const novoHistorico = [...historico, { role: 'user', content: mensagem }, { role: 'assistant', content: texto }].slice(-20);
+  return { resposta: texto, acoes, contexto: { ...ctx, historico: novoHistorico } };
+}
+
+function limpar(obj, campos) {
+  const out = {};
+  for (const k of campos) {
+    const v = String(obj?.[k] ?? '').trim();
+    if (v) out[k] = v.slice(0, 200);
+  }
+  return out;
+}
+
+// Painel do atendente: resumo da conversa e sugestão de resposta
+export async function resumirParaAtendente({ cfg, mensagens, atendimento }) {
+  const conversa = mensagens
+    .filter((m) => m.autor !== 'nota')
+    .map((m) => `${rotulo(m.autor)}: ${m.corpo}`)
+    .join('\n')
+    .slice(-30000);
+  const texto = await rodarIA(configIA(cfg), {
+    system: `Você ajuda atendentes de um escritório a continuar atendimentos de WhatsApp. Responda em português do Brasil, em texto simples.
+Formato exato:
+RESUMO: (2 a 4 frases: quem é o cliente, o que pediu, o que já foi feito)
+PENDENTE: (o que falta resolver, em uma frase)
+SUGESTÃO DE RESPOSTA: (a próxima mensagem que o atendente pode enviar ao cliente, curta e cordial)`,
+    historico: [],
+    mensagem: `Protocolo ${atendimento.protocolo}${atendimento.assunto ? ` - ${atendimento.assunto}` : ''}\n\nConversa:\n${conversa || '(sem mensagens)'}`,
+    esforco: 'medium',
+  });
+  return separarResumo(texto);
+}
+
+export function separarResumo(texto) {
+  const pegar = (rotuloAtual, proximos) => {
+    const re = new RegExp(`${rotuloAtual}\\s*:?\\s*([\\s\\S]*?)(?=${proximos.map((p) => `\\n\\s*${p}\\s*:`).join('|') || '$'}|$)`, 'i');
+    const m = String(texto).match(re);
+    return m ? m[1].trim() : '';
+  };
+  const resumo = pegar('RESUMO', ['PENDENTE', 'SUGEST[ÃA]O DE RESPOSTA']);
+  const pendente = pegar('PENDENTE', ['SUGEST[ÃA]O DE RESPOSTA']);
+  const sugestao = pegar('SUGEST[ÃA]O DE RESPOSTA', []);
+  return { resumo: resumo || String(texto).trim(), pendente, sugestao };
+}
+
+function rotulo(autor) {
+  return { cliente: 'Cliente', ia: 'Assistente', atendente: 'Atendente', sistema: 'Sistema' }[autor] || autor;
+}

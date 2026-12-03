@@ -1,0 +1,384 @@
+import express from 'express';
+import multer from 'multer';
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { q, um, todos } from './db.js';
+import { verificarBilhete } from './sso.js';
+import {
+  garantirUsuario, criarSessao, encerrarSessao, exigirLogin, exigirGestor, trocarEscritorio,
+} from './auth.js';
+import { lerConfig, salvarConfig, configParaTela, apagarChave } from './config.js';
+import { whatsapp, PASTA_UPLOADS } from './whatsapp.js';
+import { assinar, emitir } from './eventos.js';
+import * as atend from './atendimentos.js';
+import { relatorio, agora, linhasExportacao, paraCSV } from './relatorios.js';
+import { resumirParaAtendente, comportamentos } from './bot.js';
+import { configIA, rodarIA, MODELOS_PADRAO } from './ia.js';
+import { VERSAO, NOVIDADES } from './versao.js';
+
+const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 16 * 1024 * 1024 } });
+
+export const app = express();
+if (process.env.TRUST_PROXY === '1') app.set('trust proxy', 1);
+app.disable('x-powered-by');
+app.use(express.json({ limit: '1mb' }));
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  next();
+});
+
+// rotas assíncronas: erro vira JSON
+const r = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch((err) => {
+  console.error(`[http] ${req.method} ${req.path}:`, err?.message || err);
+  if (!res.headersSent) res.status(400).json({ erro: err?.message || 'Erro inesperado' });
+});
+
+app.get('/saude', (req, res) => res.json({ ok: true, versao: VERSAO }));
+
+// ---------------------------------------------------------------- login
+app.get('/sso', r(async (req, res) => {
+  const p = verificarBilhete(String(req.query.t || ''), process.env.SSO_SECRET);
+  if (!p) return res.status(401).send(paginaAviso('Link de acesso inválido ou expirado. Abra o Atendimento de novo pelo card do Hub.'));
+  let office = p.office || '';
+  let officeName = p.office_name || office;
+  if (p.global && !office && p.offices?.length) {
+    office = p.offices[0].id;
+    officeName = p.offices[0].name;
+  }
+  if (!office) return res.status(403).send(paginaAviso('Seu usuário do Hub não está ligado a um escritório.'));
+  const u = await garantirUsuario({ office, login: p.sub, nome: p.name, gestor: !!p.admin || !!p.global });
+  if (!u.ativo) return res.status(403).send(paginaAviso('Seu acesso ao Atendimento foi desativado por um gestor.'));
+  await q(
+    `INSERT INTO config (office, chave, valor) VALUES ($1, 'nome_escritorio', $2)
+       ON CONFLICT (office, chave) DO UPDATE SET valor = EXCLUDED.valor`,
+    [office, officeName]
+  );
+  await criarSessao(res, u, { global: !!p.global, offices: p.offices || [], office_name: officeName, hub: process.env.HUB_URL || '' });
+  res.redirect('/');
+}));
+
+// Entrada local para testes (só com DEV_LOGIN=1; nunca no servidor)
+if (process.env.DEV_LOGIN === '1') {
+  app.get('/dev-login', r(async (req, res) => {
+    const office = String(req.query.office || 'dev');
+    const u = await garantirUsuario({ office, login: String(req.query.u || 'dev'), nome: String(req.query.nome || 'Gestor Teste'), gestor: req.query.gestor !== '0' });
+    await criarSessao(res, u, { global: false, office_name: 'Escritório de teste' });
+    res.redirect('/');
+  }));
+}
+
+app.post('/api/sair', r(async (req, res) => {
+  await encerrarSessao(req, res);
+  res.json({ ok: true });
+}));
+
+// ---------------------------------------------------------------- tudo abaixo exige login
+const api = express.Router();
+api.use(exigirLogin);
+
+api.get('/eu', r(async (req, res) => {
+  const d = req.sessao.dados || {};
+  res.json({
+    usuario: req.usuario,
+    escritorio: { id: req.office, nome: d.office_name || req.office },
+    escritorios: d.global ? d.offices || [] : null,
+    hub: d.hub || '',
+    versao: VERSAO,
+    novidades: NOVIDADES,
+  });
+}));
+
+api.post('/escritorio', r(async (req, res) => {
+  await trocarEscritorio(req, res, String(req.body.office || ''));
+  res.json({ ok: true });
+}));
+
+api.get('/eventos', (req, res) => assinar(req.office, res));
+
+// ------------------------------------------------ atendimentos
+api.get('/atendimentos', r(async (req, res) => {
+  const { status = 'abertos', busca = '', setor, meus } = req.query;
+  const params = [req.office];
+  const cond = ['a.office = $1'];
+  if (status === 'abertos') cond.push("a.status <> 'finalizado'");
+  else if (['ia', 'fila', 'atendimento', 'finalizado'].includes(status)) cond.push(`a.status = '${status}'`);
+  if (meus === '1') { params.push(req.usuario.id); cond.push(`a.atendente_id = $${params.length}`); }
+  if (Number(setor)) { params.push(Number(setor)); cond.push(`a.setor_id = $${params.length}`); }
+  // atendente com setores definidos só vê os atendimentos desses setores (e os dele)
+  if (req.usuario.papel !== 'gestor' && req.usuario.setores.length) {
+    params.push(req.usuario.setores, req.usuario.id);
+    cond.push(`(a.setor_id = ANY($${params.length - 1}) OR a.setor_id IS NULL OR a.atendente_id = $${params.length})`);
+  }
+  if (busca) {
+    params.push(`%${String(busca).toLowerCase()}%`);
+    const p = `$${params.length}`;
+    cond.push(`(lower(COALESCE(c.nome,'')) LIKE ${p} OR lower(COALESCE(c.empresa,'')) LIKE ${p} OR a.telefone LIKE ${p} OR lower(a.protocolo) LIKE ${p} OR lower(COALESCE(a.assunto,'')) LIKE ${p})`);
+  }
+  const limite = status === 'finalizado' ? 200 : 500;
+  const lista = await todos(
+    `SELECT ${atend.CAMPOS_LISTA}
+       FROM atendimentos a
+       LEFT JOIN contatos c ON c.id = a.contato_id
+       LEFT JOIN setores s ON s.id = a.setor_id
+       LEFT JOIN usuarios u ON u.id = a.atendente_id
+       LEFT JOIN conexoes x ON x.id = a.conexao_id
+      WHERE ${cond.join(' AND ')}
+      ORDER BY a.ultima_mensagem_em DESC LIMIT ${limite}`,
+    params
+  );
+  res.json(lista);
+}));
+
+api.get('/atendimentos/:id', r(async (req, res) => {
+  const a = await atend.buscarAtendimento(req.office, Number(req.params.id));
+  if (!a) return res.status(404).json({ erro: 'Atendimento não encontrado.' });
+  const [mensagens, contato, anteriores] = await Promise.all([
+    atend.mensagensDo(req.office, a.id),
+    um('SELECT * FROM contatos WHERE id = $1', [a.contato_id]),
+    todos(`SELECT id, protocolo, status, assunto, criado_em, avaliacao FROM atendimentos
+            WHERE office = $1 AND telefone = $2 AND id <> $3 ORDER BY criado_em DESC LIMIT 10`, [req.office, a.telefone, a.id]),
+  ]);
+  res.json({ atendimento: a, mensagens, contato, anteriores });
+}));
+
+api.post('/atendimentos/:id/lido', r(async (req, res) => res.json(await atend.marcarLido(req.office, Number(req.params.id)))));
+api.post('/atendimentos/:id/assumir', r(async (req, res) => res.json(await atend.assumir(req.office, Number(req.params.id), req.usuario))));
+api.post('/atendimentos/:id/mensagem', r(async (req, res) => {
+  const texto = String(req.body.texto || '').trim();
+  if (!texto) throw new Error('Escreva a mensagem.');
+  res.json(await atend.responder(req.office, Number(req.params.id), req.usuario, texto));
+}));
+api.post('/atendimentos/:id/arquivo', upload.single('arquivo'), r(async (req, res) => {
+  if (!req.file) throw new Error('Escolha o arquivo.');
+  res.json(await atend.responderMidia(req.office, Number(req.params.id), req.usuario,
+    { buffer: req.file.buffer, mimetype: req.file.mimetype, nome: req.file.originalname }, String(req.body.legenda || '')));
+}));
+api.post('/atendimentos/:id/nota', r(async (req, res) => {
+  const texto = String(req.body.texto || '').trim();
+  if (!texto) throw new Error('Escreva a nota.');
+  res.json(await atend.nota(req.office, Number(req.params.id), req.usuario, texto));
+}));
+api.post('/atendimentos/:id/transferir', r(async (req, res) => {
+  res.json(await atend.transferir(req.office, Number(req.params.id), req.usuario, {
+    setorId: Number(req.body.setorId) || null, atendenteId: Number(req.body.atendenteId) || null, motivo: String(req.body.motivo || ''),
+  }));
+}));
+api.post('/atendimentos/:id/finalizar', r(async (req, res) => {
+  res.json(await atend.finalizar(req.office, Number(req.params.id), { usuario: req.usuario, enviarMensagem: req.body.silencioso !== true }));
+}));
+api.post('/atendimentos/:id/reabrir', r(async (req, res) => res.json(await atend.reabrir(req.office, Number(req.params.id), req.usuario))));
+api.post('/atendimentos/:id/assunto', r(async (req, res) => {
+  await q('UPDATE atendimentos SET assunto = $3, prioridade = COALESCE($4, prioridade) WHERE office = $1 AND id = $2',
+    [req.office, Number(req.params.id), String(req.body.assunto || '').slice(0, 200) || null, ['baixa', 'normal', 'alta'].includes(req.body.prioridade) ? req.body.prioridade : null]);
+  const a = await atend.buscarAtendimento(req.office, Number(req.params.id));
+  emitir(req.office, 'atendimento', a);
+  res.json(a);
+}));
+api.post('/atendimentos/:id/resumo', r(async (req, res) => {
+  const cfg = await lerConfig(req.office);
+  if (!comportamentos(cfg).resumo) throw new Error('O resumo da IA está desligado em Configurações > Assistente de IA.');
+  const a = await atend.buscarAtendimento(req.office, Number(req.params.id));
+  if (!a) throw new Error('Atendimento não encontrado.');
+  const mensagens = await atend.mensagensDo(req.office, a.id);
+  res.json(await resumirParaAtendente({ cfg, mensagens, atendimento: a }));
+}));
+api.post('/conversas', r(async (req, res) => {
+  res.json(await atend.iniciarConversa(req.office, req.usuario, {
+    conexaoId: Number(req.body.conexaoId), numero: req.body.numero, nome: String(req.body.nome || '').trim(), setorId: Number(req.body.setorId) || null,
+  }));
+}));
+
+// ------------------------------------------------ contatos
+api.get('/contatos', r(async (req, res) => {
+  const busca = `%${String(req.query.busca || '').toLowerCase()}%`;
+  res.json(await todos(
+    `SELECT c.*, (SELECT COUNT(*)::int FROM atendimentos a WHERE a.contato_id = c.id) AS atendimentos,
+            (SELECT MAX(criado_em) FROM atendimentos a WHERE a.contato_id = c.id) AS ultimo
+       FROM contatos c WHERE c.office = $1
+        AND (lower(COALESCE(c.nome,'')) LIKE $2 OR lower(COALESCE(c.empresa,'')) LIKE $2 OR c.telefone LIKE $2 OR COALESCE(c.documento,'') LIKE $2)
+      ORDER BY ultimo DESC NULLS LAST, c.nome LIMIT 500`,
+    [req.office, busca]
+  ));
+}));
+api.put('/contatos/:id', r(async (req, res) => {
+  const b = req.body || {};
+  const c = await um(
+    `UPDATE contatos SET nome = $3, empresa = $4, documento = $5, email = $6, observacoes = $7
+      WHERE office = $1 AND id = $2 RETURNING *`,
+    [req.office, Number(req.params.id), b.nome || null, b.empresa || null, b.documento || null, b.email || null, b.observacoes || '']
+  );
+  if (!c) throw new Error('Contato não encontrado.');
+  res.json(c);
+}));
+
+// ------------------------------------------------ cadastros (leitura para todos)
+api.get('/setores', r(async (req, res) => res.json(await todos('SELECT * FROM setores WHERE office = $1 ORDER BY ordem, nome', [req.office]))));
+api.get('/equipe', r(async (req, res) => res.json(await todos(
+  'SELECT id, login, nome, papel, setores, whatsapp, ativo, ultimo_acesso FROM usuarios WHERE office = $1 ORDER BY nome', [req.office]))));
+api.get('/respostas', r(async (req, res) => res.json(await todos('SELECT * FROM respostas_rapidas WHERE office = $1 ORDER BY atalho', [req.office]))));
+api.get('/conexoes', r(async (req, res) => {
+  const lista = await todos(
+    `SELECT x.*, s.nome AS setor_nome FROM conexoes x LEFT JOIN setores s ON s.id = x.setor_id WHERE x.office = $1 ORDER BY x.nome`, [req.office]);
+  res.json(lista.map((c) => { const st = whatsapp.estado(c.id); return { ...c, ...st, numero: st.numero || c.numero }; }));
+}));
+api.get('/agora', r(async (req, res) => res.json(await agora(req.office))));
+
+// ------------------------------------------------ só gestor
+const gestor = express.Router();
+gestor.use(exigirGestor);
+
+gestor.post('/setores', r(async (req, res) => {
+  const b = req.body || {};
+  if (!String(b.nome || '').trim()) throw new Error('Informe o nome do setor.');
+  res.json(await um(
+    `INSERT INTO setores (office, nome, descricao, conhecimento, cor, ordem) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+    [req.office, b.nome.trim(), b.descricao || '', b.conhecimento || '', b.cor || '#2563eb', Number(b.ordem) || 0]
+  ));
+}));
+gestor.put('/setores/:id', r(async (req, res) => {
+  const b = req.body || {};
+  const s = await um(
+    `UPDATE setores SET nome = $3, descricao = $4, conhecimento = $5, cor = $6, ordem = $7, ativo = $8
+      WHERE office = $1 AND id = $2 RETURNING *`,
+    [req.office, Number(req.params.id), String(b.nome || '').trim(), b.descricao || '', b.conhecimento || '', b.cor || '#2563eb', Number(b.ordem) || 0, b.ativo !== false]
+  );
+  if (!s) throw new Error('Setor não encontrado.');
+  res.json(s);
+}));
+gestor.delete('/setores/:id', r(async (req, res) => {
+  await q('DELETE FROM setores WHERE office = $1 AND id = $2', [req.office, Number(req.params.id)]);
+  res.json({ ok: true });
+}));
+
+gestor.put('/equipe/:id', r(async (req, res) => {
+  const b = req.body || {};
+  if (Number(req.params.id) === req.usuario.id && b.papel && b.papel !== 'gestor') throw new Error('Você não pode tirar o seu próprio acesso de gestor.');
+  const u = await um(
+    `UPDATE usuarios SET papel = $3, setores = $4, whatsapp = $5, ativo = $6 WHERE office = $1 AND id = $2
+     RETURNING id, login, nome, papel, setores, whatsapp, ativo`,
+    [req.office, Number(req.params.id), b.papel === 'gestor' ? 'gestor' : 'atendente',
+      (b.setores || []).map(Number).filter(Boolean), String(b.whatsapp || '').replace(/\D/g, '') || null, b.ativo !== false]
+  );
+  if (!u) throw new Error('Usuário não encontrado.');
+  if (!u.ativo) await q('DELETE FROM sessoes WHERE usuario_id = $1', [u.id]);
+  res.json(u);
+}));
+
+gestor.post('/respostas', r(async (req, res) => {
+  const b = req.body || {};
+  if (!String(b.atalho || '').trim() || !String(b.texto || '').trim()) throw new Error('Informe o atalho e o texto.');
+  res.json(await um('INSERT INTO respostas_rapidas (office, atalho, texto) VALUES ($1, $2, $3) RETURNING *',
+    [req.office, b.atalho.trim().replace(/^\//, ''), b.texto.trim()]));
+}));
+gestor.put('/respostas/:id', r(async (req, res) => {
+  const b = req.body || {};
+  res.json(await um('UPDATE respostas_rapidas SET atalho = $3, texto = $4 WHERE office = $1 AND id = $2 RETURNING *',
+    [req.office, Number(req.params.id), String(b.atalho || '').trim().replace(/^\//, ''), String(b.texto || '').trim()]));
+}));
+gestor.delete('/respostas/:id', r(async (req, res) => {
+  await q('DELETE FROM respostas_rapidas WHERE office = $1 AND id = $2', [req.office, Number(req.params.id)]);
+  res.json({ ok: true });
+}));
+
+gestor.post('/conexoes', r(async (req, res) => {
+  const b = req.body || {};
+  if (!String(b.nome || '').trim()) throw new Error('Dê um nome para a conexão (ex.: "Fiscal").');
+  res.json(await um('INSERT INTO conexoes (office, nome, setor_id, ia_ativa) VALUES ($1, $2, $3, $4) RETURNING *',
+    [req.office, b.nome.trim(), Number(b.setorId) || null, b.iaAtiva !== false]));
+}));
+gestor.put('/conexoes/:id', r(async (req, res) => {
+  const b = req.body || {};
+  const c = await um('UPDATE conexoes SET nome = $3, setor_id = $4, ia_ativa = $5 WHERE office = $1 AND id = $2 RETURNING *',
+    [req.office, Number(req.params.id), String(b.nome || '').trim(), Number(b.setorId) || null, b.iaAtiva !== false]);
+  if (!c) throw new Error('Conexão não encontrada.');
+  res.json(c);
+}));
+async function conexaoDoEscritorio(req) {
+  const c = await um('SELECT * FROM conexoes WHERE office = $1 AND id = $2', [req.office, Number(req.params.id)]);
+  if (!c) throw new Error('Conexão não encontrada.');
+  return c;
+}
+gestor.post('/conexoes/:id/conectar', r(async (req, res) => {
+  const c = await conexaoDoEscritorio(req);
+  res.json(await whatsapp.conectar(c.id, c.office));
+}));
+gestor.post('/conexoes/:id/desconectar', r(async (req, res) => {
+  const c = await conexaoDoEscritorio(req);
+  await whatsapp.desconectar(c.id, true);
+  await q('UPDATE conexoes SET numero = NULL WHERE id = $1', [c.id]);
+  res.json({ ok: true });
+}));
+gestor.delete('/conexoes/:id', r(async (req, res) => {
+  const c = await conexaoDoEscritorio(req);
+  await whatsapp.remover(c.id);
+  await q('DELETE FROM conexoes WHERE id = $1', [c.id]);
+  res.json({ ok: true });
+}));
+
+gestor.get('/config', r(async (req, res) => {
+  const cfg = configParaTela(await lerConfig(req.office));
+  res.json({ ...cfg, modelos_padrao: MODELOS_PADRAO, chave_ambiente: !!process.env.ANTHROPIC_API_KEY });
+}));
+gestor.put('/config', r(async (req, res) => {
+  await salvarConfig(req.office, req.body || {});
+  res.json(configParaTela(await lerConfig(req.office)));
+}));
+gestor.delete('/config/chave/:chave', r(async (req, res) => {
+  await apagarChave(req.office, req.params.chave);
+  res.json({ ok: true });
+}));
+// testa a IA com uma pergunta (mostra a resposta na tela, nada vai para o WhatsApp)
+gestor.post('/config/testar-ia', r(async (req, res) => {
+  const cfg = await lerConfig(req.office);
+  const conf = configIA(cfg);
+  if (!conf.chave) throw new Error('Cadastre a chave de API do provedor escolhido.');
+  const resposta = await rodarIA(conf, {
+    system: `${String(cfg.ia_persona || '').trim()}\n\nResponda em uma frase curta.`,
+    historico: [],
+    mensagem: String(req.body.pergunta || 'Diga olá e se apresente.'),
+  });
+  res.json({ resposta, provedor: conf.provedor, modelo: conf.modelo });
+}));
+
+gestor.get('/relatorios', r(async (req, res) => res.json(await relatorio(req.office, req.query))));
+gestor.get('/relatorios/exportar', r(async (req, res) => {
+  const linhas = await linhasExportacao(req.office, req.query);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="atendimentos_${req.query.de || ''}_${req.query.ate || ''}.csv"`);
+  res.send(paraCSV(linhas));
+}));
+
+api.use(gestor);
+app.use('/api', api);
+
+// mídia das conversas: só para quem está logado
+app.get('/midia/:arquivo', exigirLogin, (req, res) => {
+  const nome = path.basename(req.params.arquivo);
+  const arquivo = path.join(PASTA_UPLOADS, nome);
+  if (!fs.existsSync(arquivo)) return res.status(404).end();
+  res.sendFile(arquivo, { headers: { 'Cache-Control': 'private, max-age=86400' } });
+});
+
+// tela (SPA)
+app.use(express.static(path.join(RAIZ, 'public'), { index: false, maxAge: 0 }));
+app.get('*', (req, res) => {
+  if (req.path.startsWith('/api/')) return res.status(404).json({ erro: 'Rota não encontrada' });
+  res.sendFile(path.join(RAIZ, 'public', 'index.html'));
+});
+
+function paginaAviso(texto) {
+  const hub = process.env.HUB_URL || '';
+  return `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Atendimento</title><body style="font-family:system-ui;display:grid;place-items:center;min-height:100vh;margin:0;background:#f5f7fb;color:#0f172a">
+<div style="max-width:420px;padding:32px;background:#fff;border-radius:16px;box-shadow:0 10px 30px rgba(15,23,42,.08);text-align:center">
+<h1 style="font-size:20px;margin:0 0 12px">Atendimento</h1><p style="color:#475569;line-height:1.5">${texto.replace(/</g, '&lt;')}</p>
+${hub ? `<a href="${hub}" style="display:inline-block;margin-top:12px;color:#2563eb">Voltar ao Hub</a>` : ''}</div></body></html>`;
+}
+
+// Liga o WhatsApp aos atendimentos
+whatsapp.handler = (ev) => atend.receberMensagem(ev).catch((e) => console.error('[atend] erro ao receber mensagem:', e));
+whatsapp.aoMudar = (office, dados) => emitir(office, 'conexao', dados);
+whatsapp.aoConectar = (c, numero) => q('UPDATE conexoes SET numero = $2 WHERE id = $1', [c.id, numero]).catch(() => {});

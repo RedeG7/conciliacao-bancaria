@@ -1,0 +1,211 @@
+// Banco do Atendimento: um banco próprio ("atendimento") no mesmo Postgres do
+// Hub. Na primeira subida o banco e as tabelas são criados sozinhos.
+// Todas as tabelas levam o escritório do Hub ("office") e toda consulta filtra
+// por ele.
+import pg from 'pg';
+
+export const pool = new pg.Pool({
+  connectionString: process.env.DATABASE_URL,
+  max: 10,
+});
+
+pool.on('error', (err) => console.error('[db] erro numa conexão ociosa:', err.message));
+
+export const q = (sql, params) => pool.query(sql, params);
+
+export async function um(sql, params) {
+  const r = await pool.query(sql, params);
+  return r.rows[0] || null;
+}
+
+export async function todos(sql, params) {
+  const r = await pool.query(sql, params);
+  return r.rows;
+}
+
+// Cria o banco do DATABASE_URL se ele ainda não existir (o container "db" só
+// cria o banco do Hub). Usa o mesmo usuário conectado ao banco "postgres".
+export async function garantirBanco(url = process.env.DATABASE_URL) {
+  if (!url) throw new Error('DATABASE_URL não definida');
+  const alvo = new URL(url);
+  const nome = decodeURIComponent(alvo.pathname.replace(/^\//, ''));
+  if (!/^[a-z_][a-z0-9_]*$/.test(nome)) throw new Error(`Nome de banco inválido: ${nome}`);
+  const admin = new URL(url);
+  admin.pathname = '/postgres';
+  for (let tentativa = 1; ; tentativa++) {
+    const c = new pg.Client({ connectionString: admin.toString() });
+    try {
+      await c.connect();
+      const r = await c.query('SELECT 1 FROM pg_database WHERE datname = $1', [nome]);
+      if (r.rowCount === 0) {
+        await c.query(`CREATE DATABASE "${nome}"`);
+        console.log(`[db] banco ${nome} criado`);
+      }
+      await c.end();
+      return;
+    } catch (err) {
+      await c.end().catch(() => {});
+      if (tentativa >= 15) throw err;
+      console.log(`[db] Postgres ainda não respondeu (tentativa ${tentativa}), aguardando...`);
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+}
+
+const ESQUEMA = `
+CREATE TABLE IF NOT EXISTS usuarios (
+  id SERIAL PRIMARY KEY,
+  office TEXT NOT NULL,
+  login TEXT NOT NULL,
+  nome TEXT NOT NULL,
+  papel TEXT NOT NULL DEFAULT 'atendente',      -- gestor | atendente
+  setores INTEGER[] NOT NULL DEFAULT '{}',      -- vazio = todos os setores
+  whatsapp TEXT,
+  ativo BOOLEAN NOT NULL DEFAULT TRUE,
+  ultimo_acesso TIMESTAMPTZ,
+  criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (office, login)
+);
+
+CREATE TABLE IF NOT EXISTS sessoes (
+  token TEXT PRIMARY KEY,
+  usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+  office TEXT NOT NULL,
+  dados JSONB NOT NULL DEFAULT '{}',
+  expira_em TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS config (
+  office TEXT NOT NULL,
+  chave TEXT NOT NULL,
+  valor TEXT,
+  PRIMARY KEY (office, chave)
+);
+
+CREATE TABLE IF NOT EXISTS setores (
+  id SERIAL PRIMARY KEY,
+  office TEXT NOT NULL,
+  nome TEXT NOT NULL,
+  descricao TEXT NOT NULL DEFAULT '',
+  conhecimento TEXT NOT NULL DEFAULT '',        -- base de conhecimento usada pela IA
+  cor TEXT NOT NULL DEFAULT '#2563eb',
+  ordem INTEGER NOT NULL DEFAULT 0,
+  ativo BOOLEAN NOT NULL DEFAULT TRUE,
+  criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS conexoes (
+  id SERIAL PRIMARY KEY,
+  office TEXT NOT NULL,
+  nome TEXT NOT NULL,
+  setor_id INTEGER REFERENCES setores(id) ON DELETE SET NULL,
+  numero TEXT,
+  ia_ativa BOOLEAN NOT NULL DEFAULT TRUE,
+  ativa BOOLEAN NOT NULL DEFAULT TRUE,
+  criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS contatos (
+  id SERIAL PRIMARY KEY,
+  office TEXT NOT NULL,
+  telefone TEXT NOT NULL,                       -- chave do WhatsApp (só dígitos ou id@lid)
+  nome TEXT,
+  empresa TEXT,
+  documento TEXT,                               -- CNPJ/CPF
+  email TEXT,
+  observacoes TEXT NOT NULL DEFAULT '',
+  criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (office, telefone)
+);
+
+CREATE TABLE IF NOT EXISTS atendimentos (
+  id SERIAL PRIMARY KEY,
+  office TEXT NOT NULL,
+  protocolo TEXT NOT NULL,
+  conexao_id INTEGER REFERENCES conexoes(id) ON DELETE SET NULL,
+  contato_id INTEGER REFERENCES contatos(id) ON DELETE SET NULL,
+  telefone TEXT NOT NULL,
+  setor_id INTEGER REFERENCES setores(id) ON DELETE SET NULL,
+  atendente_id INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'fila',          -- ia | fila | atendimento | finalizado
+  assunto TEXT,
+  resumo TEXT,
+  prioridade TEXT NOT NULL DEFAULT 'normal',    -- baixa | normal | alta
+  protocolo_registrado BOOLEAN NOT NULL DEFAULT FALSE,
+  resolvido_por_ia BOOLEAN NOT NULL DEFAULT FALSE,
+  ia_contexto JSONB NOT NULL DEFAULT '{}',
+  nao_lidas INTEGER NOT NULL DEFAULT 0,
+  criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  fila_em TIMESTAMPTZ,
+  assumido_em TIMESTAMPTZ,
+  primeira_resposta_em TIMESTAMPTZ,
+  ultima_mensagem_em TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  finalizado_em TIMESTAMPTZ,
+  avaliacao INTEGER,
+  avaliacao_pedida_em TIMESTAMPTZ,
+  UNIQUE (office, protocolo)
+);
+CREATE INDEX IF NOT EXISTS atendimentos_office_status ON atendimentos (office, status, ultima_mensagem_em DESC);
+CREATE INDEX IF NOT EXISTS atendimentos_conexao_tel ON atendimentos (conexao_id, telefone, criado_em DESC);
+CREATE INDEX IF NOT EXISTS atendimentos_office_criado ON atendimentos (office, criado_em);
+
+CREATE TABLE IF NOT EXISTS mensagens (
+  id SERIAL PRIMARY KEY,
+  atendimento_id INTEGER NOT NULL REFERENCES atendimentos(id) ON DELETE CASCADE,
+  office TEXT NOT NULL,
+  conexao_id INTEGER,
+  wa_id TEXT,
+  autor TEXT NOT NULL,                          -- cliente | ia | atendente | sistema | nota
+  autor_id INTEGER,
+  autor_nome TEXT,
+  corpo TEXT NOT NULL DEFAULT '',
+  midia_url TEXT,
+  midia_tipo TEXT,                              -- imagem | audio | documento
+  criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS mensagens_atendimento ON mensagens (atendimento_id, criado_em);
+CREATE UNIQUE INDEX IF NOT EXISTS mensagens_wa ON mensagens (conexao_id, wa_id) WHERE wa_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS respostas_rapidas (
+  id SERIAL PRIMARY KEY,
+  office TEXT NOT NULL,
+  atalho TEXT NOT NULL,
+  texto TEXT NOT NULL,
+  criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS protocolo_seq (
+  office TEXT NOT NULL,
+  dia TEXT NOT NULL,
+  ultimo INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (office, dia)
+);
+`;
+
+export async function migrar() {
+  await pool.query(ESQUEMA);
+}
+
+// Protocolo do atendimento: AAAAMMDD-0001 (sequência por escritório e dia)
+export async function novoProtocolo(office, agora = new Date()) {
+  const dia = diaLocal(agora);
+  const r = await pool.query(
+    `INSERT INTO protocolo_seq (office, dia, ultimo) VALUES ($1, $2, 1)
+       ON CONFLICT (office, dia) DO UPDATE SET ultimo = protocolo_seq.ultimo + 1
+     RETURNING ultimo`,
+    [office, dia]
+  );
+  return formatarProtocolo(dia, r.rows[0].ultimo);
+}
+
+export function formatarProtocolo(dia, n) {
+  return `${dia}-${String(n).padStart(4, '0')}`;
+}
+
+// Data no fuso de Brasília (o servidor roda em UTC)
+export function diaLocal(d = new Date()) {
+  const p = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(d);
+  return p.replace(/-/g, '');
+}

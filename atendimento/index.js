@@ -1,0 +1,18 @@
+// Sistema de Atendimento (atendimento.redeg7.com): prepara o banco, sobe o
+// servidor e reconecta as conexões de WhatsApp que já leram o QR Code.
+import { garantirBanco, migrar, todos } from './src/db.js';
+import { app } from './src/server.js';
+import { whatsapp } from './src/whatsapp.js';
+import { VERSAO } from './src/versao.js';
+
+process.removeAllListeners('warning');
+process.on('unhandledRejection', (e) => console.error('[processo] promessa rejeitada:', e));
+
+const PORT = Number(process.env.PORT || 3000);
+
+await garantirBanco();
+await migrar();
+app.listen(PORT, () => console.log(`Atendimento ${VERSAO} rodando em http://localhost:${PORT}`));
+
+const conexoes = await todos('SELECT id, office FROM conexoes WHERE ativa');
+await whatsapp.restaurar(conexoes);

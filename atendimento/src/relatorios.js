@@ -1,0 +1,196 @@
+// Relatórios de atendimento. Período pela data de abertura, no fuso de Brasília.
+//   TME  - tempo médio de espera na fila (entrou na fila -> uma pessoa assumiu)
+//   TPR  - tempo até a primeira resposta de uma pessoa
+//   TMA  - tempo médio de atendimento (assumiu -> finalizou)
+//   CSAT - nota média dada pelos clientes (1 a 5) e % de notas 4 e 5
+import { todos, um } from './db.js';
+
+const TZ = 'America/Sao_Paulo';
+// No SQL, fuso fixo de Brasília (sem horário de verão desde 2019): não depende
+// da tabela de fusos do Postgres.
+const TZ_SQL = "INTERVAL '-03:00'";
+const min = (a, b) => `EXTRACT(EPOCH FROM (${b} - ${a})) / 60.0`;
+
+export function filtros(office, f = {}) {
+  const hoje = new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date());
+  const valida = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(d || '') ? d : null);
+  const ate = valida(f.ate) || hoje;
+  const de = valida(f.de) || (() => {
+    const d = new Date(`${ate}T12:00:00Z`);
+    d.setUTCDate(d.getUTCDate() - 29);
+    return d.toISOString().slice(0, 10);
+  })();
+  const params = [office, de, ate];
+  const cond = [
+    'a.office = $1',
+    `a.criado_em >= ($2::date)::timestamp AT TIME ZONE ${TZ_SQL}`,
+    `a.criado_em < ($3::date + 1)::timestamp AT TIME ZONE ${TZ_SQL}`,
+  ];
+  for (const [campo, coluna] of [['setor', 'a.setor_id'], ['atendente', 'a.atendente_id'], ['conexao', 'a.conexao_id']]) {
+    const v = Number(f[campo]);
+    if (v) {
+      params.push(v);
+      cond.push(`${coluna} = $${params.length}`);
+    }
+  }
+  return { de, ate, params, where: cond.join(' AND ') };
+}
+
+export async function relatorio(office, f = {}) {
+  const { de, ate, params, where } = filtros(office, f);
+  const base = `FROM atendimentos a WHERE ${where}`;
+
+  const resumo = await um(
+    `SELECT COUNT(*)::int AS total,
+            COUNT(*) FILTER (WHERE status = 'finalizado')::int AS finalizados,
+            COUNT(*) FILTER (WHERE status <> 'finalizado')::int AS abertos,
+            COUNT(*) FILTER (WHERE resolvido_por_ia)::int AS resolvidos_ia,
+            COUNT(*) FILTER (WHERE fila_em IS NOT NULL OR status IN ('fila','atendimento'))::int AS passaram_fila,
+            COUNT(*) FILTER (WHERE protocolo_registrado)::int AS protocolos,
+            COUNT(DISTINCT telefone)::int AS contatos,
+            AVG(${min('fila_em', 'assumido_em')}) FILTER (WHERE assumido_em >= fila_em) AS tme,
+            AVG(${min('COALESCE(fila_em, criado_em)', 'primeira_resposta_em')}) FILTER (WHERE primeira_resposta_em IS NOT NULL) AS tpr,
+            AVG(${min('assumido_em', 'finalizado_em')}) FILTER (WHERE finalizado_em >= assumido_em) AS tma,
+            AVG(avaliacao)::float AS csat,
+            COUNT(avaliacao)::int AS avaliados,
+            COUNT(*) FILTER (WHERE avaliacao >= 4)::int AS satisfeitos
+       ${base}`,
+    params
+  );
+
+  const porDia = await todos(
+    `SELECT to_char(a.criado_em AT TIME ZONE ${TZ_SQL}, 'YYYY-MM-DD') AS dia,
+            COUNT(*)::int AS total,
+            COUNT(*) FILTER (WHERE resolvido_por_ia)::int AS ia
+       ${base} GROUP BY 1 ORDER BY 1`,
+    params
+  );
+
+  const porSetor = await todos(
+    `SELECT COALESCE(s.nome, 'Sem setor') AS nome, s.cor, COUNT(*)::int AS total,
+            AVG(${min('a.fila_em', 'a.assumido_em')}) FILTER (WHERE a.assumido_em >= a.fila_em) AS tme,
+            AVG(${min('a.assumido_em', 'a.finalizado_em')}) FILTER (WHERE a.finalizado_em >= a.assumido_em) AS tma,
+            AVG(a.avaliacao)::float AS csat
+       FROM atendimentos a LEFT JOIN setores s ON s.id = a.setor_id
+      WHERE ${where} GROUP BY s.nome, s.cor ORDER BY total DESC`,
+    params
+  );
+
+  const porAtendente = await todos(
+    `SELECT COALESCE(u.nome, CASE WHEN a.resolvido_por_ia THEN 'Assistente de IA' ELSE 'Sem atendente' END) AS nome,
+            COUNT(*)::int AS total,
+            COUNT(*) FILTER (WHERE a.status = 'finalizado')::int AS finalizados,
+            AVG(${min('a.fila_em', 'a.assumido_em')}) FILTER (WHERE a.assumido_em >= a.fila_em) AS tme,
+            AVG(${min('a.assumido_em', 'a.finalizado_em')}) FILTER (WHERE a.finalizado_em >= a.assumido_em) AS tma,
+            AVG(a.avaliacao)::float AS csat,
+            COUNT(a.avaliacao)::int AS avaliados
+       FROM atendimentos a LEFT JOIN usuarios u ON u.id = a.atendente_id
+      WHERE ${where} GROUP BY 1 ORDER BY total DESC`,
+    params
+  );
+
+  const porConexao = await todos(
+    `SELECT COALESCE(x.nome, 'Conexão removida') AS nome, COUNT(*)::int AS total
+       FROM atendimentos a LEFT JOIN conexoes x ON x.id = a.conexao_id
+      WHERE ${where} GROUP BY 1 ORDER BY total DESC`,
+    params
+  );
+
+  // horários de pico: dia da semana (0 = domingo) x hora
+  const mapaCalor = await todos(
+    `SELECT EXTRACT(DOW FROM a.criado_em AT TIME ZONE ${TZ_SQL})::int AS dow,
+            EXTRACT(HOUR FROM a.criado_em AT TIME ZONE ${TZ_SQL})::int AS hora,
+            COUNT(*)::int AS total
+       ${base} GROUP BY 1, 2`,
+    params
+  );
+
+  const notas = await todos(
+    `SELECT avaliacao AS nota, COUNT(*)::int AS total ${base} AND avaliacao IS NOT NULL GROUP BY 1 ORDER BY 1`,
+    params
+  );
+
+  return {
+    periodo: { de, ate },
+    resumo: {
+      ...resumo,
+      taxa_ia: resumo.total ? resumo.resolvidos_ia / resumo.total : null,
+      taxa_satisfacao: resumo.avaliados ? resumo.satisfeitos / resumo.avaliados : null,
+      tme: num(resumo.tme), tpr: num(resumo.tpr), tma: num(resumo.tma),
+    },
+    porDia: completarDias(porDia, de, ate),
+    porSetor: porSetor.map(numeros),
+    porAtendente: porAtendente.map(numeros),
+    porConexao,
+    mapaCalor,
+    notas,
+  };
+}
+
+// Situação agora (não depende do período)
+export async function agora(office) {
+  return um(
+    `SELECT COUNT(*) FILTER (WHERE status = 'ia')::int AS com_ia,
+            COUNT(*) FILTER (WHERE status = 'fila')::int AS na_fila,
+            COUNT(*) FILTER (WHERE status = 'atendimento')::int AS em_atendimento,
+            MAX(${min('fila_em', 'NOW()')}) FILTER (WHERE status = 'fila') AS maior_espera,
+            COUNT(*) FILTER (WHERE status = 'finalizado' AND finalizado_em >= date_trunc('day', NOW() AT TIME ZONE ${TZ_SQL}) AT TIME ZONE ${TZ_SQL})::int AS finalizados_hoje
+       FROM atendimentos WHERE office = $1`,
+    [office]
+  );
+}
+
+// Linhas para exportar (CSV)
+export async function linhasExportacao(office, f = {}) {
+  const { params, where } = filtros(office, f);
+  return todos(
+    `SELECT a.protocolo, to_char(a.criado_em AT TIME ZONE ${TZ_SQL}, 'DD/MM/YYYY HH24:MI') AS aberto_em,
+            a.status, COALESCE(c.nome, '') AS contato, COALESCE(c.empresa, '') AS empresa, a.telefone,
+            COALESCE(s.nome, '') AS setor, COALESCE(u.nome, '') AS atendente, COALESCE(x.nome, '') AS conexao,
+            COALESCE(a.assunto, '') AS assunto,
+            ROUND((${min('a.fila_em', 'a.assumido_em')})::numeric, 1) AS espera_min,
+            ROUND((${min('a.assumido_em', 'a.finalizado_em')})::numeric, 1) AS atendimento_min,
+            CASE WHEN a.resolvido_por_ia THEN 'sim' ELSE 'não' END AS resolvido_ia,
+            a.avaliacao,
+            to_char(a.finalizado_em AT TIME ZONE ${TZ_SQL}, 'DD/MM/YYYY HH24:MI') AS finalizado_em
+       FROM atendimentos a
+       LEFT JOIN contatos c ON c.id = a.contato_id
+       LEFT JOIN setores s ON s.id = a.setor_id
+       LEFT JOIN usuarios u ON u.id = a.atendente_id
+       LEFT JOIN conexoes x ON x.id = a.conexao_id
+      WHERE ${where} ORDER BY a.criado_em`,
+    params
+  );
+}
+
+export function paraCSV(linhas) {
+  if (!linhas.length) return '﻿sem dados\n';
+  const cols = Object.keys(linhas[0]);
+  const esc = (v) => {
+    const s = v == null ? '' : String(v);
+    return /[;"\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  return '﻿' + [cols.join(';'), ...linhas.map((l) => cols.map((c) => esc(l[c])).join(';'))].join('\n') + '\n';
+}
+
+function num(v) {
+  return v == null ? null : Number(v);
+}
+
+function numeros(l) {
+  return { ...l, tme: num(l.tme), tma: num(l.tma), csat: num(l.csat) };
+}
+
+// Dias sem atendimento aparecem com zero no gráfico
+export function completarDias(linhas, de, ate) {
+  const mapa = new Map(linhas.map((l) => [l.dia, l]));
+  const out = [];
+  const d = new Date(`${de}T12:00:00Z`);
+  const fim = new Date(`${ate}T12:00:00Z`);
+  for (let i = 0; d <= fim && i < 400; i++) {
+    const dia = d.toISOString().slice(0, 10);
+    out.push(mapa.get(dia) || { dia, total: 0, ia: 0 });
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  return out;
+}

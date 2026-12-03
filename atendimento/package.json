@@ -1,0 +1,26 @@
+{
+  "name": "atendimento",
+  "version": "1.0.0",
+  "description": "Sistema de Atendimento (RedeG7) - WhatsApp com várias conexões, IA configurável, setores, filas e relatórios",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.106.0",
+    "@hapi/boom": "^10.0.1",
+    "@whiskeysockets/baileys": "^7.0.0-rc.9",
+    "express": "^4.21.2",
+    "multer": "^2.0.2",
+    "openai": "^4.91.1",
+    "pg": "^8.14.1",
+    "pino": "^10.3.0",
+    "qrcode": "^1.5.4"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "private": true
+}

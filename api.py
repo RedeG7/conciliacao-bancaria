@@ -824,6 +824,28 @@ def sso_rh(sessao_token: Optional[str] = Cookie(None)):
 
 
 # ---------------------------------------------------------------------------
+# Login unico no Sistema de Atendimento (atendimento.redeg7.com, pasta atendimento/)
+# ---------------------------------------------------------------------------
+# Mesmo bilhete do RH, com segredo proprio (ATENDIMENTO_SSO_SECRET), conferido
+# em atendimento/src/sso.js. Administrador do escritorio no Hub entra como
+# gestor; os demais como atendente.
+
+@app.get("/api/sso/atendimento")
+def sso_atendimento(sessao_token: Optional[str] = Cookie(None)):
+    dominio = os.environ.get("DOMINIO_ATENDIMENTO", "")
+    segredo = os.environ.get("ATENDIMENTO_SSO_SECRET", "")
+    if not dominio or not segredo:
+        return HTMLResponse("Acesso ao Atendimento ainda não configurado no servidor.", status_code=503)
+    dados = auth.validar_sessao(sessao_token or "")
+    if not dados:
+        return RedirectResponse("/", status_code=302)
+    if not _app_permitido(dados, "atendimento"):
+        return HTMLResponse("Seu usuário não tem acesso ao Atendimento.", status_code=403)
+    auth.registrar_acesso(dados["usuario"], dados.get("escritorio_id"), "Atendimento")
+    return RedirectResponse(f"https://{dominio}/sso?t={_bilhete_sso(dados, segredo)}", status_code=302)
+
+
+# ---------------------------------------------------------------------------
 # Login unico no WhatsApp Disparos (autoenviopro.com.br, pasta whatsapp/)
 # ---------------------------------------------------------------------------
 # Mesmo bilhete do Marketing, com segredo proprio (WHATSAPP_SSO_SECRET),
