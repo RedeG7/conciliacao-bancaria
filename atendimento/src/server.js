@@ -182,6 +182,7 @@ api.post('/atendimentos/:id/resumo', r(async (req, res) => {
   if (!comportamentos(cfg).resumo) throw new Error('O resumo da IA está desligado em Configurações > Assistente de IA.');
   const a = await atend.buscarAtendimento(req.office, Number(req.params.id));
   if (!a) throw new Error('Atendimento não encontrado.');
+  if (a.grupo) throw new Error('Conversas de grupo não usam a assistente de IA.');
   const mensagens = await atend.mensagensDo(req.office, a.id);
   res.json(await resumirParaAtendente({ cfg, mensagens, atendimento: a }));
 }));
@@ -253,14 +254,37 @@ gestor.delete('/setores/:id', r(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// Cadastro de colaborador antes do primeiro acesso: o login tem que ser o mesmo
+// usuário do Hub (no primeiro acesso pelo card a pessoa já entra com este cadastro)
+gestor.post('/equipe', r(async (req, res) => {
+  const b = req.body || {};
+  const login = String(b.login || '').trim();
+  const nome = String(b.nome || '').trim();
+  if (!login || !nome) throw new Error('Informe o usuário do Hub e o nome.');
+  const existe = await um('SELECT id FROM usuarios WHERE office = $1 AND login = $2', [req.office, login]);
+  if (existe) throw new Error('Já existe alguém com este usuário na equipe.');
+  res.json(await um(
+    `INSERT INTO usuarios (office, login, nome, papel, setores, whatsapp) VALUES ($1, $2, $3, $4, $5, $6)
+     RETURNING id, login, nome, papel, setores, whatsapp, ativo, ultimo_acesso`,
+    [req.office, login, nome, b.papel === 'gestor' ? 'gestor' : 'atendente',
+      (b.setores || []).map(Number).filter(Boolean), String(b.whatsapp || '').replace(/\D/g, '') || null]
+  ));
+}));
+gestor.delete('/equipe/:id', r(async (req, res) => {
+  const u = await um('SELECT * FROM usuarios WHERE office = $1 AND id = $2', [req.office, Number(req.params.id)]);
+  if (!u) throw new Error('Usuário não encontrado.');
+  if (u.ultimo_acesso) throw new Error('Esta pessoa já usou o sistema: desative o acesso em vez de excluir (o histórico continua com o nome dela).');
+  await q('DELETE FROM usuarios WHERE id = $1', [u.id]);
+  res.json({ ok: true });
+}));
 gestor.put('/equipe/:id', r(async (req, res) => {
   const b = req.body || {};
   if (Number(req.params.id) === req.usuario.id && b.papel && b.papel !== 'gestor') throw new Error('Você não pode tirar o seu próprio acesso de gestor.');
   const u = await um(
-    `UPDATE usuarios SET papel = $3, setores = $4, whatsapp = $5, ativo = $6 WHERE office = $1 AND id = $2
+    `UPDATE usuarios SET papel = $3, setores = $4, whatsapp = $5, ativo = $6, nome = COALESCE(NULLIF($7, ''), nome) WHERE office = $1 AND id = $2
      RETURNING id, login, nome, papel, setores, whatsapp, ativo`,
     [req.office, Number(req.params.id), b.papel === 'gestor' ? 'gestor' : 'atendente',
-      (b.setores || []).map(Number).filter(Boolean), String(b.whatsapp || '').replace(/\D/g, '') || null, b.ativo !== false]
+      (b.setores || []).map(Number).filter(Boolean), String(b.whatsapp || '').replace(/\D/g, '') || null, b.ativo !== false, String(b.nome || '').trim()]
   );
   if (!u) throw new Error('Usuário não encontrado.');
   if (!u.ativo) await q('DELETE FROM sessoes WHERE usuario_id = $1', [u.id]);
@@ -286,14 +310,17 @@ gestor.delete('/respostas/:id', r(async (req, res) => {
 gestor.post('/conexoes', r(async (req, res) => {
   const b = req.body || {};
   if (!String(b.nome || '').trim()) throw new Error('Dê um nome para a conexão (ex.: "Fiscal").');
-  res.json(await um('INSERT INTO conexoes (office, nome, setor_id, ia_ativa) VALUES ($1, $2, $3, $4) RETURNING *',
-    [req.office, b.nome.trim(), Number(b.setorId) || null, b.iaAtiva !== false]));
+  const c = await um('INSERT INTO conexoes (office, nome, setor_id, ia_ativa, grupos) VALUES ($1, $2, $3, $4, $5) RETURNING *',
+    [req.office, b.nome.trim(), Number(b.setorId) || null, b.iaAtiva !== false, b.grupos === true]);
+  whatsapp.definirGrupos(c.id, c.office, c.grupos);
+  res.json(c);
 }));
 gestor.put('/conexoes/:id', r(async (req, res) => {
   const b = req.body || {};
-  const c = await um('UPDATE conexoes SET nome = $3, setor_id = $4, ia_ativa = $5 WHERE office = $1 AND id = $2 RETURNING *',
-    [req.office, Number(req.params.id), String(b.nome || '').trim(), Number(b.setorId) || null, b.iaAtiva !== false]);
+  const c = await um('UPDATE conexoes SET nome = $3, setor_id = $4, ia_ativa = $5, grupos = $6 WHERE office = $1 AND id = $2 RETURNING *',
+    [req.office, Number(req.params.id), String(b.nome || '').trim(), Number(b.setorId) || null, b.iaAtiva !== false, b.grupos === true]);
   if (!c) throw new Error('Conexão não encontrada.');
+  whatsapp.definirGrupos(c.id, c.office, c.grupos);
   res.json(c);
 }));
 async function conexaoDoEscritorio(req) {
@@ -303,6 +330,7 @@ async function conexaoDoEscritorio(req) {
 }
 gestor.post('/conexoes/:id/conectar', r(async (req, res) => {
   const c = await conexaoDoEscritorio(req);
+  whatsapp.definirGrupos(c.id, c.office, c.grupos);
   res.json(await whatsapp.conectar(c.id, c.office));
 }));
 gestor.post('/conexoes/:id/desconectar', r(async (req, res) => {

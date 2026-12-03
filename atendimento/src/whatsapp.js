@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
-import { chaveTelefone, jidDaChave, candidatosNumero, chaveComparacao, textoDaMensagem, desembrulhar } from './util.js';
+import { chaveTelefone, jidDaChave, candidatosNumero, chaveComparacao, formatarTelefone, textoDaMensagem, desembrulhar } from './util.js';
 
 const DATA_DIR = process.env.DATA_DIR || path.resolve('data');
 export const PASTA_UPLOADS = path.join(DATA_DIR, 'uploads');
@@ -67,6 +67,22 @@ class Conexao {
     this.idsDoSistema = new Set(); // mensagens enviadas pelo sistema (o eco não é "atendente pelo celular")
     this.lidParaNumero = new Map();
     this.cacheNumero = new Map();
+    this.grupos = false; // recebe mensagens de grupos? (opção da conexão)
+    this.nomesGrupos = new Map(); // jid do grupo -> { nome, em }
+  }
+
+  // Nome (assunto) do grupo, guardado por 1 hora
+  async nomeDoGrupo(jid) {
+    const c = this.nomesGrupos.get(jid);
+    if (c && Date.now() - c.em < 3600000) return c.nome;
+    try {
+      const meta = await this.socket?.groupMetadata(jid);
+      const nome = meta?.subject || null;
+      this.nomesGrupos.set(jid, { nome, em: Date.now() });
+      return nome;
+    } catch {
+      return c?.nome || null;
+    }
   }
 
   temSessao() {
@@ -194,8 +210,9 @@ class Conexao {
     for (const msg of messages || []) {
       const remote = msg.key?.remoteJid;
       if (!remote || !msg.message) continue;
-      // grupos, listas, canais e status ficam de fora do atendimento
-      if (!(remote.endsWith('@s.whatsapp.net') || remote.endsWith('@lid'))) continue;
+      // grupos só quando a conexão aceita; listas, canais e status ficam de fora
+      const grupo = remote.endsWith('@g.us');
+      if (grupo ? !this.grupos : !(remote.endsWith('@s.whatsapp.net') || remote.endsWith('@lid'))) continue;
       if (historico) continue;
       const conteudo = desembrulhar(msg.message);
       if (conteudo.protocolMessage || conteudo.reactionMessage || conteudo.senderKeyDistributionMessage && !textoDaMensagem(conteudo)) continue;
@@ -213,8 +230,27 @@ class Conexao {
         });
       }
       if (texto === null && !midia) continue;
-      const chave = this.chaveDoChat(remote, msg.key.remoteJidAlt || msg.key.senderPn);
       const ts = Number(msg.messageTimestamp) ? Number(msg.messageTimestamp) * 1000 : Date.now();
+      if (grupo) {
+        // no grupo a conversa é o próprio grupo; quem escreveu vai em "remetente"
+        const participante = msg.key.participantAlt || msg.key.participantPn || msg.key.participant || '';
+        const numero = participante.endsWith('@lid') ? '' : chaveTelefone(participante);
+        await this.g.handler?.({
+          conexaoId: this.id,
+          office: this.office,
+          chave: remote,
+          grupo: true,
+          nome: await this.nomeDoGrupo(remote),
+          remetente: deMim ? null : (msg.pushName || (numero ? formatarTelefone(numero) : null)),
+          texto: texto || '',
+          deMim,
+          waId,
+          data: new Date(ts),
+          midia,
+        });
+        continue;
+      }
+      const chave = this.chaveDoChat(remote, msg.key.remoteJidAlt || msg.key.senderPn);
       await this.g.handler?.({
         conexaoId: this.id,
         office: this.office,
@@ -310,6 +346,11 @@ class Gerenciador {
     return { status: c.status, qr: c.qr, erro: c.erro, numero: c.numero || null };
   }
 
+  // liga/desliga o recebimento de grupos (opção "Receber grupos" da conexão)
+  definirGrupos(id, office, aceita) {
+    this.pegar(id, office).grupos = !!aceita;
+  }
+
   async conectar(id, office) {
     await this.pegar(id, office).iniciar();
     return this.estado(id);
@@ -328,8 +369,9 @@ class Gerenciador {
 
   // Na subida do servidor: reconecta as conexões que já leram o QR Code
   async restaurar(lista) {
-    for (const { id, office } of lista) {
+    for (const { id, office, grupos } of lista) {
       const c = this.pegar(id, office);
+      c.grupos = !!grupos;
       if (c.temSessao()) {
         console.log(`[wa] restaurando a conexão #${id}`);
         c.iniciar();

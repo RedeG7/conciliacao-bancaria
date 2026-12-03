@@ -133,6 +133,9 @@ textarea.entrada { height: auto; padding: 10px 12px; resize: vertical; min-heigh
 .etiqueta.fila { background: var(--warn-soft); color: var(--warn); }
 .etiqueta.atendimento { background: var(--accent-soft); color: var(--accent); }
 .etiqueta.finalizado { background: var(--ok-soft); color: var(--ok); }
+.etiqueta.grupo { background: #e0f2fe; color: #0369a1; }
+:root[data-theme="dark"] .etiqueta.grupo { background: #0c2a3f; color: #7dd3fc; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .etiqueta.grupo { background: #0c2a3f; color: #7dd3fc; } }
 .etiqueta.alta { background: var(--danger-soft); color: var(--danger); }
 .vazio { text-align: center; color: var(--text-3); padding: 40px 20px; }
 .vazio svg { width: 44px; height: 44px; opacity: .5; margin-bottom: 8px; }

@@ -180,6 +180,10 @@ CREATE TABLE IF NOT EXISTS protocolo_seq (
   ultimo INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (office, dia)
 );
+
+-- 1.1.0: grupos do WhatsApp (recebe e responde, sem a assistente de IA)
+ALTER TABLE conexoes ADD COLUMN IF NOT EXISTS grupos BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE atendimentos ADD COLUMN IF NOT EXISTS grupo BOOLEAN NOT NULL DEFAULT FALSE;
 `;
 
 export async function migrar() {

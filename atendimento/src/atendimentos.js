@@ -54,12 +54,14 @@ async function gravarMensagem({ atendimento, autor, autorId = null, autorNome = 
   return m;
 }
 
-async function garantirContato(office, chave, nome) {
+async function garantirContato(office, chave, nome, grupo = false) {
+  // grupo: o nome acompanha o assunto atual do grupo no WhatsApp
   return um(
     `INSERT INTO contatos (office, telefone, nome) VALUES ($1, $2, $3)
-       ON CONFLICT (office, telefone) DO UPDATE SET nome = COALESCE(contatos.nome, EXCLUDED.nome)
+       ON CONFLICT (office, telefone) DO UPDATE
+         SET nome = CASE WHEN $4 THEN COALESCE(EXCLUDED.nome, contatos.nome) ELSE COALESCE(contatos.nome, EXCLUDED.nome) END
      RETURNING *`,
-    [office, chave, nome || null]
+    [office, chave, nome || null, grupo]
   );
 }
 
@@ -120,10 +122,12 @@ export async function receberMensagem(ev) {
     return;
   }
 
-  const contato = await garantirContato(office, ev.chave, ev.nome);
+  const grupo = !!ev.grupo;
+  const contato = await garantirContato(office, ev.chave, ev.nome, grupo);
 
   // nota (1 a 5) respondendo ao pedido de avaliação de um atendimento finalizado
-  const nota = lerNota(ev.texto);
+  // (grupos não recebem pedido de avaliação)
+  const nota = grupo ? 0 : lerNota(ev.texto);
   if (nota) {
     const pedido = await um(
       `SELECT * FROM atendimentos WHERE conexao_id = $1 AND telefone = $2 AND status = 'finalizado'
@@ -149,11 +153,12 @@ export async function receberMensagem(ev) {
   );
   let novo = false;
   if (!a) {
-    const comIA = conexao.ia_ativa && iaConversa(cfg);
+    // grupo nunca passa pela assistente de IA: vai direto para a fila
+    const comIA = !grupo && conexao.ia_ativa && iaConversa(cfg);
     a = await um(
-      `INSERT INTO atendimentos (office, protocolo, conexao_id, contato_id, telefone, setor_id, status, fila_em)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
-      [office, await novoProtocolo(office), conexao.id, contato.id, ev.chave, conexao.setor_id, comIA ? 'ia' : 'fila', comIA ? null : new Date()]
+      `INSERT INTO atendimentos (office, protocolo, conexao_id, contato_id, telefone, setor_id, status, fila_em, grupo)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+      [office, await novoProtocolo(office), conexao.id, contato.id, ev.chave, conexao.setor_id, comIA ? 'ia' : 'fila', comIA ? null : new Date(), grupo]
     );
     novo = true;
   }
@@ -162,7 +167,9 @@ export async function receberMensagem(ev) {
   let corpo = ev.texto || '';
   let textoIA = corpo;
   const imagens = [];
-  if (ev.midia?.tipo === 'audio' && ev.midia.buffer) {
+  if (grupo) {
+    // sem IA no grupo (nem transcrição): o áudio fica para ouvir na tela
+  } else if (ev.midia?.tipo === 'audio' && ev.midia.buffer) {
     const transcrito = await transcreverAudio(cfg, ev.midia.buffer, ev.midia.mime).catch((e) => {
       console.error('[atend] erro ao transcrever áudio:', e?.message || e);
       return null;
@@ -176,12 +183,14 @@ export async function receberMensagem(ev) {
     textoIA = corpo || `(o cliente mandou um arquivo: ${ev.midia.nomeOriginal || ev.midia.tipo})`;
   }
 
-  const gravada = await gravarMensagem({ atendimento: a, autor: 'cliente', autorNome: ev.nome, corpo, waId: ev.waId, midia: ev.midia, data: ev.data });
+  const gravada = await gravarMensagem({ atendimento: a, autor: 'cliente', autorNome: grupo ? ev.remetente : ev.nome, corpo, waId: ev.waId, midia: ev.midia, data: ev.data });
   if (!gravada) return; // repetida
   await q('UPDATE atendimentos SET nao_lidas = nao_lidas + 1 WHERE id = $1', [a.id]);
   a = await avisarMudanca(office, a.id);
 
-  if (a.status === 'ia') {
+  if (a.grupo) {
+    if (novo) await avisarEquipe(a, cfg, 'Nova conversa de grupo na fila').catch(() => {});
+  } else if (a.status === 'ia') {
     await rodarAssistente(a, cfg, { textoIA, imagens });
   } else if (novo) {
     // sem IA: confirma o recebimento com o protocolo
@@ -303,6 +312,7 @@ export async function assumir(office, id, usuario, { cumprimentar = true } = {})
   if (cumprimentar && a.atendente_id !== usuario.id) {
     const cfg = await lerConfig(office);
     await gravarMensagem({ atendimento: b, autor: 'nota', autorNome: 'Sistema', corpo: `${usuario.nome} assumiu o atendimento.` });
+    if (b.grupo) return avisarMudanca(office, id); // no grupo não manda apresentação automática
     const txt = preencher(cfg.msg_assumir, valoresMensagem(b, { atendente: primeiroNome(usuario.nome) }));
     await enviarAoCliente(b, txt, { autor: 'atendente', autorId: usuario.id, autorNome: usuario.nome }).catch(() => {});
     await q('UPDATE atendimentos SET primeira_resposta_em = COALESCE(primeira_resposta_em, NOW()) WHERE id = $1', [id]);
@@ -372,7 +382,7 @@ export async function finalizar(office, id, { usuario = null, porIA = false, env
   if (!a) throw new Error('Atendimento não encontrado.');
   if (a.status === 'finalizado') return a;
   const cfg = await lerConfig(office);
-  const pedir = enviarMensagem && ligado(cfg.pedir_avaliacao);
+  const pedir = enviarMensagem && !a.grupo && ligado(cfg.pedir_avaliacao);
   await q(
     `UPDATE atendimentos SET status = 'finalizado', finalizado_em = NOW(), nao_lidas = 0,
             avaliacao_pedida_em = CASE WHEN $2 THEN NOW() ELSE NULL END WHERE id = $1`,
@@ -380,7 +390,7 @@ export async function finalizar(office, id, { usuario = null, porIA = false, env
   );
   const b = await avisarMudanca(office, id);
   await gravarMensagem({ atendimento: b, autor: 'nota', autorId: usuario?.id || null, autorNome: usuario?.nome || 'Sistema', corpo: porIA ? 'Finalizado pela assistente (dúvida resolvida).' : `Finalizado por ${usuario?.nome || 'Sistema'}.` });
-  if (enviarMensagem) {
+  if (enviarMensagem && !b.grupo) { // grupo: sem despedida nem pedido de avaliação automáticos
     const v = valoresMensagem(b, { atendente: primeiroNome(usuario?.nome) });
     const despedida = porIA ? '' : preencher(cfg.msg_finalizar, v);
     const texto = [despedida, pedir ? preencher(cfg.msg_avaliacao, v) : ''].filter(Boolean).join('\n\n');

@@ -74,6 +74,7 @@ const avatar = (nome, cls = '') => `<div class="avatar ${cls}" style="background
 
 function telefoneBonito(t) {
   const s = String(t || '');
+  if (s.endsWith('@g.us')) return 'Grupo do WhatsApp';
   if (s.includes('@')) return s.split('@')[0];
   const m = s.match(/^55(\d{2})(\d{4,5})(\d{4})$/);
   return m ? `(${m[1]}) ${m[2]}-${m[3]}` : s;
@@ -416,6 +417,7 @@ function desenharLista() {
         <div class="l1"><span class="nome">${h(nomeContato(a))}</span><span class="hora">${h(hora(a.ultima_mensagem_em))}</span></div>
         <div class="previa">${h(previa.split('\n')[0])}</div>
         <div class="l3">
+          ${a.grupo ? '<span class="etiqueta grupo">👥 Grupo</span>' : ''}
           ${a.setor_nome ? `<span class="etiqueta"><span class="cor-ponto" style="background:${h(a.setor_cor)}"></span>${h(a.setor_nome)}</span>` : ''}
           ${E.filtro !== a.status ? `<span class="etiqueta ${a.status}">${STATUS[a.status]}</span>` : ''}
           ${a.prioridade === 'alta' ? '<span class="etiqueta alta">Alta</span>' : ''}
@@ -466,7 +468,7 @@ function desenharCabecalhoChat() {
     <button class="btn fantasma icone voltar-lista" data-voltar aria-label="Voltar">${ic('seta')}</button>
     ${avatar(nomeContato(a))}
     <div class="info"><b>${h(nomeContato(a))}${a.contato_empresa ? ` · <span style="font-weight:500;color:var(--text-2)">${h(a.contato_empresa)}</span>` : ''}</b>
-      <small>${h(telefoneBonito(a.telefone))} · Protocolo ${h(a.protocolo)}${a.conexao_nome ? ` · ${h(a.conexao_nome)}` : ''}</small></div>
+      <small>${a.grupo ? 'Grupo do WhatsApp' : h(telefoneBonito(a.telefone))} · Protocolo ${h(a.protocolo)}${a.conexao_nome ? ` · ${h(a.conexao_nome)}` : ''}</small></div>
     <div class="acoes">
       ${aberto && a.status !== 'atendimento' ? `<button class="btn primario" data-assumir>${ic('check')}<span class="txt">Assumir</span></button>` : ''}
       ${aberto ? `<button class="btn" data-transferir>${ic('transferir')}<span class="txt">Transferir</span></button>` : ''}
@@ -486,6 +488,7 @@ function desenharFaixa() {
   const el = $('#faixa');
   if (!el || !a) return;
   if (a.status === 'ia') el.innerHTML = `<div class="faixa ia">${ic('ia', 'width="18" height="18"')} A assistente de IA está conversando com o cliente. Se você responder, assume o atendimento.<button class="btn p" data-faixa-assumir>Assumir agora</button></div>`;
+  else if (a.status === 'fila' && a.grupo) el.innerHTML = `<div class="faixa fila">👥 Conversa de grupo · a IA não participa e nada é enviado automaticamente. Aguardando há ${duracao(minutosDesde(a.fila_em || a.criado_em))}<button class="btn p primario" data-faixa-assumir>Assumir</button></div>`;
   else if (a.status === 'fila') el.innerHTML = `<div class="faixa fila">⏱ Aguardando atendente há ${duracao(minutosDesde(a.fila_em || a.criado_em))}${a.assunto ? ` · ${h(a.assunto)}` : ''}<button class="btn p primario" data-faixa-assumir>Assumir</button></div>`;
   else if (a.status === 'finalizado') el.innerHTML = `<div class="faixa fim">${ic('check', 'width="18" height="18"')} Finalizado ${a.finalizado_em ? `em ${new Date(a.finalizado_em).toLocaleString('pt-BR')}` : ''}${a.avaliacao ? ` · Nota do cliente: ${'★'.repeat(a.avaliacao)}` : ''}${a.resolvido_por_ia ? ' · resolvido pela IA' : ''}</div>`;
   else el.innerHTML = '';
@@ -518,7 +521,8 @@ function desenharMensagens(rolar = false) {
     const autor = m.autor === 'ia' ? `${ic('ia', 'width="13" height="13"')} ${h(m.autor_nome || 'Assistente')}`
       : m.autor === 'nota' ? `📝 Nota interna · ${h(m.autor_nome || '')}`
         : m.autor === 'sistema' ? 'Mensagem automática'
-          : m.autor === 'atendente' ? h(m.autor_nome || 'Atendente') : '';
+          : m.autor === 'atendente' ? h(m.autor_nome || 'Atendente')
+            : m.autor === 'cliente' && E.detalhe.atendimento.grupo && m.autor_nome ? h(m.autor_nome) : '';
     return `${sep}<div class="msg ${cls}">${autor ? `<div class="autor">${autor}</div>` : ''}${corpoMensagem(m)}<div class="rod">${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</div></div>`;
   }).join('') || '<div class="vazio">Nenhuma mensagem ainda. Escreva a primeira.</div>';
   if (!rolar || perto) el.scrollTop = el.scrollHeight;
@@ -652,13 +656,14 @@ function transferirModal() {
 }
 
 function finalizarModal() {
+  const grupo = E.detalhe.atendimento.grupo;
   modal({
     titulo: 'Finalizar atendimento',
-    corpo: `<p style="margin:0;color:var(--text-2)">O cliente recebe a mensagem de encerramento com o protocolo e o pedido de avaliação (Configurações › Mensagens).</p>
+    corpo: grupo ? '<p style="margin:0;color:var(--text-2)">Conversa de grupo: nada é enviado ao grupo ao finalizar.</p>' : `<p style="margin:0;color:var(--text-2)">O cliente recebe a mensagem de encerramento com o protocolo e o pedido de avaliação (Configurações › Mensagens).</p>
       <label class="linha-chave" style="border:0;padding:4px 0"><span class="chave"><input type="checkbox" id="f-silencioso"><span></span></span><span class="txt"><b>Finalizar sem enviar mensagem</b><p>Use quando a conversa já foi encerrada pelo celular.</p></span></label>`,
     pe: '<button class="btn" data-fechar>Cancelar</button><button class="btn ok" id="f-ok">Finalizar</button>',
     aoAbrir: (el, fechar) => {
-      $('#f-ok', el).onclick = async () => { fechar(); await acao('finalizar', { silencioso: $('#f-silencioso', el).checked }); toast('Atendimento finalizado.'); };
+      $('#f-ok', el).onclick = async () => { fechar(); await acao('finalizar', { silencioso: !!$('#f-silencioso', el)?.checked }); toast('Atendimento finalizado.'); };
     },
   });
 }
@@ -667,7 +672,7 @@ function desenharDetalhe() {
   const el = $('#detalhe');
   if (!el || !E.detalhe) return;
   const { atendimento: a, contato: c, anteriores } = E.detalhe;
-  const resumoLigado = true;
+  const resumoLigado = !a.grupo;
   el.innerHTML = `
     <section style="text-align:center">
       ${avatar(nomeContato(a), 'g').replace('class="avatar g"', 'class="avatar g" style="margin:0 auto 8px;background:' + corDe(nomeContato(a)) + '"')}
@@ -693,7 +698,7 @@ function desenharDetalhe() {
         : a.resumo ? `<div class="resumo-ia">${h(a.resumo)}</div>` : '<div style="color:var(--text-3);font-size:13px">Peça um resumo da conversa e uma sugestão de resposta.</div>'}
     </section>` : ''}
     <section>
-      <h4>Contato <button class="btn fantasma p" data-editar-contato>Editar</button></h4>
+      <h4>${a.grupo ? 'Grupo' : 'Contato'} <button class="btn fantasma p" data-editar-contato>Editar</button></h4>
       <dl class="dados">
         <dt>Nome</dt><dd>${h(c?.nome || '—')}</dd>
         <dt>Empresa</dt><dd>${h(c?.empresa || '—')}</dd>
@@ -706,7 +711,7 @@ function desenharDetalhe() {
       <h4>Atendimentos anteriores</h4>
       ${anteriores.length ? anteriores.map((p) => `<a href="#/atendimentos/${p.id}"><span>${h(p.protocolo)}<br><small style="color:var(--text-3)">${h(p.assunto || STATUS[p.status])}</small></span><span style="color:var(--text-3);font-size:12px">${new Date(p.criado_em).toLocaleDateString('pt-BR')}${p.avaliacao ? `<br>${'★'.repeat(p.avaliacao)}` : ''}</span></a>`).join('') : '<div style="color:var(--text-3);font-size:13px">Primeiro atendimento deste contato.</div>'}
     </section>`;
-  $('[data-resumo]', el).onclick = async (e) => {
+  if ($('[data-resumo]', el)) $('[data-resumo]', el).onclick = async (e) => {
     e.target.disabled = true; e.target.textContent = 'Gerando…';
     try { E.resumoIA = await api(`/atendimentos/${a.id}/resumo`, { method: 'POST' }); desenharDetalhe(); } catch (err) { falhou(err); e.target.disabled = false; e.target.textContent = 'Gerar'; }
   };
@@ -968,7 +973,7 @@ function desenharConexoes() {
       <div class="topo-c"><div class="icone-wa">${ic('wa', 'width="24" height="24"')}</div>
         <div style="flex:1;min-width:0"><b style="font-size:15px">${h(x.nome)}</b><div class="status ${x.status}"><i></i>${txt[x.status] || x.status}</div></div>
         <button class="btn fantasma p" data-editar-con="${x.id}">Editar</button></div>
-      <dl class="dados" style="margin-top:12px"><dt>Número</dt><dd>${x.numero ? h(telefoneBonito(x.numero)) : '—'}</dd><dt>Setor padrão</dt><dd>${h(x.setor_nome || 'Nenhum (a IA faz a triagem)')}</dd><dt>Assistente de IA</dt><dd>${x.ia_ativa ? 'Ligada' : 'Desligada nesta conexão'}</dd></dl>
+      <dl class="dados" style="margin-top:12px"><dt>Número</dt><dd>${x.numero ? h(telefoneBonito(x.numero)) : '—'}</dd><dt>Setor padrão</dt><dd>${h(x.setor_nome || 'Nenhum (a IA faz a triagem)')}</dd><dt>Assistente de IA</dt><dd>${x.ia_ativa ? 'Ligada' : 'Desligada nesta conexão'}</dd><dt>Grupos</dt><dd>${x.grupos ? 'Recebe (sem IA)' : 'Não recebe'}</dd></dl>
       ${x.erro && x.status !== 'conectado' ? `<div class="ajuda" style="margin-top:10px">${h(x.erro)}</div>` : ''}
       ${x.status === 'qr' && x.qr ? `<div class="qr-box"><img src="${h(x.qr)}" alt="QR Code"></div><ol class="passos"><li>Abra o WhatsApp no celular deste número</li><li>Toque em <b>Dispositivos conectados › Conectar dispositivo</b></li><li>Aponte a câmera para o código</li></ol>` : ''}
       <div style="display:flex;gap:8px;margin-top:14px">
@@ -987,12 +992,13 @@ function editarConexao(x = null) {
     titulo: x ? 'Editar conexão' : 'Nova conexão de WhatsApp',
     corpo: `<label class="campo"><span>Nome</span><input class="entrada" id="x-nome" value="${h(x?.nome || '')}" placeholder="Ex.: Fiscal, Departamento Pessoal, Geral"></label>
       <label class="campo"><span>Setor padrão</span><select class="entrada" id="x-setor"><option value="">Nenhum - a IA faz a triagem</option>${E.setores.map((s) => `<option value="${s.id}" ${s.id === x?.setor_id ? 'selected' : ''}>${h(s.nome)}</option>`).join('')}</select><small>As conversas deste número começam neste setor.</small></label>
-      <label class="linha-chave" style="border:0;padding:4px 0"><span class="chave"><input type="checkbox" id="x-ia" ${x ? (x.ia_ativa ? 'checked' : '') : 'checked'}><span></span></span><span class="txt"><b>Assistente de IA nesta conexão</b><p>Desligado, as conversas vão direto para a fila.</p></span></label>`,
+      <label class="linha-chave" style="border:0;padding:4px 0"><span class="chave"><input type="checkbox" id="x-ia" ${x ? (x.ia_ativa ? 'checked' : '') : 'checked'}><span></span></span><span class="txt"><b>Assistente de IA nesta conexão</b><p>Desligado, as conversas vão direto para a fila.</p></span></label>
+      <label class="linha-chave" style="border:0;padding:4px 0"><span class="chave"><input type="checkbox" id="x-grupos" ${x?.grupos ? 'checked' : ''}><span></span></span><span class="txt"><b>Receber mensagens de grupos</b><p>As conversas dos grupos em que este número participa entram na fila e podem ser respondidas por aqui. A assistente de IA não participa dos grupos.</p></span></label>`,
     pe: `${x ? '<button class="btn perigo" id="x-del" style="margin-right:auto">Excluir</button>' : ''}<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="x-ok">${x ? 'Salvar' : 'Criar e conectar'}</button>`,
     aoAbrir: (el, fechar) => {
       $('#x-ok', el).onclick = async () => {
         try {
-          const body = { nome: $('#x-nome', el).value, setorId: $('#x-setor', el).value, iaAtiva: $('#x-ia', el).checked };
+          const body = { nome: $('#x-nome', el).value, setorId: $('#x-setor', el).value, iaAtiva: $('#x-ia', el).checked, grupos: $('#x-grupos', el).checked };
           const r = await api(x ? `/conexoes/${x.id}` : '/conexoes', { method: x ? 'PUT' : 'POST', body });
           fechar();
           if (!x) await api(`/conexoes/${r.id}/conectar`, { method: 'POST' });
@@ -1044,30 +1050,49 @@ function editarSetor(s = null) {
 }
 
 function cfgEquipe() {
-  $('#cfg').innerHTML = `<div class="ajuda" style="margin-bottom:14px">As pessoas aparecem aqui depois do primeiro acesso pelo card do Hub. Administradores do escritório no Hub entram como <b>gestor</b>. Atendente com setores marcados só vê as filas desses setores. Com o WhatsApp preenchido, a pessoa recebe aviso quando chega cliente na fila.</div>
+  const nomeSetores = (ids) => (ids.length ? ids.map((id) => h(E.setores.find((s) => s.id === id)?.nome || '')).join(', ') : 'Todos');
+  $('#cfg').innerHTML = `<div style="display:flex;align-items:flex-start;gap:14px;margin-bottom:14px;flex-wrap:wrap">
+      <div class="ajuda" style="flex:1;min-width:260px;margin:0">Cadastre os colaboradores com o <b>mesmo usuário do Hub</b>: no primeiro acesso pelo card a pessoa já entra com o papel, os setores e o WhatsApp definidos aqui. Quem entra sem cadastro aparece sozinho como atendente (administrador do escritório no Hub entra como <b>gestor</b>). Atendente com setores marcados só vê as filas desses setores.</div>
+      <button class="btn primario" id="nova-pessoa">${ic('mais')} Nova pessoa</button></div>
     <div class="cartao"><div class="corpo" style="overflow:auto"><table class="tabela"><thead><tr><th>Pessoa</th><th>Papel</th><th>Setores</th><th>WhatsApp para avisos</th><th>Último acesso</th><th></th></tr></thead><tbody>
     ${E.equipe.map((u) => `<tr style="${u.ativo ? '' : 'opacity:.5'}"><td><div style="display:flex;gap:10px;align-items:center">${avatar(u.nome, 'p')}<div><b>${h(u.nome)}</b><div style="font-size:12px;color:var(--text-3)">${h(u.login)}</div></div></div></td>
-      <td>${u.papel === 'gestor' ? 'Gestor' : 'Atendente'}</td><td>${u.setores.length ? u.setores.map((id) => h(E.setores.find((s) => s.id === id)?.nome || '')).join(', ') : 'Todos'}</td>
-      <td>${u.whatsapp ? h(telefoneBonito(u.whatsapp)) : '—'}</td><td>${u.ultimo_acesso ? new Date(u.ultimo_acesso).toLocaleDateString('pt-BR') : '—'}</td>
-      <td><button class="btn p" data-u="${u.id}">Editar</button></td></tr>`).join('')}</tbody></table></div></div>`;
-  $$('[data-u]').forEach((b) => b.onclick = () => {
-    const u = E.equipe.find((x) => String(x.id) === b.dataset.u);
-    modal({
-      titulo: u.nome,
-      corpo: `<label class="campo"><span>Papel</span><select class="entrada" id="u-papel"><option value="atendente">Atendente</option><option value="gestor" ${u.papel === 'gestor' ? 'selected' : ''}>Gestor (Ajustes e Relatórios)</option></select></label>
-        <div class="campo"><span>Setores que atende</span><div class="chips">${E.setores.map((s) => `<label class="chip-sel"><input type="checkbox" value="${s.id}" ${u.setores.includes(s.id) ? 'checked' : ''}>${h(s.nome)}</label>`).join('') || '<small>Cadastre setores primeiro.</small>'}</div><small>Nenhum marcado = todos os setores.</small></div>
-        <label class="campo"><span>WhatsApp para avisos</span><input class="entrada" id="u-wa" value="${h(u.whatsapp || '')}" placeholder="62999999999"></label>
-        <label class="linha-chave" style="border:0;padding:4px 0"><span class="chave"><input type="checkbox" id="u-ativo" ${u.ativo ? 'checked' : ''}><span></span></span><span class="txt"><b>Acesso ativo</b></span></label>`,
-      pe: '<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="u-ok">Salvar</button>',
-      aoAbrir: (el, fechar) => {
-        $('#u-ok', el).onclick = async () => {
-          try {
-            await api(`/equipe/${u.id}`, { method: 'PUT', body: { papel: $('#u-papel', el).value, setores: $$('.chip-sel input:checked', el).map((i) => Number(i.value)), whatsapp: $('#u-wa', el).value, ativo: $('#u-ativo', el).checked } });
-            fechar(); await carregarCadastros(); cfgEquipe(); toast('Salvo.');
-          } catch (e) { falhou(e); }
+      <td>${u.papel === 'gestor' ? 'Gestor' : 'Atendente'}</td><td>${nomeSetores(u.setores)}</td>
+      <td>${u.whatsapp ? h(telefoneBonito(u.whatsapp)) : '—'}</td><td>${u.ultimo_acesso ? new Date(u.ultimo_acesso).toLocaleDateString('pt-BR') : '<span class="etiqueta fila">Aguardando 1º acesso</span>'}</td>
+      <td><button class="btn p" data-u="${u.id}">Editar</button></td></tr>`).join('') || '<tr><td colspan="6"><div class="vazio">Ninguém na equipe ainda.</div></td></tr>'}</tbody></table></div></div>`;
+  $('#nova-pessoa').onclick = () => editarPessoa();
+  $$('[data-u]').forEach((b) => b.onclick = () => editarPessoa(E.equipe.find((x) => String(x.id) === b.dataset.u)));
+}
+
+function editarPessoa(u = null) {
+  const setores = u?.setores || [];
+  modal({
+    titulo: u ? u.nome : 'Nova pessoa na equipe',
+    corpo: `<div class="grade-form">
+        <label class="campo"><span>Usuário do Hub</span><input class="entrada" id="u-login" value="${h(u?.login || '')}" ${u ? 'disabled' : ''} placeholder="o mesmo login usado no Hub" autocomplete="off">${u ? '' : '<small>Exatamente como no Hub (maiúsculas e minúsculas contam).</small>'}</label>
+        <label class="campo"><span>Nome</span><input class="entrada" id="u-nome" value="${h(u?.nome || '')}"></label>
+      </div>
+      <label class="campo"><span>Papel</span><select class="entrada" id="u-papel"><option value="atendente">Atendente</option><option value="gestor" ${u?.papel === 'gestor' ? 'selected' : ''}>Gestor (Ajustes e Relatórios)</option></select></label>
+      <div class="campo"><span>Setores que atende</span><div class="chips">${E.setores.map((s) => `<label class="chip-sel"><input type="checkbox" value="${s.id}" ${setores.includes(s.id) ? 'checked' : ''}>${h(s.nome)}</label>`).join('') || '<small>Cadastre setores primeiro.</small>'}</div><small>Nenhum marcado = todos os setores.</small></div>
+      <label class="campo"><span>WhatsApp para avisos</span><input class="entrada" id="u-wa" value="${h(u?.whatsapp || '')}" placeholder="62999999999"><small>Recebe aviso quando chega cliente na fila do setor.</small></label>
+      ${u ? `<label class="linha-chave" style="border:0;padding:4px 0"><span class="chave"><input type="checkbox" id="u-ativo" ${u.ativo ? 'checked' : ''}><span></span></span><span class="txt"><b>Acesso ativo</b></span></label>` : ''}`,
+    pe: `${u && !u.ultimo_acesso ? '<button class="btn perigo" id="u-del" style="margin-right:auto">Excluir</button>' : ''}<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="u-ok">${u ? 'Salvar' : 'Cadastrar'}</button>`,
+    aoAbrir: (el, fechar) => {
+      $('#u-ok', el).onclick = async () => {
+        const body = {
+          nome: $('#u-nome', el).value, papel: $('#u-papel', el).value,
+          setores: $$('.chip-sel input:checked', el).map((i) => Number(i.value)), whatsapp: $('#u-wa', el).value,
         };
-      },
-    });
+        try {
+          if (u) await api(`/equipe/${u.id}`, { method: 'PUT', body: { ...body, ativo: $('#u-ativo', el).checked } });
+          else await api('/equipe', { method: 'POST', body: { ...body, login: $('#u-login', el).value } });
+          fechar(); await carregarCadastros(); cfgEquipe(); toast(u ? 'Salvo.' : 'Pessoa cadastrada.');
+        } catch (e) { falhou(e); }
+      };
+      $('#u-del', el)?.addEventListener('click', async () => {
+        if (!await confirmar('Excluir cadastro', `O cadastro de ${u.nome} será excluído.`, 'Excluir', true)) return;
+        try { await api(`/equipe/${u.id}`, { method: 'DELETE' }); fechar(); await carregarCadastros(); cfgEquipe(); } catch (e) { falhou(e); }
+      });
+    },
   });
 }
 

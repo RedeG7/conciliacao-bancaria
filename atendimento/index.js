@@ -14,5 +14,5 @@ await garantirBanco();
 await migrar();
 app.listen(PORT, () => console.log(`Atendimento ${VERSAO} rodando em http://localhost:${PORT}`));
 
-const conexoes = await todos('SELECT id, office FROM conexoes WHERE ativa');
+const conexoes = await todos('SELECT id, office, grupos FROM conexoes WHERE ativa');
 await whatsapp.restaurar(conexoes);

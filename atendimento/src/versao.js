@@ -1,8 +1,17 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.0.0';
+export const VERSAO = '1.1.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.1.0',
+    data: '2026-12-03',
+    itens: [
+      'Grupos do WhatsApp: opção "Receber mensagens de grupos" em cada conexão. As conversas do grupo entram na fila e podem ser respondidas pela tela, mostrando quem escreveu cada mensagem',
+      'Nos grupos a assistente de IA não participa: sem resposta automática, sem transcrição, sem resumo e sem mensagens automáticas de apresentação, encerramento ou avaliação',
+      'Equipe: botão "Nova pessoa" para cadastrar colaboradores antes do primeiro acesso, com usuário do Hub, nome, papel, setores e WhatsApp',
+    ],
+  },
   {
     versao: '1.0.0',
     data: '2026-12-03',
