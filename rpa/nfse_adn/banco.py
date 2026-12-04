@@ -530,7 +530,10 @@ def escritorios_para_sincronizar() -> list[str]:
               AND (status <> 'RODANDO' OR atualizado_em <= now() - make_interval(secs => %s))
             ORDER BY iniciado_em
         """, (INTERVALO_AUTO_S, TRAVA_EXPIRA_S)).fetchall()
-    return [l["escritorio_id"] for l in linhas if rpa_core.tem_credencial(l["escritorio_id"], SISTEMA_CERTIFICADO)]
+    import financeiro  # escritório bloqueado no Financeiro não sincroniza sozinho
+    return [l["escritorio_id"] for l in linhas
+            if rpa_core.tem_credencial(l["escritorio_id"], SISTEMA_CERTIFICADO)
+            and not financeiro.esta_bloqueado(l["escritorio_id"])]
 
 
 def sincronizar_automaticos() -> int:

@@ -36,6 +36,7 @@ from pydantic import BaseModel, Field
 import admissoes
 import admissoes_canais
 import auth
+import financeiro
 import obrigacoes
 from rpa import core as rpa_core
 
@@ -65,6 +66,7 @@ def _startup() -> None:
     admissoes.garantir_schema()
     admissoes_canais.garantir_schema()
     obrigacoes.garantir_schema()
+    financeiro.garantir_schema()
     _iniciar_sinc_canais()
     _iniciar_sinc_obrigacoes()
     _iniciar_sinc_nfse()
@@ -152,6 +154,7 @@ def login(body: LoginBody):
     dados = auth.autenticar(body.usuario.strip(), body.senha)
     if not dados or not auth.usuario_esta_ativo(dados):
         raise HTTPException(status_code=401, detail="Usuário ou senha inválidos")
+    _barrar_bloqueado(dados)
     token = auth.criar_sessao(dados["usuario"])
     return LoginResposta(token=token, escritorio_id=dados["escritorio_id"], nome=dados["nome"])
 
@@ -167,7 +170,15 @@ def _usuario_autenticado(authorization: Optional[str]) -> dict:
     dados = auth.validar_sessao(token)
     if not dados:
         raise HTTPException(status_code=401, detail="Sessão inválida ou expirada - faça login de novo")
+    _barrar_bloqueado(dados)
     return dados
+
+
+def _barrar_bloqueado(dados: dict) -> None:
+    """Escritório bloqueado no Financeiro: nada de API (programas do PC,
+    agentes) - o aviso volta como mensagem de erro."""
+    if financeiro.usuario_bloqueado(dados):
+        raise HTTPException(status_code=403, detail=financeiro.mensagem_bloqueio())
 
 
 def _empresa_pertence_ao_escritorio(empresa_id: int, escritorio_id: str) -> dict:
@@ -560,6 +571,8 @@ def admissao_evento(body: AdmissaoEventoBody, x_api_key: Optional[str] = Header(
     escritorio_id = admissoes.escritorio_da_chave(x_api_key)
     if not escritorio_id:
         raise HTTPException(status_code=401, detail="Chave inválida")
+    if financeiro.esta_bloqueado(escritorio_id):
+        raise HTTPException(status_code=403, detail=financeiro.mensagem_bloqueio())
     if body.event_type != "admission_requested":
         raise HTTPException(status_code=422, detail="Evento não suportado")
     try:
@@ -725,6 +738,8 @@ def sso_marketing(sessao_token: Optional[str] = Cookie(None)):
     if not dados:
         # sem sessão no Hub: manda pro login do Hub
         return RedirectResponse("/", status_code=302)
+    if financeiro.usuario_bloqueado(dados):
+        return RedirectResponse("/", status_code=302)  # o Hub mostra o aviso de bloqueio
     if not _app_permitido(dados, "marketing"):
         return HTMLResponse("Seu usuário não tem acesso ao Marketing & Comercial.", status_code=403)
     auth.registrar_acesso(dados["usuario"], dados.get("escritorio_id"), "Marketing & Comercial")
@@ -747,6 +762,8 @@ def sso_honorarios(sessao_token: Optional[str] = Cookie(None)):
     dados = auth.validar_sessao(sessao_token or "")
     if not dados:
         return RedirectResponse("/", status_code=302)
+    if financeiro.usuario_bloqueado(dados):
+        return RedirectResponse("/", status_code=302)  # o Hub mostra o aviso de bloqueio
     if not _app_permitido(dados, "honorarios"):
         return HTMLResponse("Seu usuário não tem acesso ao Honorários Control.", status_code=403)
     auth.registrar_acesso(dados["usuario"], dados.get("escritorio_id"), "Honorários Control")
@@ -769,6 +786,8 @@ def sso_inssobras(sessao_token: Optional[str] = Cookie(None)):
     dados = auth.validar_sessao(sessao_token or "")
     if not dados:
         return RedirectResponse("/", status_code=302)
+    if financeiro.usuario_bloqueado(dados):
+        return RedirectResponse("/", status_code=302)  # o Hub mostra o aviso de bloqueio
     if not _app_permitido(dados, "inssobras"):
         return HTMLResponse("Seu usuário não tem acesso ao Simulador INSS Obras.", status_code=403)
     auth.registrar_acesso(dados["usuario"], dados.get("escritorio_id"), "Simulador INSS Obras")
@@ -791,6 +810,8 @@ def sso_rh(sessao_token: Optional[str] = Cookie(None)):
     dados = auth.validar_sessao(sessao_token or "")
     if not dados:
         return RedirectResponse("/", status_code=302)
+    if financeiro.usuario_bloqueado(dados):
+        return RedirectResponse("/", status_code=302)  # o Hub mostra o aviso de bloqueio
     if not _app_permitido(dados, "rh"):
         return HTMLResponse("Seu usuário não tem acesso ao RH.", status_code=403)
     auth.registrar_acesso(dados["usuario"], dados.get("escritorio_id"), "RH")
@@ -813,7 +834,34 @@ def sso_whatsapp(sessao_token: Optional[str] = Cookie(None)):
     dados = auth.validar_sessao(sessao_token or "")
     if not dados:
         return RedirectResponse("/", status_code=302)
+    if financeiro.usuario_bloqueado(dados):
+        return RedirectResponse("/", status_code=302)  # o Hub mostra o aviso de bloqueio
     if not _app_permitido(dados, "whatsapp"):
         return HTMLResponse("Seu usuário não tem acesso ao WhatsApp Disparos.", status_code=403)
     auth.registrar_acesso(dados["usuario"], dados.get("escritorio_id"), "WhatsApp Disparos")
     return RedirectResponse(f"https://{dominio}/sso?t={_bilhete_sso(dados, segredo)}", status_code=302)
+
+
+# ---------------------------------------------------------------------------
+# Financeiro: PDF do boleto (link fixo - funciona mesmo com o escritório
+# bloqueado, só para o próprio escritório ou o super admin)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/financeiro/boleto/{boleto_id}")
+def financeiro_boleto(boleto_id: int, sessao_token: Optional[str] = Cookie(None)):
+    from fastapi.responses import Response
+    dados = auth.validar_sessao(sessao_token or "")
+    if not dados:
+        return RedirectResponse("/", status_code=302)
+    b = financeiro.arquivo_boleto(boleto_id)
+    if not b or not b["arquivo"] or (dados.get("papel") != auth.PAPEL_SUPER_GLOBAL
+                                     and b["escritorio_id"] != dados.get("escritorio_id")):
+        raise HTTPException(status_code=404, detail="Boleto não encontrado")
+    nome = b["nome_arquivo"] or f"boleto {b['vencimento']:%d-%m-%Y}.pdf"
+    if not nome.lower().endswith(".pdf"):
+        nome += ".pdf"
+    from urllib.parse import quote
+    return Response(bytes(b["arquivo"]), media_type="application/pdf", headers={
+        "Content-Disposition": f"inline; filename*=UTF-8''{quote(nome)}",
+        "Cache-Control": "private, no-store",
+    })

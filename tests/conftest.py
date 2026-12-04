@@ -52,6 +52,8 @@ def _schema():
     rpa_core.garantir_schema()
     admissoes.garantir_schema()
     admissoes_canais.garantir_schema()
+    import financeiro
+    financeiro.garantir_schema()
     return True
 
 
