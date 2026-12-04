@@ -1,8 +1,20 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.4.1';
+export const VERSAO = '1.5.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.5.0',
+    data: '2026-12-04',
+    itens: [
+      'Painel novo: situação agora (fila, em atendimento, com a IA, grupos e equipe online) e indicadores de hoje, 7 ou 30 dias',
+      'Gráficos no Painel: atendimentos por hora ou por dia, quem resolveu (equipe ou IA), pesquisa de satisfação e atendimentos por setor',
+      'Tabela da equipe no Painel: atendimentos, finalizados, nota média, tempos médios e quem está online',
+      'Indicadores de mensagens recebidas e enviadas, novos contatos e conversas iniciadas pelo cliente ou pela equipe',
+      'A lista de atendimentos lembra a aba escolhida (ex.: Grupos) ao sair e voltar; os grupos que você assumiu também aparecem em Meus',
+      'Correção: tempo de espera não mostra mais "11h 60min"',
+    ],
+  },
   {
     versao: '1.4.1',
     data: '2026-12-04',

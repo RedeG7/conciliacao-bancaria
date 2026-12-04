@@ -29,6 +29,12 @@ const ICONES = {
   baixar: '<path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/>',
   estrela: '<path d="m12 4 2.4 5 5.4.6-4 3.7 1.1 5.3L12 16l-4.9 2.6 1.1-5.3-4-3.7 5.4-.6z"/>',
   lixo: '<path d="M5 7h14M10 7V5h4v2M7 7l1 13h8l1-13"/>',
+  relogio: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M9 2h6"/>',
+  ampulheta: '<path d="M6 3h12M6 21h12M7 3c0 5 10 5 10 9s-10 4-10 9M17 3c0 5-10 5-10 9s10 4 10 9"/>',
+  grupo: '<circle cx="9" cy="8" r="3"/><circle cx="17" cy="9" r="2.5"/><path d="M3 19a6 6 0 0 1 12 0M14.5 14.5A5 5 0 0 1 21 19"/>',
+  contatoMais: '<circle cx="9" cy="8.5" r="3.5"/><path d="M3 19a6 6 0 0 1 12 0M18 8v6M15 11h6"/>',
+  entrada: '<path d="M12 4v12m0 0-5-5m5 5 5-5M5 20h14"/>',
+  saida: '<path d="M7 17 17 7M9 7h8v8"/>',
 };
 const ic = (n, extra = '') => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" ${extra}>${ICONES[n] || ''}</svg>`;
 
@@ -37,7 +43,7 @@ const CORES_AVATAR = ['#2563eb', '#7c3aed', '#0891b2', '#db2777', '#ea580c', '#1
 
 const E = {
   eu: null, setores: [], equipe: [], conexoes: [], respostas: [],
-  lista: [], filtro: 'fila', busca: '', setorFiltro: '',
+  lista: [], filtro: (() => { try { return localStorage.getItem('atend.filtro') || 'fila'; } catch { return 'fila'; } })(), busca: '', setorFiltro: '',
   atualId: null, detalhe: null, modoCompositor: 'msg', resumoIA: null, mostrarDetalhe: false,
   rel: { de: '', ate: '', setor: '', atendente: '', conexao: '' },
 };
@@ -95,8 +101,9 @@ function duracao(min) {
   if (min != null) min = Number(min);
   if (min == null || !Number.isFinite(min)) return '—';
   if (min < 1) return `${Math.max(1, Math.round(min * 60))}s`;
-  if (min < 60) return `${Math.round(min)} min`;
-  const hh = Math.floor(min / 60); const mm = Math.round(min % 60);
+  const total = Math.round(min);
+  if (total < 60) return `${total} min`;
+  const hh = Math.floor(total / 60); const mm = total % 60;
   if (hh >= 48) return `${Math.round(hh / 24)} dias`;
   return mm ? `${hh}h ${mm}min` : `${hh}h`;
 }
@@ -470,19 +477,20 @@ function filtrar(lista) {
   if (E.filtro === 'finalizado') return lista.filter((a) => a.status === 'finalizado');
   if (E.filtro === 'grupos') return lista.filter((a) => a.grupo && a.status !== 'finalizado');
   const individuais = lista.filter((a) => !a.grupo);
-  if (E.filtro === 'meus') return individuais.filter((a) => a.atendente_id === meu && a.status !== 'finalizado');
+  if (E.filtro === 'meus') return lista.filter((a) => a.atendente_id === meu && a.status !== 'finalizado');
   return individuais.filter((a) => a.status === E.filtro);
 }
 
 function desenharLista() {
   const el = $('#lista');
   if (!el) return;
+  if (!FILTROS.some(([k]) => k === E.filtro) || (E.filtro === 'grupos' && !pode('grupos'))) E.filtro = 'fila';
   const grupos = E.lista.filter((a) => a.grupo && a.status !== 'finalizado');
   const abertos = E.lista.filter((a) => a.status !== 'finalizado' && !a.grupo);
   const conta = {
     grupos: grupos.length,
     fila: abertos.filter((a) => a.status === 'fila').length,
-    meus: abertos.filter((a) => a.atendente_id === E.eu.usuario.id).length,
+    meus: E.lista.filter((a) => a.status !== 'finalizado' && a.atendente_id === E.eu.usuario.id).length,
     atendimento: abertos.filter((a) => a.status === 'atendimento').length,
     ia: abertos.filter((a) => a.status === 'ia').length,
   };
@@ -490,6 +498,7 @@ function desenharLista() {
   $$('#filtros [data-filtro]').forEach((b) => b.onclick = () => {
     const antes = E.filtro;
     E.filtro = b.dataset.filtro;
+    try { localStorage.setItem('atend.filtro', E.filtro); } catch { /* sem armazenamento */ }
     if ((antes === 'finalizado') !== (E.filtro === 'finalizado')) carregarLista(); else desenharLista();
   });
   const itens = filtrar(E.lista).sort((x, y) => (x.status === 'fila' && y.status === 'fila'
@@ -888,35 +897,175 @@ function novaConversa(numero = '', nome = '') {
 }
 
 // ------------------------------------------------------------------ painel
+const PERIODOS_PAINEL = [['hoje', 'Hoje'], ['7', '7 dias'], ['30', '30 dias']];
+let relogioPainel = null;
+
 async function telaPainel() {
-  definirTitulo('Painel', 'Situação agora');
+  definirTitulo('Painel', 'Situação agora e indicadores do período');
   const c = $('#conteudo');
+  let periodo = 'hoje';
+  try { periodo = localStorage.getItem('atend.painel') || 'hoje'; } catch { /* sem armazenamento */ }
+  if (!PERIODOS_PAINEL.some(([k]) => k === periodo)) periodo = 'hoje';
   c.innerHTML = '<div class="spinner" style="margin:40px auto"></div>';
-  try {
-    const [ag, lista] = await Promise.all([api('/agora'), api('/atendimentos?status=abertos')]);
-    const fila = lista.filter((a) => a.status === 'fila').sort((x, y) => new Date(x.fila_em || x.criado_em) - new Date(y.fila_em || y.criado_em));
-    const porAtendente = {};
-    for (const a of lista.filter((x) => x.status === 'atendimento')) porAtendente[a.atendente_nome || 'Pelo celular'] = (porAtendente[a.atendente_nome || 'Pelo celular'] || 0) + 1;
-    const conexoes = E.conexoes;
-    c.innerHTML = `
-      <div class="kpis">
-        <div class="kpi destaque"><div class="rot">Na fila agora</div><div class="val">${ag.na_fila}</div><div class="det">maior espera: ${duracao(ag.maior_espera)}</div></div>
-        <div class="kpi"><div class="rot">Em atendimento</div><div class="val">${ag.em_atendimento}</div><div class="det">com pessoas da equipe</div></div>
-        <div class="kpi"><div class="rot">${ic('ia', 'width="15" height="15" style="color:var(--ia)"')} Com a IA</div><div class="val">${ag.com_ia}</div><div class="det">conversando agora</div></div>
-        <div class="kpi"><div class="rot">Finalizados hoje</div><div class="val">${ag.finalizados_hoje}</div><div class="det">desde 0h</div></div>
-      </div>
-      <div class="grade-2">
-        <div class="cartao"><div class="cab"><h3>Fila por ordem de chegada</h3><div class="acoes"><a class="btn p" href="#/atendimentos">Abrir atendimentos</a></div></div><div class="corpo">
-          ${fila.length ? `<table class="tabela"><thead><tr><th>Cliente</th><th>Setor</th><th>Assunto</th><th class="num">Espera</th></tr></thead><tbody>${fila.slice(0, 12).map((a) => `<tr style="cursor:pointer" onclick="location.hash='#/atendimentos/${a.id}'"><td>${h(nomeContato(a))}</td><td>${h(a.setor_nome || '—')}</td><td>${h(a.assunto || '—')}</td><td class="num">${duracao(minutosDesde(a.fila_em || a.criado_em))}</td></tr>`).join('')}</tbody></table>` : '<div class="vazio">Ninguém aguardando. 🎉</div>'}
-        </div></div>
-        <div class="cartao"><div class="cab"><h3>Atendimentos por pessoa</h3></div><div class="corpo">
-          ${Object.keys(porAtendente).length ? barrasH(Object.entries(porAtendente).map(([nome, total]) => ({ nome, total })), 'total', (v) => v) : '<div class="vazio">Ninguém em atendimento agora.</div>'}
-        </div></div>
-      </div>
+
+  const desenhar = async (silencioso) => {
+    try {
+      const [p, lista] = await Promise.all([api(`/painel?periodo=${periodo}`), api('/atendimentos?status=abertos')]);
+      if (!location.hash.startsWith('#/painel')) return;
+      c.innerHTML = montarPainel(p, lista, periodo);
+      $$('[data-periodo]', c).forEach((b) => b.onclick = () => {
+        periodo = b.dataset.periodo;
+        try { localStorage.setItem('atend.painel', periodo); } catch { /* sem armazenamento */ }
+        desenhar();
+      });
+    } catch (e) { if (!silencioso) falhou(e); }
+  };
+  await desenhar();
+  clearInterval(relogioPainel);
+  relogioPainel = setInterval(() => {
+    if (!location.hash.startsWith('#/painel')) { clearInterval(relogioPainel); return; }
+    if (!document.hidden) desenhar(true);
+  }, 30000);
+}
+
+function montarPainel(p, lista, periodo) {
+  const ag = p.agora; const r = p.resumo;
+  const nomePeriodo = periodo === 'hoje' ? 'hoje' : `nos últimos ${p.periodo.dias} dias`;
+  const fila = lista.filter((a) => a.status === 'fila' && !a.grupo).sort((x, y) => new Date(x.fila_em || x.criado_em) - new Date(y.fila_em || y.criado_em));
+  const card = (cor, icone, valor, rotulo, det = '') => `<div class="kpi-i"><span class="ico" style="--c:${cor}">${icone}</span><div><div class="val">${valor}</div><div class="rot">${rotulo}</div>${det ? `<div class="det">${det}</div>` : ''}</div></div>`;
+  const pct = (v) => (v == null ? '—' : `${Math.round(v * 100)}%`);
+  const nota = (v) => (v == null ? '—' : v.toFixed(1).replace('.', ','));
+
+  // quem resolveu (finalizados) + o que ainda está aberto
+  const resolvidos = [
+    { nome: 'Pela equipe', valor: r.finalizados_equipe, cor: 'var(--serie-1)' },
+    { nome: 'Pela IA', valor: r.finalizados_ia, cor: 'var(--serie-2)' },
+    { nome: 'Ainda abertos', valor: r.abertos, cor: 'var(--neutro)' },
+  ];
+  const satisfacao = [
+    { nome: 'Satisfeitos (4 e 5)', valor: r.satisfeitos, cor: 'var(--ok)' },
+    { nome: 'Neutros (3)', valor: r.neutros, cor: 'var(--warn)' },
+    { nome: 'Insatisfeitos (1 e 2)', valor: r.insatisfeitos, cor: 'var(--danger)' },
+  ];
+  const setores = p.porSetor.map((s) => ({ nome: s.nome, valor: s.total, cor: s.cor || 'var(--neutro)' }));
+  const colunas = p.porHora
+    ? p.porHora.map((x) => ({ rotulo: `${x.hora}h`, mostrar: x.hora % 3 === 0, total: x.total, ia: x.ia, titulo: `${x.hora}h às ${x.hora + 1}h` }))
+    : p.porDia.map((d) => { const [, mm, dd] = d.dia.split('-'); return { rotulo: `${dd}/${mm}`, total: d.total, ia: d.ia, titulo: `${dd}/${mm}` }; });
+
+  return `
+    <div class="painel-topo">
+      <h2 class="secao">Agora <small>atualiza sozinho</small></h2>
+      <div class="pilulas">${PERIODOS_PAINEL.map(([k, t]) => `<button class="pilula ${k === periodo ? 'ativa' : ''}" data-periodo="${k}">${t}</button>`).join('')}</div>
+    </div>
+    <div class="kpis-i">
+      <div class="kpi-i destaque"><span class="ico">${ic('relogio')}</span><div><div class="val">${ag.na_fila}</div><div class="rot">Aguardando na fila</div><div class="det">maior espera: ${duracao(ag.maior_espera)}</div></div></div>
+      ${card('var(--serie-1)', ic('chat'), ag.em_atendimento, 'Em atendimento', 'com pessoas da equipe')}
+      ${card('var(--ia)', ic('ia'), ag.com_ia, 'Com a IA', 'conversando agora')}
+      ${pode('grupos') ? card('var(--grupo, #0891b2)', ic('grupo'), ag.grupos_abertos, 'Grupos abertos') : ''}
+      ${card('var(--ok)', ic('contatos'), `${ag.online}<small>/${ag.equipe}</small>`, 'Equipe online', 'com o sistema aberto')}
+    </div>
+
+    <h2 class="secao">Indicadores <small>${nomePeriodo}</small></h2>
+    <div class="kpis-i">
+      ${card('var(--serie-1)', ic('chat'), r.total, 'Atendimentos', `${r.contatos} cliente${r.contatos === 1 ? '' : 's'} diferentes`)}
+      ${card('var(--ok)', ic('check'), r.finalizados, 'Finalizados', `${pct(r.taxa_ia)} resolvidos pela IA`)}
+      ${card('var(--serie-2)', ic('contatoMais'), r.novos_contatos, 'Novos contatos', 'primeira mensagem no período')}
+      ${card('var(--ia)', ic('entrada'), r.mensagens.recebidas, 'Mensagens recebidas', 'dos clientes')}
+      ${card('var(--ok)', ic('enviar'), r.mensagens.enviadas, 'Mensagens enviadas', `${r.mensagens.pela_ia} pela IA`)}
+      ${card('var(--warn)', ic('relogio'), duracao(r.tme), 'T.M. de espera', 'da fila até alguém assumir')}
+      ${card('var(--serie-1)', ic('ampulheta'), duracao(r.tma), 'T.M. de atendimento', 'de assumir até finalizar')}
+      ${card('var(--text-2)', ic('saida'), `${r.passivos}<small> · ${r.ativos}</small>`, 'Cliente · Equipe', 'quem começou a conversa')}
+    </div>
+
+    <div class="grade-painel">
+      <div class="cartao largo"><div class="cab"><h3>Atendimentos ${periodo === 'hoje' ? 'por hora' : 'por dia'}</h3>
+        <div class="legenda"><span><i style="background:var(--serie-1)"></i>Com pessoa</span><span><i style="background:var(--serie-2)"></i>Resolvidos pela IA</span></div></div>
+        <div class="corpo">${r.total ? graficoColunas(colunas) : '<div class="vazio">Nenhum atendimento no período.</div>'}</div></div>
+      <div class="cartao"><div class="cab"><h3>Quem resolveu</h3></div><div class="corpo">
+        ${rosca(resolvidos, `${r.total}`, 'atendimentos')}</div></div>
+    </div>
+
+    <div class="grade-painel tres">
+      <div class="cartao"><div class="cab"><h3>Pesquisa de satisfação</h3></div><div class="corpo">
+        ${r.avaliados ? rosca(satisfacao, pct(r.taxa_satisfacao), 'satisfeitos') : '<div class="vazio">Nenhuma avaliação no período.</div>'}
+        <div class="nota-media">${ic('estrela')} Nota média <b>${nota(r.csat)}</b> de 5</div>
+      </div></div>
+      <div class="cartao"><div class="cab"><h3>Avaliações</h3></div><div class="corpo">
+        ${barrasH([
+          { nome: 'Avaliados', total: r.avaliados },
+          { nome: 'Aguardando nota', total: r.aguardando_avaliacao },
+          { nome: 'Sem pedido de nota', total: r.sem_avaliacao },
+        ], 'total', (v) => v)}
+        <div class="ajuda" style="margin-top:12px">Dos ${r.finalizados} finalizados, ${pct(r.finalizados ? r.avaliados / r.finalizados : null)} receberam nota do cliente.</div>
+      </div></div>
+      <div class="cartao"><div class="cab"><h3>Por setor</h3></div><div class="corpo">
+        ${setores.length ? rosca(setores, `${p.porSetor.length}`, p.porSetor.length === 1 ? 'setor' : 'setores') : '<div class="vazio">Nenhum atendimento no período.</div>'}
+      </div></div>
+    </div>
+
+    <div class="cartao"><div class="cab"><h3>Equipe <small style="font-weight:500;color:var(--text-3)">${nomePeriodo}</small></h3></div><div class="corpo" style="overflow:auto">
+      ${p.equipe.length ? `<table class="tabela tabela-equipe"><thead><tr><th>Nome</th><th class="num">Agora</th><th class="num">Atendimentos</th><th class="num">Finalizados</th><th class="num">Nota</th><th class="num">Avaliados</th><th class="num">T.M. espera</th><th class="num">T.M. atendimento</th><th>Status</th></tr></thead><tbody>
+        ${p.equipe.map((u) => `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(u.nome, 'p')}<b>${h(u.nome)}</b></div></td>
+          <td class="num">${u.agora || '—'}</td><td class="num">${u.total}</td><td class="num">${u.finalizados}</td>
+          <td class="num">${u.csat != null ? `${nota(u.csat)} <span style="color:var(--warn)">★</span>` : '—'}</td><td class="num">${u.avaliados}</td>
+          <td class="num">${duracao(u.tme)}</td><td class="num">${duracao(u.tma)}</td>
+          <td><span class="status-pessoa ${u.online ? 'on' : ''}"><i></i>${u.online ? 'Online' : 'Offline'}</span></td></tr>`).join('')}
+      </tbody></table>` : '<div class="vazio">Nenhuma pessoa na equipe.</div>'}
+    </div></div>
+
+    <div class="grade-2">
+      <div class="cartao"><div class="cab"><h3>Fila por ordem de chegada</h3><div class="acoes"><a class="btn p" href="#/atendimentos">Abrir atendimentos</a></div></div><div class="corpo">
+        ${fila.length ? `<table class="tabela"><thead><tr><th>Cliente</th><th>Setor</th><th>Assunto</th><th class="num">Espera</th></tr></thead><tbody>${fila.slice(0, 12).map((a) => `<tr style="cursor:pointer" onclick="location.hash='#/atendimentos/${a.id}'"><td>${h(nomeContato(a))}</td><td>${h(a.setor_nome || '—')}</td><td>${h(a.assunto || '—')}</td><td class="num">${duracao(minutosDesde(a.fila_em || a.criado_em))}</td></tr>`).join('')}</tbody></table>` : '<div class="vazio">Ninguém aguardando. 🎉</div>'}
+      </div></div>
       <div class="cartao"><div class="cab"><h3>Conexões de WhatsApp</h3>${ehGestor() ? '<div class="acoes"><a class="btn p" href="#/config/conexoes">Gerenciar</a></div>' : ''}</div><div class="corpo">
-        ${conexoes.length ? `<div class="chips">${conexoes.map((x) => `<span class="etiqueta ${x.status === 'conectado' ? 'finalizado' : 'fila'}"><span class="ponto"></span>${h(x.nome)}${x.numero ? ` · ${h(telefoneBonito(x.numero))}` : ''} · ${x.status === 'conectado' ? 'conectada' : 'desconectada'}</span>`).join('')}</div>` : '<div class="vazio">Nenhuma conexão cadastrada.</div>'}
-      </div></div>`;
-  } catch (e) { falhou(e); }
+        ${E.conexoes.length ? `<div class="chips">${E.conexoes.map((x) => `<span class="etiqueta ${x.status === 'conectado' ? 'finalizado' : 'fila'}"><span class="ponto"></span>${h(x.nome)}${x.numero ? ` · ${h(telefoneBonito(x.numero))}` : ''} · ${x.status === 'conectado' ? 'conectada' : 'desconectada'}</span>`).join('')}</div>` : '<div class="vazio">Nenhuma conexão cadastrada.</div>'}
+      </div></div>
+    </div>`;
+}
+
+// rosca (parte de um todo): fatias com 2px de vão, total no meio, legenda com valores
+function rosca(fatias, centro, sub) {
+  const total = fatias.reduce((s, f) => s + (f.valor || 0), 0);
+  const R = 40; const C = 2 * Math.PI * R; const vao = fatias.filter((f) => f.valor).length > 1 ? 2 : 0;
+  let ini = 0; let arcos = '';
+  for (const f of fatias) {
+    if (!f.valor) continue;
+    const comp = (f.valor / total) * C;
+    const dica = h(`<b>${h(f.nome)}</b>: ${f.valor} (${Math.round((f.valor / total) * 100)}%)`);
+    arcos += `<circle r="${R}" cx="50" cy="50" fill="none" stroke="${h(f.cor)}" stroke-width="14" stroke-dasharray="${Math.max(0.5, comp - vao)} ${C}" stroke-dashoffset="${-ini}" data-dica="${dica}"/>`;
+    ini += comp;
+  }
+  if (!total) arcos = `<circle r="${R}" cx="50" cy="50" fill="none" stroke="var(--grade)" stroke-width="14"/>`;
+  return `<div class="rosca"><svg viewBox="0 0 100 100" role="img" aria-label="${h(fatias.map((f) => `${f.nome}: ${f.valor}`).join(', '))}"><g transform="rotate(-90 50 50)">${arcos}</g>
+      <text x="50" y="50" class="centro">${h(centro)}</text><text x="50" y="63" class="sub">${h(sub)}</text></svg>
+    <ul>${fatias.map((f) => `<li><i style="background:${h(f.cor)}"></i><span>${h(f.nome)}</span><b>${f.valor || 0}</b><small>${total ? Math.round(((f.valor || 0) / total) * 100) : 0}%</small></li>`).join('')}</ul></div>`;
+}
+
+// colunas empilhadas: pessoa (embaixo) + IA (em cima), 2px de vão; rótulo por coluna
+function graficoColunas(itens) {
+  const W = 900; const H = 230; const esq = 34; const base = H - 24; const topo = 10;
+  const max = Math.max(4, ...itens.map((d) => d.total));
+  const mag = Math.pow(10, Math.floor(Math.log10(max)));
+  const passo = mag * (max / mag > 5 ? 2 : 1);
+  const teto = Math.ceil(max / passo) * passo;
+  const y = (v) => base - (v / teto) * (base - topo);
+  const larg = (W - esq) / Math.max(1, itens.length);
+  const bw = Math.max(2, Math.min(28, larg * 0.62));
+  let grade = '';
+  for (let v = 0; v <= teto; v += passo) grade += `<line class="${v === 0 ? 'base-l' : 'grade-l'}" x1="${esq}" x2="${W}" y1="${y(v)}" y2="${y(v)}"/><text x="${esq - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+  const cada = Math.ceil(itens.length / 12);
+  let barras = '';
+  itens.forEach((d, i) => {
+    const x = esq + i * larg + (larg - bw) / 2;
+    const pessoa = d.total - d.ia;
+    const dica = h(`<b>${d.titulo}</b><br>${d.total} atendimento${d.total === 1 ? '' : 's'}<br>${pessoa} com pessoa · ${d.ia} pela IA`);
+    const yP = y(pessoa); const yT = y(d.total);
+    if (pessoa > 0) barras += `<path d="${colunaArredondada(x, yP, bw, base - yP, d.ia > 0 ? 0 : 4)}" fill="var(--serie-1)"/>`;
+    if (d.ia > 0) barras += `<path d="${colunaArredondada(x, yT, bw, Math.max(1, yP - yT - (pessoa > 0 ? 2 : 0)), 4)}" fill="var(--serie-2)"/>`;
+    barras += `<rect x="${esq + i * larg}" y="${topo}" width="${larg}" height="${base - topo}" fill="transparent" data-dica="${dica}"/>`;
+    if (d.mostrar ?? i % cada === 0) barras += `<text x="${x + bw / 2}" y="${H - 6}" text-anchor="middle">${d.rotulo}</text>`;
+  });
+  return `<div class="grafico"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Atendimentos no período">${grade}${barras}</svg></div>`;
 }
 
 // ------------------------------------------------------------------ contatos

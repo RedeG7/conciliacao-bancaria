@@ -440,8 +440,8 @@ export async function iniciarConversa(office, usuario, { conexaoId, numero, nome
   const aberto = await um(`SELECT id FROM atendimentos WHERE conexao_id = $1 AND telefone = $2 AND status <> 'finalizado'`, [conexao.id, digitos]);
   if (aberto) return buscarAtendimento(office, aberto.id);
   const a = await um(
-    `INSERT INTO atendimentos (office, protocolo, conexao_id, contato_id, telefone, setor_id, atendente_id, status, fila_em, assumido_em)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'atendimento', NOW(), NOW()) RETURNING id`,
+    `INSERT INTO atendimentos (office, protocolo, conexao_id, contato_id, telefone, setor_id, atendente_id, status, fila_em, assumido_em, origem)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'atendimento', NOW(), NOW(), 'equipe') RETURNING id`,
     [office, await novoProtocolo(office), conexao.id, contato.id, digitos, setorId || conexao.setor_id, usuario.id]
   );
   return avisarMudanca(office, a.id);

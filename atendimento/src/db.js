@@ -187,6 +187,11 @@ ALTER TABLE atendimentos ADD COLUMN IF NOT EXISTS grupo BOOLEAN NOT NULL DEFAULT
 
 -- 1.3.0: permissões por pessoa (só as que fogem do padrão do papel)
 ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS permissoes JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+-- 1.5.0: quem começou a conversa (cliente = passivo, equipe = ativo). As antigas
+-- iniciadas pela equipe nasceram já assumidas, no mesmo instante da abertura.
+ALTER TABLE atendimentos ADD COLUMN IF NOT EXISTS origem TEXT NOT NULL DEFAULT 'cliente';
+UPDATE atendimentos SET origem = 'equipe' WHERE origem = 'cliente' AND assumido_em = criado_em AND fila_em = criado_em;
 `;
 
 export async function migrar() {

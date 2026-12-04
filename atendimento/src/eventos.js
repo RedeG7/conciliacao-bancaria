@@ -24,6 +24,13 @@ export function assinar(office, res, usuario = null) {
   });
 }
 
+// ids das pessoas com o sistema aberto agora (online)
+export function online(office) {
+  const ids = new Set();
+  for (const { usuario } of clientes.get(office) || []) if (usuario?.id) ids.add(usuario.id);
+  return ids;
+}
+
 // alvo: o atendimento a que o aviso se refere ({ id, setor_id, atendente_id }).
 // Quem não pode vê-lo recebe "oculto" (para sumir da tela) no lugar da mudança.
 export function emitir(office, tipo, dados = {}, alvo = null) {

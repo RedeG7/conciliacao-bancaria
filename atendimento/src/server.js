@@ -10,9 +10,9 @@ import {
 } from './auth.js';
 import { lerConfig, salvarConfig, configParaTela, apagarChave } from './config.js';
 import { whatsapp, PASTA_UPLOADS, salvarArquivo } from './whatsapp.js';
-import { assinar, emitir } from './eventos.js';
+import { assinar, emitir, online } from './eventos.js';
 import * as atend from './atendimentos.js';
-import { relatorio, agora, linhasExportacao, paraCSV } from './relatorios.js';
+import { relatorio, agora, painel, linhasExportacao, paraCSV } from './relatorios.js';
 import { resumirParaAtendente, comportamentos } from './bot.js';
 import { configIA, rodarIA, MODELOS_PADRAO } from './ia.js';
 import { VERSAO, NOVIDADES } from './versao.js';
@@ -260,6 +260,7 @@ api.get('/conexoes', r(async (req, res) => {
   res.json(lista.map((c) => { const st = whatsapp.estado(c.id); return { ...c, ...st, numero: st.numero || c.numero }; }));
 }));
 api.get('/agora', r(async (req, res) => res.json(await agora(req.office, req.usuario))));
+api.get('/painel', exigirPermissao('painel'), r(async (req, res) => res.json(await painel(req.office, String(req.query.periodo || 'hoje'), req.usuario, new Set([...online(req.office), req.usuario.id])))));
 
 // ------------------------------------------------ só gestor
 const gestor = express.Router();

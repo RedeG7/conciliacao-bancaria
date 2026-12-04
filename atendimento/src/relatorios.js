@@ -146,6 +146,98 @@ export async function agora(office, usuario = null) {
   );
 }
 
+// Painel: situação agora + indicadores do período (hoje, 7 ou 30 dias)
+export async function painel(office, periodo = 'hoje', usuario = null, online = new Set()) {
+  const dias = periodo === '30' ? 30 : periodo === '7' ? 7 : 1;
+  const hoje = new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date());
+  const d0 = new Date(`${hoje}T12:00:00Z`);
+  d0.setUTCDate(d0.getUTCDate() - (dias - 1));
+  const de = d0.toISOString().slice(0, 10);
+  const { params, where } = filtros(office, { de, ate: hoje }, usuario);
+  const base = `FROM atendimentos a WHERE ${where}`;
+
+  const [rel, situacao, extra, porHora, porAtendente, mensagens, contatos] = await Promise.all([
+    relatorio(office, { de, ate: hoje }, usuario),
+    agora(office, usuario),
+    um(
+      `SELECT COUNT(*) FILTER (WHERE a.origem = 'equipe')::int AS ativos,
+              COUNT(*) FILTER (WHERE a.origem <> 'equipe')::int AS passivos,
+              COUNT(*) FILTER (WHERE a.avaliacao IS NULL AND a.avaliacao_pedida_em IS NOT NULL)::int AS aguardando_avaliacao,
+              COUNT(*) FILTER (WHERE a.status = 'finalizado' AND a.avaliacao IS NULL AND a.avaliacao_pedida_em IS NULL)::int AS sem_avaliacao,
+              COUNT(*) FILTER (WHERE a.avaliacao >= 4)::int AS satisfeitos,
+              COUNT(*) FILTER (WHERE a.avaliacao = 3)::int AS neutros,
+              COUNT(*) FILTER (WHERE a.avaliacao <= 2)::int AS insatisfeitos,
+              COUNT(*) FILTER (WHERE a.status = 'finalizado' AND NOT a.resolvido_por_ia)::int AS finalizados_equipe,
+              COUNT(*) FILTER (WHERE a.status = 'finalizado' AND a.resolvido_por_ia)::int AS finalizados_ia
+         ${base}`,
+      params
+    ),
+    dias === 1
+      ? todos(
+        `SELECT EXTRACT(HOUR FROM a.criado_em AT TIME ZONE ${TZ_SQL})::int AS hora,
+                COUNT(*)::int AS total, COUNT(*) FILTER (WHERE a.resolvido_por_ia)::int AS ia
+           ${base} GROUP BY 1 ORDER BY 1`,
+        params
+      )
+      : null,
+    todos(
+      `SELECT u.id, u.nome, u.papel,
+              COUNT(a.id)::int AS total,
+              COUNT(a.id) FILTER (WHERE a.status = 'finalizado')::int AS finalizados,
+              AVG(${min('a.fila_em', 'a.assumido_em')}) FILTER (WHERE a.assumido_em >= a.fila_em) AS tme,
+              AVG(${min('a.assumido_em', 'a.finalizado_em')}) FILTER (WHERE a.finalizado_em >= a.assumido_em) AS tma,
+              AVG(a.avaliacao)::float AS csat,
+              COUNT(a.avaliacao)::int AS avaliados,
+              (SELECT COUNT(*)::int FROM atendimentos x WHERE x.office = $1 AND x.atendente_id = u.id AND x.status = 'atendimento') AS agora
+         FROM usuarios u
+         LEFT JOIN atendimentos a ON a.atendente_id = u.id AND ${where}
+        WHERE u.office = $1 AND u.ativo
+        GROUP BY u.id, u.nome, u.papel
+        ORDER BY COUNT(a.id) DESC, u.nome`,
+      params
+    ),
+    (() => {
+      const p = [office, de, hoje];
+      const cond = condicaoSQL(usuario, p, 'a');
+      return um(
+        `SELECT COUNT(*) FILTER (WHERE m.autor = 'cliente')::int AS recebidas,
+                COUNT(*) FILTER (WHERE m.autor IN ('atendente', 'ia'))::int AS enviadas,
+                COUNT(*) FILTER (WHERE m.autor = 'ia')::int AS pela_ia
+           FROM mensagens m JOIN atendimentos a ON a.id = m.atendimento_id
+          WHERE m.office = $1
+            AND m.criado_em >= ($2::date)::timestamp AT TIME ZONE ${TZ_SQL}
+            AND m.criado_em < ($3::date + 1)::timestamp AT TIME ZONE ${TZ_SQL}${cond ? ` AND ${cond}` : ''}`,
+        p
+      );
+    })(),
+    um(
+      `SELECT COUNT(*)::int AS novos FROM contatos
+        WHERE office = $1
+          AND NOT EXISTS (SELECT 1 FROM atendimentos g WHERE g.contato_id = contatos.id AND g.grupo)
+          AND criado_em >= ($2::date)::timestamp AT TIME ZONE ${TZ_SQL}
+          AND criado_em < ($3::date + 1)::timestamp AT TIME ZONE ${TZ_SQL}`,
+      [office, de, hoje]
+    ),
+  ]);
+
+  const equipe = porAtendente.map((u) => ({ ...numeros(u), online: online.has(u.id) }));
+  return {
+    periodo: { de, ate: hoje, dias },
+    agora: { ...situacao, online: equipe.filter((u) => u.online).length, equipe: equipe.length },
+    resumo: { ...rel.resumo, ...extra, mensagens, novos_contatos: contatos.novos },
+    porHora: porHora ? completarHoras(porHora) : null,
+    porDia: dias > 1 ? rel.porDia : null,
+    porSetor: rel.porSetor,
+    notas: rel.notas,
+    equipe,
+  };
+}
+
+export function completarHoras(linhas) {
+  const mapa = new Map(linhas.map((l) => [l.hora, l]));
+  return Array.from({ length: 24 }, (_, hora) => ({ hora, total: mapa.get(hora)?.total || 0, ia: mapa.get(hora)?.ia || 0 }));
+}
+
 // Linhas para exportar (CSV)
 export async function linhasExportacao(office, f = {}, usuario = null) {
   const { params, where } = filtros(office, f, usuario);
