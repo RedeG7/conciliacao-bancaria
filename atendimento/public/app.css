@@ -81,7 +81,7 @@ a { color: var(--accent); }
 /* ---------- estrutura ---------- */
 .layout { display: grid; grid-template-columns: 76px 1fr; height: 100vh; }
 .lateral { background: var(--surface); border-right: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; padding: 14px 0; gap: 6px; }
-.marca { width: 42px; height: 42px; border-radius: 12px; background: linear-gradient(135deg, #2563eb, #7c3aed); display: grid; place-items: center; color: #fff; margin-bottom: 12px; box-shadow: 0 6px 16px rgba(37, 99, 235, .35); }
+.marca { width: 42px; height: 42px; border-radius: 12px; background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #7c3aed)); display: grid; place-items: center; color: #fff; margin-bottom: 12px; box-shadow: 0 6px 16px rgba(37, 99, 235, .35); }
 .nav-item { position: relative; width: 56px; padding: 8px 0 6px; border-radius: 12px; display: flex; flex-direction: column; align-items: center; gap: 3px; color: var(--text-3); text-decoration: none; font-size: 10.5px; font-weight: 600; border: 0; background: none; cursor: pointer; }
 .nav-item svg { width: 22px; height: 22px; }
 .nav-item:hover { background: var(--surface-3); color: var(--text); }
@@ -105,7 +105,7 @@ a { color: var(--accent); }
 .btn:hover { background: var(--surface-3); }
 .btn:disabled { opacity: .55; cursor: default; }
 .btn svg { width: 16px; height: 16px; }
-.btn.primario { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primario { background: var(--accent); border-color: var(--accent); color: var(--on-accent, #fff); }
 .btn.primario:hover { background: var(--accent-2); }
 .btn.ok { background: var(--ok); border-color: var(--ok); color: #fff; }
 .btn.perigo { color: var(--danger); }
@@ -180,8 +180,10 @@ textarea.entrada { height: auto; padding: 10px 12px; resize: vertical; min-heigh
 #dica b { font-weight: 700; }
 
 /* ---------- caixa de atendimentos ---------- */
-.caixa { display: grid; grid-template-columns: 340px minmax(0, 1fr) 320px; height: 100%; }
-.caixa.sem-detalhe { grid-template-columns: 340px minmax(0, 1fr); }
+.caixa { display: grid; grid-template-columns: 340px minmax(0, 1fr); height: 100%; }
+.caixa .detalhe-col, .fundo-detalhe { display: none; }
+.caixa.com-chat.mostrar-detalhe { grid-template-columns: 340px minmax(0, 1fr) 320px; }
+.caixa.com-chat.mostrar-detalhe .detalhe-col { display: block; }
 .lista-col { border-right: 1px solid var(--border); background: var(--surface); display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .lista-topo { padding: 14px 14px 8px; display: flex; flex-direction: column; gap: 10px; }
 .busca { position: relative; }
@@ -313,10 +315,11 @@ textarea.entrada { height: auto; padding: 10px 12px; resize: vertical; min-heigh
 /* ---------- celular ---------- */
 .voltar-lista { display: none; }
 @media (max-width: 1180px) {
-  .caixa { grid-template-columns: 300px minmax(0, 1fr); }
-  .detalhe-col { display: none; }
-  .caixa.mostrar-detalhe .detalhe-col { display: block; position: fixed; right: 0; top: 0; bottom: 0; width: min(340px, 92vw); z-index: 40; box-shadow: var(--shadow-lg); }
+  .caixa, .caixa.com-chat.mostrar-detalhe { grid-template-columns: 300px minmax(0, 1fr); }
+  .caixa.com-chat.mostrar-detalhe .detalhe-col { display: block; position: fixed; right: 0; top: 0; bottom: 0; width: min(360px, 92vw); z-index: 40; box-shadow: var(--shadow-lg); animation: gaveta .18s ease-out; }
+  .caixa.com-chat.mostrar-detalhe .fundo-detalhe { display: block; position: fixed; inset: 0; z-index: 39; background: rgba(15, 23, 42, .4); }
 }
+@keyframes gaveta { from { transform: translateX(24px); opacity: .6; } to { transform: none; opacity: 1; } }
 @media (max-width: 760px) {
   .layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr auto; }
   .lateral { order: 2; flex-direction: row; justify-content: space-around; padding: 4px 6px; border-right: 0; border-top: 1px solid var(--border); }
@@ -326,7 +329,7 @@ textarea.entrada { height: auto; padding: 10px 12px; resize: vertical; min-heigh
   .topo { padding: 0 16px; }
   .topo .sub { display: none; }
   .conteudo { padding: 16px; }
-  .caixa, .caixa.sem-detalhe { grid-template-columns: minmax(0, 1fr); }
+  .caixa, .caixa.sem-detalhe, .caixa.com-chat.mostrar-detalhe { grid-template-columns: minmax(0, 1fr); }
   .caixa .chat-col { display: none; }
   .caixa.com-chat .lista-col { display: none; }
   .caixa.com-chat .chat-col { display: flex; }
@@ -348,3 +351,60 @@ textarea.entrada { height: auto; padding: 10px 12px; resize: vertical; min-heigh
 .grade-perm .linha-chave { padding: 12px 0; }
 .grade-perm .linha-chave:last-child { border-bottom: 1px solid var(--border); }
 @media (max-width: 640px) { .grade-perm { grid-template-columns: minmax(0, 1fr); } }
+
+/* cabeçalho da conversa: nome abre os dados */
+.chat-cab [data-abrir-detalhe] { cursor: pointer; border-radius: 8px; padding: 4px 6px; margin: -4px -6px; }
+.chat-cab [data-abrir-detalhe]:hover { background: var(--surface-2); }
+.chat-cab [data-abrir-detalhe]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.detalhe-fechar { position: absolute; top: 10px; right: 10px; }
+@media (min-width: 1181px) { .detalhe-fechar { opacity: .7; } }
+
+/* botões de ação em destaque (Editar, Gerar resumo) */
+.btn.suave { background: var(--accent-soft); color: var(--accent-texto, var(--accent)); border-color: transparent; font-weight: 600; text-transform: none; letter-spacing: 0; gap: 5px; }
+.btn.suave:hover { background: color-mix(in srgb, var(--accent) 24%, var(--surface)); }
+.btn.suave svg { width: 14px; height: 14px; }
+.btn.suave.ia { background: var(--ia-soft); color: var(--ia); }
+.btn.suave.ia:hover { background: color-mix(in srgb, var(--ia) 22%, var(--surface)); }
+
+/* identidade visual */
+.lateral .marca.com-logo { background: #fff; box-shadow: var(--shadow); padding: 5px; }
+.lateral .marca img { width: 100%; height: 100%; object-fit: contain; border-radius: 7px; }
+.logo-topo { height: 30px; max-width: 96px; object-fit: contain; display: none; }
+.logo-previa { height: 120px; border: 1px dashed var(--border-strong); border-radius: 12px; display: grid; place-items: center; background: repeating-conic-gradient(var(--surface-3) 0 25%, var(--surface) 0 50%) 0 0 / 16px 16px; color: var(--text-3); font-size: 13px; }
+.logo-previa img { max-height: 96px; max-width: 90%; object-fit: contain; }
+.paleta { display: flex; flex-wrap: wrap; gap: 8px; }
+.amostra { width: 28px; height: 28px; border-radius: 8px; border: 2px solid var(--surface); box-shadow: 0 0 0 1px var(--border-strong); cursor: pointer; padding: 0; }
+.amostra.grande { width: 38px; height: 38px; }
+.amostra:hover { transform: scale(1.08); }
+.seletor-cor { width: 44px; height: 38px; padding: 2px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); cursor: pointer; }
+.previa-marca { margin-top: 16px; padding: 14px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--border); }
+.nav-item.ativo, .aba.ativa { color: var(--accent-texto, var(--accent)); }
+
+/* tablet e celular: ajustes gerais */
+@media (max-width: 1024px) {
+  .marca-cfg { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 760px) {
+  .logo-topo:not([hidden]) { display: block; }
+  .topo h1 { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .topo .direita > div[style*="line-height"] { display: none; }
+  .modal { width: 100% !important; max-width: none; max-height: 92vh; border-radius: 16px 16px 0 0; }
+  .fundo-modal { align-items: flex-end; padding: 0; }
+  .abas { margin-left: -16px; margin-right: -16px; padding: 0 16px; }
+  .tabela th, .tabela td { white-space: nowrap; }
+}
+
+/* tablet em pé: conversa ocupa a largura toda (lista <-> conversa), como no celular */
+@media (max-width: 1100px) {
+  .chat-cab .acoes .btn .txt { display: none; }
+  .chat-cab .info { min-width: 0; flex: 1; }
+  .chat-cab .info b, .chat-cab .info small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+@media (max-width: 900px) {
+  .caixa, .caixa.sem-detalhe, .caixa.com-chat.mostrar-detalhe { grid-template-columns: minmax(0, 1fr); }
+  .caixa .chat-col { display: none; }
+  .caixa.com-chat .lista-col { display: none; }
+  .caixa.com-chat .chat-col { display: flex; }
+  .voltar-lista { display: inline-flex; }
+}
+.caixa.com-chat.mostrar-detalhe .fundo-detalhe { background: rgba(4, 8, 16, .55); }

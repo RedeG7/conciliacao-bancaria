@@ -9,7 +9,7 @@ import {
   garantirUsuario, criarSessao, encerrarSessao, exigirLogin, exigirGestor, trocarEscritorio,
 } from './auth.js';
 import { lerConfig, salvarConfig, configParaTela, apagarChave } from './config.js';
-import { whatsapp, PASTA_UPLOADS } from './whatsapp.js';
+import { whatsapp, PASTA_UPLOADS, salvarArquivo } from './whatsapp.js';
 import { assinar, emitir } from './eventos.js';
 import * as atend from './atendimentos.js';
 import { relatorio, agora, linhasExportacao, paraCSV } from './relatorios.js';
@@ -95,12 +95,19 @@ api.get('/eu', r(async (req, res) => {
     hub: d.hub || '',
     versao: VERSAO,
     novidades: NOVIDADES,
+    marca: await marcaDo(req.office),
     catalogoPermissoes: {
       lista: PERMISSOES,
       padrao: { atendente: permissoesPadrao('atendente'), gestor: permissoesPadrao('gestor') },
     },
   });
 }));
+
+// identidade visual do escritório: vale para todos que entram
+async function marcaDo(office) {
+  const cfg = await lerConfig(office);
+  return { cor: /^#[0-9a-f]{6}$/i.test(cfg.marca_cor) ? cfg.marca_cor : '', logo: cfg.marca_logo || '' };
+}
 
 api.post('/escritorio', r(async (req, res) => {
   await trocarEscritorio(req, res, String(req.body.office || ''));
@@ -380,8 +387,25 @@ gestor.get('/config', r(async (req, res) => {
   res.json({ ...cfg, modelos_padrao: MODELOS_PADRAO, chave_ambiente: !!process.env.ANTHROPIC_API_KEY });
 }));
 gestor.put('/config', r(async (req, res) => {
+  const cor = req.body?.marca_cor;
+  if (cor != null && cor !== '' && !/^#[0-9a-f]{6}$/i.test(cor)) throw new Error('Cor inválida. Use o formato #RRGGBB.');
+  if (req.body) delete req.body.marca_logo; // a logo só muda pelo envio do arquivo
   await salvarConfig(req.office, req.body || {});
   res.json(configParaTela(await lerConfig(req.office)));
+}));
+const TIPOS_LOGO = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
+gestor.post('/identidade/logo', upload.single('logo'), r(async (req, res) => {
+  if (!req.file) throw new Error('Escolha a imagem da logo.');
+  const ext = TIPOS_LOGO[req.file.mimetype];
+  if (!ext) throw new Error('Use uma imagem PNG, JPG ou WebP.');
+  if (req.file.size > 2 * 1024 * 1024) throw new Error('A logo pode ter no máximo 2 MB.');
+  const nome = salvarArquivo(req.file.buffer, ext, 'logo');
+  await salvarConfig(req.office, { marca_logo: `/midia/${nome}` });
+  res.json(await marcaDo(req.office));
+}));
+gestor.delete('/identidade/logo', r(async (req, res) => {
+  await salvarConfig(req.office, { marca_logo: '' });
+  res.json(await marcaDo(req.office));
 }));
 gestor.delete('/config/chave/:chave', r(async (req, res) => {
   await apagarChave(req.office, req.params.chave);

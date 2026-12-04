@@ -27,6 +27,9 @@ export const PADROES = {
   msg_agradece_avaliacao: 'Obrigado pela avaliação, {cliente}! {estrelas}',
   pedir_avaliacao: 'true',
   avisar_equipe: 'true',
+  // identidade visual (Ajustes > Identidade visual)
+  marca_cor: '',
+  marca_logo: '',
 };
 
 export const CHAVES_SECRETAS = ['ia_chave_anthropic', 'ia_chave_openai'];

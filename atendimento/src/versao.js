@@ -1,8 +1,20 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.3.0';
+export const VERSAO = '1.4.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.4.0',
+    data: '2026-12-04',
+    itens: [
+      'Conversa com mais espaço: os dados do atendimento ficam recolhidos e abrem pelo botão ⋮ ou clicando no nome do cliente',
+      'Botões Editar e Gerar resumo em destaque',
+      'Aba 👥 Grupos na lista de atendimentos: as conversas de grupos do WhatsApp ficam só nela, fora da Fila, de Em atendimento e de Com a IA, e não contam no número da fila',
+      'Ajustes > Identidade visual: logo da empresa e cor principal do sistema, com sugestão de cores tiradas da própria logo',
+      'Melhor no celular e no tablet: dados do atendimento abrem como gaveta, janelas sobem de baixo e o topo mostra a logo',
+    ],
+  },
+
   {
     versao: '1.3.0',
     data: '2026-12-04',

@@ -136,9 +136,10 @@ export async function agora(office, usuario = null) {
   const soMeusSetores = condicaoSQL(usuario, params, 'atendimentos');
   return um(
     `SELECT COUNT(*) FILTER (WHERE status = 'ia')::int AS com_ia,
-            COUNT(*) FILTER (WHERE status = 'fila')::int AS na_fila,
+            COUNT(*) FILTER (WHERE status = 'fila' AND NOT grupo)::int AS na_fila,
             COUNT(*) FILTER (WHERE status = 'atendimento')::int AS em_atendimento,
-            MAX(${min('fila_em', 'NOW()')}) FILTER (WHERE status = 'fila') AS maior_espera,
+            MAX(${min('fila_em', 'NOW()')}) FILTER (WHERE status = 'fila' AND NOT grupo) AS maior_espera,
+            COUNT(*) FILTER (WHERE grupo AND status <> 'finalizado')::int AS grupos_abertos,
             COUNT(*) FILTER (WHERE status = 'finalizado' AND finalizado_em >= date_trunc('day', NOW() AT TIME ZONE ${TZ_SQL}) AT TIME ZONE ${TZ_SQL})::int AS finalizados_hoje
        FROM atendimentos WHERE office = $1${soMeusSetores ? ` AND ${soMeusSetores}` : ''}`,
     params
