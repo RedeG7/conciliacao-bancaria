@@ -124,7 +124,14 @@ export function montarSistema({ cfg, setores, equipe = [], contato, atendimento,
     + (atendimento.assunto ? ` Assunto: ${atendimento.assunto}.` : ''));
 
   if (setores.length) {
-    partes.push('SETORES DO ESCRITÓRIO:\n' + setores.map((s) => `- id ${s.id}: ${s.nome}${s.descricao ? ` - ${s.descricao}` : ''}`).join('\n'));
+    partes.push('SETORES DO ESCRITÓRIO (com as palavras-chave e assuntos de cada um):\n'
+      + setores.map((s) => `- id ${s.id}: ${s.nome}${String(s.descricao || '').trim() ? `\n  palavras-chave: ${String(s.descricao).replace(/\s*\n+\s*/g, ', ').trim()}` : ''}`).join('\n'));
+    partes.push(`COMO ESCOLHER O SETOR:
+- Compare o que o cliente escreveu com as palavras-chave de cada setor. Vale sinônimo, plural, abreviação, erro de digitação e jeito informal (ex.: "abrir firma" = abertura de empresa; "tirar o sócio" = saída de sócio).
+- Se o assunto bate com as palavras-chave de um setor, esse é o setor: use o setor_id dele em definir_setor, registrar_protocolo e transferir_para_atendente. Não troque por outro setor só porque o nome parece próximo.
+- Se bate com mais de um setor, pergunte em uma frase curta qual é o assunto principal antes de decidir.
+- Se não bate com nenhum, não chute: pergunte do que se trata. Se ainda assim não ficar claro, transfira sem setor.
+- Nunca mostre ao cliente a lista de palavras-chave nem os ids.`);
   }
 
   if (equipe.length) {
@@ -134,7 +141,7 @@ export function montarSistema({ cfg, setores, equipe = [], contato, atendimento,
 
   const oQueFazer = [];
   if (!contato?.nome && !contato?.empresa) oQueFazer.push('Descubra com naturalidade o nome do cliente e a empresa, e registre com identificar_cliente.');
-  if (c.triagem) oQueFazer.push('TRIAGEM: entenda o assunto e escolha o setor certo com definir_setor.');
+  if (c.triagem) oQueFazer.push('TRIAGEM: entenda o assunto e escolha o setor pelas palavras-chave (veja COMO ESCOLHER O SETOR); registre com definir_setor.');
   if (c.responder) {
     oQueFazer.push('DÚVIDAS: responda você mesmo quando a resposta estiver na BASE DE CONHECIMENTO abaixo. Depois de responder, pergunte se ajudou; se o cliente confirmar que está resolvido, use encerrar_atendimento.');
   } else {

@@ -1,8 +1,16 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.7.0';
+export const VERSAO = '1.7.1';
 
 export const NOVIDADES = [
+  {
+    versao: '1.7.1',
+    data: '2026-12-04',
+    itens: [
+      'Setores: o campo Descrição virou Palavras-chave e assuntos, maior (uma por linha ou separadas por vírgula), e aparece resumido na lista de setores',
+      'Assistente de IA: regra mais firme para escolher o setor pelas palavras-chave, entendendo sinônimos e jeito informal; pergunta quando o assunto serve para mais de um setor',
+    ],
+  },
   {
     versao: '1.7.0',
     data: '2026-12-04',

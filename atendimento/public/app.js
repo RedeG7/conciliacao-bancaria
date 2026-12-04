@@ -1346,10 +1346,10 @@ function editarConexao(x = null) {
 }
 
 function cfgSetores() {
-  $('#cfg').innerHTML = `<div style="display:flex;align-items:center;margin-bottom:14px"><p style="margin:0;color:var(--text-2)">Setores organizam as filas (ex.: Fiscal, Pessoal, Contábil, Societário, Financeiro). A <b>base de conhecimento</b> de cada setor é o que a IA usa para responder dúvidas.</p>
+  $('#cfg').innerHTML = `<div style="display:flex;align-items:center;margin-bottom:14px"><p style="margin:0;color:var(--text-2)">Setores organizam as filas (ex.: Fiscal, Pessoal, Contábil, Societário, Financeiro). As <b>palavras-chave</b> dizem à IA para qual setor mandar cada assunto; a <b>base de conhecimento</b> é o que ela usa para responder dúvidas.</p>
     <button class="btn primario" id="novo-setor" style="margin-left:auto">${ic('mais')} Novo setor</button></div>
-    <div class="cartao"><div class="corpo">${E.setores.length ? `<table class="tabela"><thead><tr><th>Setor</th><th>Descrição</th><th>Base de conhecimento</th><th>Situação</th><th></th></tr></thead><tbody>
-    ${E.setores.map((s) => `<tr><td><span class="cor-ponto" style="background:${h(s.cor)}"></span> <b>${h(s.nome)}</b></td><td>${h(s.descricao || '—')}</td><td>${s.conhecimento ? `${s.conhecimento.length.toLocaleString('pt-BR')} caracteres` : '<span style="color:var(--text-3)">vazia</span>'}</td><td>${s.ativo ? 'Ativo' : 'Inativo'}</td><td><button class="btn p" data-setor="${s.id}">Editar</button></td></tr>`).join('')}
+    <div class="cartao"><div class="corpo">${E.setores.length ? `<table class="tabela"><thead><tr><th>Setor</th><th>Palavras-chave</th><th>Base de conhecimento</th><th>Situação</th><th></th></tr></thead><tbody>
+    ${E.setores.map((s) => `<tr><td><span class="cor-ponto" style="background:${h(s.cor)}"></span> <b>${h(s.nome)}</b></td><td style="max-width:380px">${String(s.descricao || '').trim() ? `<span class="palavras-resumo" title="${h(s.descricao)}">${h(String(s.descricao).replace(/\s*\n+\s*/g, ', '))}</span>` : '<span style="color:var(--text-3)">nenhuma — a IA só tem o nome do setor</span>'}</td><td>${s.conhecimento ? `${s.conhecimento.length.toLocaleString('pt-BR')} caracteres` : '<span style="color:var(--text-3)">vazia</span>'}</td><td>${s.ativo ? 'Ativo' : 'Inativo'}</td><td><button class="btn p" data-setor="${s.id}">Editar</button></td></tr>`).join('')}
     </tbody></table>` : '<div class="vazio">Nenhum setor ainda.</div>'}</div></div>`;
   $('#novo-setor').onclick = () => editarSetor();
   $$('[data-setor]').forEach((b) => b.onclick = () => editarSetor(E.setores.find((s) => String(s.id) === b.dataset.setor)));
@@ -1361,7 +1361,8 @@ function editarSetor(s = null) {
     corpo: `<div class="grade-form"><label class="campo"><span>Nome</span><input class="entrada" id="s-nome" value="${h(s?.nome || '')}"></label>
       <label class="campo"><span>Cor</span><input type="color" class="entrada" id="s-cor" value="${h(s?.cor || '#2563eb')}" style="padding:4px"></label>
       <label class="campo"><span>Ordem</span><input type="number" class="entrada" id="s-ordem" value="${s?.ordem || 0}"></label></div>
-      <label class="campo"><span>Descrição (ajuda a IA a escolher o setor)</span><input class="entrada" id="s-desc" value="${h(s?.descricao || '')}" placeholder="Ex.: guias de impostos, DAS, notas fiscais, parcelamentos"></label>
+      <label class="campo"><span>Palavras-chave e assuntos (a IA usa para mandar o cliente para este setor)</span><textarea class="entrada" id="s-desc" rows="4" placeholder="Separe por vírgula ou uma por linha. Ex.: processos, abertura de empresa, constituição, contrato social, alteração contratual, entrada ou saída de sócio, baixa de empresa, CNPJ, Junta Comercial, alvará">${h(s?.descricao || '')}</textarea>
+        <small style="color:var(--text-3)">Use as palavras que o cliente costuma escrever ("abrir empresa", "tirar sócio"), não só os termos técnicos. Evite repetir a mesma palavra em dois setores.</small></label>
       <label class="campo"><span>Base de conhecimento</span><textarea class="entrada" id="s-con" rows="10" placeholder="Perguntas frequentes, prazos, documentos necessários, horários... A IA só responde o que estiver aqui.">${h(s?.conhecimento || '')}</textarea></label>
       ${s ? `<label class="linha-chave" style="border:0;padding:4px 0"><span class="chave"><input type="checkbox" id="s-ativo" ${s.ativo ? 'checked' : ''}><span></span></span><span class="txt"><b>Setor ativo</b></span></label>` : ''}`,
     pe: `${s ? '<button class="btn perigo" id="s-del" style="margin-right:auto">Excluir</button>' : ''}<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="s-ok">Salvar</button>`,
