@@ -52,6 +52,9 @@ export function limparPermissoes(obj) {
 }
 
 export const restrito = (u) => Array.isArray(u?.setores) && u.setores.length > 0;
+// conexões marcadas no cadastro: a pessoa só enxerga atendimentos delas (vazio = todas)
+export const limitaConexoes = (u) => Array.isArray(u?.conexoes) && u.conexoes.length > 0;
+export const podeUsarConexao = (u, id) => !limitaConexoes(u) || u.conexoes.map(Number).includes(Number(id));
 const perms = (u) => u?.permissoes || permissoesEfetivas(u?.papel, null, u?.setores);
 export const pode = (u, chave) => !!perms(u)[chave];
 
@@ -59,6 +62,8 @@ export const pode = (u, chave) => !!perms(u)[chave];
 export function podeVer(u, a) {
   if (!a) return false;
   if (a.atendente_id != null && Number(a.atendente_id) === Number(u?.id)) return true;
+  // conexão fora das liberadas: não vê (vale junto com setores e permissões)
+  if (a.conexao_id != null && !podeUsarConexao(u, a.conexao_id)) return false;
   const p = perms(u);
   // grupo fica aberto para toda a equipe: basta a permissão de grupos
   if (a.grupo) return !!p.grupos;
@@ -75,6 +80,14 @@ export function podeVer(u, a) {
 // Mesmo critério em SQL (alias = tabela atendimentos). Põe os parâmetros no
 // fim de params e devolve a condição, ou null se a pessoa vê tudo.
 export function condicaoSQL(u, params, alias = 'a') {
+  const base = condicaoBase(u, params, alias);
+  if (!u || !limitaConexoes(u)) return base;
+  params.push(u.conexoes.map(Number));
+  const conexao = `${alias}.conexao_id = ANY($${params.length}::int[])`;
+  return base ? `(${conexao} AND ${base})` : conexao;
+}
+
+function condicaoBase(u, params, alias) {
   if (!u) return null;
   const p = perms(u);
   const t = alias;

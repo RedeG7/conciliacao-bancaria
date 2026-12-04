@@ -17,7 +17,7 @@ import { resumirParaAtendente, comportamentos } from './bot.js';
 import { configIA, rodarIA, MODELOS_PADRAO } from './ia.js';
 import { VERSAO, NOVIDADES } from './versao.js';
 import {
-  podeVer, condicaoSQL, pode, PERMISSOES, permissoesPadrao, permissoesEfetivas, limparPermissoes,
+  podeVer, condicaoSQL, pode, podeUsarConexao, PERMISSOES, permissoesPadrao, permissoesEfetivas, limparPermissoes,
 } from './acesso.js';
 
 const exigirPermissao = (chave) => (req, res, next) => (pode(req.usuario, chave)
@@ -161,7 +161,7 @@ api.get('/atendimentos/:id', r(async (req, res) => {
   const [mensagens, contato, anteriores] = await Promise.all([
     atend.mensagensDo(req.office, a.id),
     um('SELECT * FROM contatos WHERE id = $1', [a.contato_id]),
-    todos(`SELECT id, protocolo, status, assunto, criado_em, avaliacao, setor_id, atendente_id, grupo FROM atendimentos
+    todos(`SELECT id, protocolo, status, assunto, criado_em, avaliacao, setor_id, atendente_id, grupo, conexao_id FROM atendimentos
             WHERE office = $1 AND telefone = $2 AND id <> $3 ORDER BY criado_em DESC LIMIT 30`, [req.office, a.telefone, a.id])
       .then((l) => l.filter((x) => podeVer(req.usuario, x)).slice(0, 10)),
   ]);
@@ -215,6 +215,7 @@ api.post('/atendimentos/:id/resumo', r(async (req, res) => {
   res.json(await resumirParaAtendente({ cfg, mensagens, atendimento: a }));
 }));
 api.post('/conversas', exigirPermissao('iniciar'), r(async (req, res) => {
+  if (!podeUsarConexao(req.usuario, req.body?.conexaoId)) throw new Error('Você não tem acesso a esta conexão. Peça ao gestor em Ajustes › Equipe.');
   res.json(await atend.iniciarConversa(req.office, req.usuario, {
     conexaoId: Number(req.body.conexaoId), numero: req.body.numero, nome: String(req.body.nome || '').trim(), setorId: Number(req.body.setorId) || null,
   }));
@@ -265,7 +266,7 @@ api.put('/contatos/:id', exigirPermissao('contatos'), r(async (req, res) => {
 api.get('/setores', r(async (req, res) => res.json(await todos('SELECT * FROM setores WHERE office = $1 ORDER BY ordem, nome', [req.office]))));
 api.get('/equipe', r(async (req, res) => {
   const lista = await todos(
-    `SELECT u.id, u.login, u.nome, u.papel, u.setores, u.whatsapp, u.ativo, u.ultimo_acesso, u.permissoes,
+    `SELECT u.id, u.login, u.nome, u.papel, u.setores, u.conexoes, u.conexao_padrao, u.whatsapp, u.ativo, u.ultimo_acesso, u.permissoes,
             (SELECT o.login FROM usuarios o WHERE o.office = u.office AND o.id <> u.id AND lower(o.login) = lower(u.login)
               ORDER BY o.ultimo_acesso DESC NULLS LAST LIMIT 1) AS repetido_de
        FROM usuarios u WHERE u.office = $1 ORDER BY u.nome`, [req.office]);
@@ -307,6 +308,16 @@ gestor.delete('/setores/:id', r(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// conexões e conexão padrão vindas do cadastro da equipe, conferidas
+async function conexoesDoCadastro(office, b) {
+  const validas = (await todos('SELECT id FROM conexoes WHERE office = $1', [office])).map((c) => c.id);
+  const conexoes = [...new Set((Array.isArray(b.conexoes) ? b.conexoes : []).map(Number))].filter((id) => validas.includes(id));
+  const padrao = validas.includes(Number(b.conexao_padrao)) ? Number(b.conexao_padrao) : null;
+  if (padrao && conexoes.length && !conexoes.includes(padrao)) throw new Error('A conexão padrão precisa estar entre as conexões que a pessoa pode ver.');
+  if (Array.isArray(b.conexoes) && b.conexoes.length && !conexoes.length) throw new Error('Marque ao menos uma conexão, ou escolha Todas as conexões.');
+  return { conexoes, padrao };
+}
+
 // Cadastro de colaborador antes do primeiro acesso: o login tem que ser o mesmo
 // usuário do Hub (no primeiro acesso pelo card a pessoa já entra com este cadastro)
 gestor.post('/equipe', r(async (req, res) => {
@@ -316,11 +327,13 @@ gestor.post('/equipe', r(async (req, res) => {
   if (!login || !nome) throw new Error('Informe o usuário do Hub e o nome.');
   const existe = await um('SELECT nome, login FROM usuarios WHERE office = $1 AND lower(login) = lower($2)', [req.office, login]);
   if (existe) throw new Error(`${existe.nome} já está na equipe com o usuário "${existe.login}". Use Editar no cadastro dela para mudar papel e setores.`);
+  const cx = await conexoesDoCadastro(req.office, b);
   res.json(await um(
-    `INSERT INTO usuarios (office, login, nome, papel, setores, whatsapp, permissoes) VALUES ($1, $2, $3, $4, $5, $6, $7)
-     RETURNING id, login, nome, papel, setores, whatsapp, ativo, ultimo_acesso`,
+    `INSERT INTO usuarios (office, login, nome, papel, setores, whatsapp, permissoes, conexoes, conexao_padrao) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+     RETURNING id, login, nome, papel, setores, conexoes, conexao_padrao, whatsapp, ativo, ultimo_acesso`,
     [req.office, login, nome, b.papel === 'gestor' ? 'gestor' : 'atendente',
-      (b.setores || []).map(Number).filter(Boolean), String(b.whatsapp || '').replace(/\D/g, '') || null, JSON.stringify(limparPermissoes(b.permissoes))]
+      (b.setores || []).map(Number).filter(Boolean), String(b.whatsapp || '').replace(/\D/g, '') || null, JSON.stringify(limparPermissoes(b.permissoes)),
+      cx.conexoes, cx.padrao]
   ));
 }));
 gestor.delete('/equipe/:id', r(async (req, res) => {
@@ -333,13 +346,17 @@ gestor.delete('/equipe/:id', r(async (req, res) => {
 gestor.put('/equipe/:id', r(async (req, res) => {
   const b = req.body || {};
   if (Number(req.params.id) === req.usuario.id && b.papel && b.papel !== 'gestor') throw new Error('Você não pode tirar o seu próprio acesso de gestor.');
+  const cx = await conexoesDoCadastro(req.office, b);
   const u = await um(
     `UPDATE usuarios SET papel = $3, setores = $4, whatsapp = $5, ativo = $6, nome = COALESCE(NULLIF($7, ''), nome),
-            permissoes = CASE WHEN $8::jsonb IS NULL THEN permissoes ELSE $8::jsonb END WHERE office = $1 AND id = $2
-     RETURNING id, login, nome, papel, setores, whatsapp, ativo`,
+            permissoes = CASE WHEN $8::jsonb IS NULL THEN permissoes ELSE $8::jsonb END,
+            conexoes = CASE WHEN $11 THEN $9::int[] ELSE conexoes END, conexao_padrao = CASE WHEN $11 THEN $10::int ELSE conexao_padrao END
+      WHERE office = $1 AND id = $2
+     RETURNING id, login, nome, papel, setores, conexoes, conexao_padrao, whatsapp, ativo`,
     [req.office, Number(req.params.id), b.papel === 'gestor' ? 'gestor' : 'atendente',
       (b.setores || []).map(Number).filter(Boolean), String(b.whatsapp || '').replace(/\D/g, '') || null, b.ativo !== false, String(b.nome || '').trim(),
-      b.permissoes && typeof b.permissoes === 'object' ? JSON.stringify(limparPermissoes(b.permissoes)) : null]
+      b.permissoes && typeof b.permissoes === 'object' ? JSON.stringify(limparPermissoes(b.permissoes)) : null,
+      cx.conexoes, cx.padrao, Array.isArray(b.conexoes)]
   );
   if (!u) throw new Error('Usuário não encontrado.');
   if (!u.ativo) await q('DELETE FROM sessoes WHERE usuario_id = $1', [u.id]);

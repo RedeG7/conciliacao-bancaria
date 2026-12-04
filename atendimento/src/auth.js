@@ -86,6 +86,7 @@ export async function sessaoDaRequisicao(req) {
     usuario: {
       id: s.id, login: s.login, nome: s.nome, papel: s.papel,
       setores: s.setores || [], whatsapp: s.whatsapp, office: s.office,
+      conexoes: s.conexoes || [], conexao_padrao: s.conexao_padrao || null,
       permissoes: permissoesEfetivas(s.papel, s.permissoes, s.setores || []),
     },
   };

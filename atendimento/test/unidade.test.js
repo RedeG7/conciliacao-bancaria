@@ -117,6 +117,15 @@ test('acesso por setor e permissões', async () => {
   assert.equal(condicaoSQL(semGrupo, ['x']), 'NOT a.grupo');
   assert.deepEqual(p, ['x', [10], 2]);
   assert.ok(condicaoSQL(soMeus, ['x']).includes("a.atendente_id IS NULL AND NOT (a.atendente_id IS NULL AND a.status IN ('ia', 'fila'))"));
+  // conexões: só as marcadas; a própria conversa e conexão desconhecida continuam visíveis
+  const soFiscalWa = { ...livre, conexoes: [7] };
+  assert.equal(podeVer(soFiscalWa, { setor_id: 1, atendente_id: null, status: 'fila', conexao_id: 7 }), true);
+  assert.equal(podeVer(soFiscalWa, { setor_id: 1, atendente_id: null, status: 'fila', conexao_id: 8 }), false);
+  assert.equal(podeVer(soFiscalWa, { setor_id: 1, atendente_id: null, status: 'fila', grupo: true, conexao_id: 8 }), false);
+  const pc = ['x'];
+  assert.equal(condicaoSQL(soFiscalWa, pc), 'a.conexao_id = ANY($2::int[])');
+  assert.deepEqual(pc, ['x', [7]]);
+  assert.equal(condicaoSQL({ ...fiscal, conexoes: [7] }, ['x']), '(a.conexao_id = ANY($4::int[]) AND (a.grupo OR (a.atendente_id = $3 OR ((a.setor_id = ANY($2::int[]))))))');
   assert.equal(permissoesEfetivas('gestor', {}).relatorios, true);
   assert.equal(permissoesEfetivas('atendente', {}).relatorios, false);
 });

@@ -1,8 +1,16 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.7.4';
+export const VERSAO = '1.8.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.8.0',
+    data: '2026-12-04',
+    itens: [
+      'Equipe: conexão padrão de cada pessoa, que já vem escolhida no Nova conversa',
+      'Equipe: conexões que a pessoa pode ver (todas ou só as selecionadas); atendimentos e histórico das outras conexões ficam ocultos para ela',
+    ],
+  },
   {
     versao: '1.7.4',
     data: '2026-12-04',

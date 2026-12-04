@@ -890,15 +890,25 @@ function editarContato(c, depois) {
   });
 }
 
+// conexões liberadas para quem está usando (cadastro da equipe; nada marcado = todas)
+function minhasConexoes() {
+  const ids = (E.eu?.usuario?.conexoes || []).map(Number);
+  return ids.length ? E.conexoes.filter((c) => ids.includes(c.id)) : E.conexoes;
+}
+
 function novaConversa(numero = '', nome = '') {
-  const conectadas = E.conexoes.filter((c) => c.status === 'conectado');
+  const minhas = minhasConexoes();
+  const conectadas = minhas.filter((c) => c.status === 'conectado');
   if (!E.conexoes.length) return toast('Cadastre uma conexão de WhatsApp em Ajustes › Conexões.', true);
+  if (!minhas.length) return toast('Nenhuma conexão liberada para você. Peça ao gestor em Ajustes › Equipe.', true);
+  const padrao = Number(E.eu?.usuario?.conexao_padrao) || 0;
+  const escolhida = (conectadas.find((c) => c.id === padrao) || conectadas[0] || minhas[0]).id;
   modal({
     titulo: 'Nova conversa',
     corpo: `<div class="ajuda" style="margin:0">Comece a digitar o número ou o nome: os contatos já cadastrados aparecem para escolher.</div>
       <label class="campo"><span>WhatsApp do cliente (com DDD)</span><input class="entrada" id="n-num" value="${h(typeof numero === 'string' ? numero : '')}" placeholder="(62) 99999-9999"></label>
       <label class="campo"><span>Nome</span><input class="entrada" id="n-nome" placeholder="Digite o nome ou o número para buscar nos contatos" value="${h(typeof nome === 'string' ? nome : '')}"></label>
-      <label class="campo"><span>Enviar pela conexão</span><select class="entrada" id="n-con">${E.conexoes.map((c) => `<option value="${c.id}" ${c.status !== 'conectado' ? 'disabled' : ''}>${h(c.nome)}${c.status !== 'conectado' ? ' (desconectada)' : ''}</option>`).join('')}</select></label>
+      <label class="campo"><span>Enviar pela conexão</span><select class="entrada" id="n-con">${minhas.map((c) => `<option value="${c.id}" ${c.id === escolhida ? 'selected' : ''} ${c.status !== 'conectado' ? 'disabled' : ''}>${h(c.nome)}${c.status !== 'conectado' ? ' (desconectada)' : ''}</option>`).join('')}</select></label>
       ${!conectadas.length ? '<div class="ajuda">Nenhuma conexão está conectada agora.</div>' : ''}`,
     pe: '<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="n-ok">Abrir conversa</button>',
     aoAbrir: (el, fechar) => {
@@ -1402,12 +1412,19 @@ function cfgEquipe() {
     if (!u.ativo) return '<span class="etiqueta">Desativado</span>';
     return u.ultimo_acesso ? new Date(u.ultimo_acesso).toLocaleDateString('pt-BR') : '<span class="etiqueta fila">Aguardando 1º acesso</span>';
   };
+  const variasConexoes = E.conexoes.length > 1;
+  const nomeConexoes = (u) => {
+    const ids = (u.conexoes || []).map(Number);
+    const lista = ids.length ? ids.map((id) => h(E.conexoes.find((c) => c.id === id)?.nome || '')).filter(Boolean).join(', ') : '<span style="color:var(--text-3)">Todas as conexões</span>';
+    const padrao = E.conexoes.find((c) => c.id === Number(u.conexao_padrao));
+    return `${lista}${padrao ? `<div style="font-size:12px;color:var(--text-3)">Padrão: ${h(padrao.nome)}</div>` : ''}`;
+  };
   $('#cfg').innerHTML = `<div style="display:flex;align-items:flex-start;gap:14px;margin-bottom:14px;flex-wrap:wrap">
       <div class="ajuda" style="flex:1;min-width:260px;margin:0">Cada pessoa aparece <b>uma vez</b>, pelo usuário do Hub (maiúsculas e minúsculas não importam). Quem já entrou pelo card aparece sozinho: para mudar papel ou setores, use <b>Editar</b>. Use <b>Nova pessoa</b> só para quem ainda não entrou. No primeiro acesso, administrador do escritório no Hub entra como gestor; depois vale o que estiver aqui. Quem tem setores marcados (atendente ou gestor) <b>só vê os atendimentos desses setores</b>, também nos relatórios; os outros setores ficam ocultos. Sem setor marcado, vê todos.</div>
       <button class="btn primario" id="nova-pessoa">${ic('mais')} Nova pessoa</button></div>
-    <div class="cartao"><div class="corpo" style="overflow:auto"><table class="tabela"><thead><tr><th>Pessoa</th><th>Papel</th><th>Setores</th><th>WhatsApp para avisos</th><th>Situação</th><th></th></tr></thead><tbody>
+    <div class="cartao"><div class="corpo" style="overflow:auto"><table class="tabela"><thead><tr><th>Pessoa</th><th>Papel</th><th>Setores</th>${variasConexoes ? '<th>Conexões</th>' : ''}<th>WhatsApp para avisos</th><th>Situação</th><th></th></tr></thead><tbody>
     ${E.equipe.map((u) => `<tr style="${u.ativo ? '' : 'opacity:.5'}"><td><div style="display:flex;gap:10px;align-items:center">${avatar(u.nome, 'p')}<div><b>${h(u.nome)}</b><div style="font-size:12px;color:var(--text-3)">Hub: ${h(u.login)}</div></div></div></td>
-      <td>${u.papel === 'gestor' ? 'Gestor' : 'Atendente'}</td><td>${nomeSetores(u.setores)}</td>
+      <td>${u.papel === 'gestor' ? 'Gestor' : 'Atendente'}</td><td>${nomeSetores(u.setores)}</td>${variasConexoes ? `<td>${nomeConexoes(u)}</td>` : ''}
       <td>${u.whatsapp ? h(telefoneBonito(u.whatsapp)) : '<span style="color:var(--text-3)">Sem aviso</span>'}</td><td>${situacao(u)}</td>
       <td><button class="btn p" data-u="${u.id}">Editar</button></td></tr>`).join('') || '<tr><td colspan="6"><div class="vazio">Ninguém na equipe ainda.</div></td></tr>'}</tbody></table></div></div>`;
   $('#nova-pessoa').onclick = () => editarPessoa();
@@ -1430,6 +1447,12 @@ function editarPessoa(u = null) {
       </div>
       <label class="campo"><span>Papel</span><select class="entrada" id="u-papel"><option value="atendente">Atendente</option><option value="gestor" ${u?.papel === 'gestor' ? 'selected' : ''}>Gestor (Ajustes e Relatórios)</option></select></label>
       <div class="campo"><span>Setores que atende</span><div class="chips">${E.setores.map((s) => `<label class="chip-sel"><input type="checkbox" value="${s.id}" ${setores.includes(s.id) ? 'checked' : ''}>${h(s.nome)}</label>`).join('') || '<small>Cadastre setores primeiro.</small>'}</div><small>Marcando setores, a pessoa só vê os atendimentos deles (e os que estiverem com ela). Nenhum marcado = vê todos.</small></div>
+      ${E.conexoes.length > 1 ? `<div class="bloco-conexoes">
+        <label class="campo"><span>Conexão padrão</span><select class="entrada" id="u-con-padrao"><option value="">Nenhuma (escolhe na hora)</option>${E.conexoes.map((c) => `<option value="${c.id}" ${Number(u?.conexao_padrao) === c.id ? 'selected' : ''}>${h(c.nome)}</option>`).join('')}</select><small>Já vem escolhida quando a pessoa inicia uma conversa nova.</small></label>
+        <label class="campo"><span>Conexões que pode ver</span><select class="entrada" id="u-con-modo"><option value="todas">Todas as conexões</option><option value="algumas" ${(u?.conexoes || []).length ? 'selected' : ''}>Somente as selecionadas</option></select>
+          <div class="chips" id="u-conexoes" style="margin-top:8px" ${(u?.conexoes || []).length ? '' : 'hidden'}>${E.conexoes.map((c) => `<label class="chip-sel"><input type="checkbox" value="${c.id}" ${(u?.conexoes || []).map(Number).includes(c.id) ? 'checked' : ''}>${h(c.nome)}</label>`).join('')}</div>
+          <small>Limita os atendimentos e o histórico que a pessoa enxerga. Vale junto com os setores: ela precisa ter acesso pelo setor <b>e</b> pela conexão.</small></label>
+      </div>` : ''}
       <label class="campo"><span>WhatsApp para avisos</span><input class="entrada" id="u-wa" value="${h(u?.whatsapp || '')}" placeholder="62999999999"><small>Recebe aviso quando chega cliente na fila do setor, ou quando o cliente pede para falar com ela.</small></label>
       ${u ? `<label class="linha-chave" style="border:0;padding:4px 0"><span class="chave"><input type="checkbox" id="u-ativo" ${u.ativo ? 'checked' : ''}><span></span></span><span class="txt"><b>Acesso ativo</b></span></label>` : ''}
       </div>
@@ -1440,7 +1463,9 @@ function editarPessoa(u = null) {
     pe: `${u && !u.ultimo_acesso ? '<button class="btn perigo" id="u-del" style="margin-right:auto">Excluir</button>' : ''}<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="u-ok">${u ? 'Salvar' : 'Cadastrar'}</button>`,
     aoAbrir: (el, fechar) => {
       const marcar = (p) => $$('[data-perm]', el).forEach((i) => { i.checked = !!p[i.dataset.perm]; });
-      const temSetores = () => $$('.chip-sel input:checked', el).length > 0;
+      const temSetores = () => $$('[data-painel="geral"] > .campo .chip-sel input:checked', el).length > 0;
+      const modo = $('#u-con-modo', el);
+      if (modo) modo.onchange = () => { $('#u-conexoes', el).hidden = modo.value !== 'algumas'; };
       marcar(inicial);
       $$('[data-aba-p]', el).forEach((b) => b.onclick = () => {
         $$('[data-aba-p]', el).forEach((x) => x.classList.toggle('ativa', x === b));
@@ -1451,19 +1476,24 @@ function editarPessoa(u = null) {
       if (!u) {
         const seguir = () => marcar(padraoDo($('#u-papel', el).value, temSetores()));
         $('#u-papel', el).addEventListener('change', seguir);
-        $$('.chip-sel input', el).forEach((i) => i.addEventListener('change', seguir));
+        $$('[data-painel="geral"] > .campo .chip-sel input', el).forEach((i) => i.addEventListener('change', seguir));
       }
       $('#u-ok', el).onclick = async () => {
         const permissoes = {};
         $$('[data-perm]', el).forEach((i) => { permissoes[i.dataset.perm] = i.checked; });
         const body = {
           nome: $('#u-nome', el).value, papel: $('#u-papel', el).value,
-          setores: $$('.chip-sel input:checked', el).map((i) => Number(i.value)), whatsapp: $('#u-wa', el).value, permissoes,
+          setores: $$('[data-painel="geral"] > .campo .chip-sel input:checked', el).map((i) => Number(i.value)), whatsapp: $('#u-wa', el).value, permissoes,
         };
+        if (modo) {
+          body.conexoes = modo.value === 'algumas' ? $$('#u-conexoes input:checked', el).map((i) => Number(i.value)) : [];
+          if (modo.value === 'algumas' && !body.conexoes.length) return toast('Marque ao menos uma conexão, ou escolha Todas as conexões.', true);
+          body.conexao_padrao = Number($('#u-con-padrao', el).value) || null;
+        }
         try {
           if (u) await api(`/equipe/${u.id}`, { method: 'PUT', body: { ...body, ativo: $('#u-ativo', el).checked } });
           else await api('/equipe', { method: 'POST', body: { ...body, login: $('#u-login', el).value } });
-          fechar(); await carregarCadastros(); cfgEquipe(); toast(u ? 'Salvo.' : 'Pessoa cadastrada.');
+          fechar(); await carregarCadastros(); if (u && u.id === E.eu.usuario.id) E.eu = await api('/eu'); cfgEquipe(); toast(u ? 'Salvo.' : 'Pessoa cadastrada.');
         } catch (e) { falhou(e); }
       };
       $('#u-del', el)?.addEventListener('click', async () => {

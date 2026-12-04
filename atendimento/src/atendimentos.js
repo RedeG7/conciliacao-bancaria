@@ -50,7 +50,7 @@ async function gravarMensagem({ atendimento, autor, autorId = null, autorNome = 
   );
   if (!m) return null; // eco repetido
   await q('UPDATE atendimentos SET ultima_mensagem_em = GREATEST(ultima_mensagem_em, $2) WHERE id = $1', [atendimento.id, data]);
-  const dono = await um('SELECT id, setor_id, atendente_id, status, grupo FROM atendimentos WHERE id = $1', [atendimento.id]);
+  const dono = await um('SELECT id, setor_id, atendente_id, status, grupo, conexao_id FROM atendimentos WHERE id = $1', [atendimento.id]);
   emitir(atendimento.office, 'mensagem', m, dono || atendimento);
   return m;
 }

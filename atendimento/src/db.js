@@ -188,6 +188,10 @@ ALTER TABLE atendimentos ADD COLUMN IF NOT EXISTS grupo BOOLEAN NOT NULL DEFAULT
 -- 1.3.0: permissões por pessoa (só as que fogem do padrão do papel)
 ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS permissoes JSONB NOT NULL DEFAULT '{}'::jsonb;
 
+-- 1.8.0: conexões por pessoa (vazio = todas) e a conexão padrão para iniciar conversa
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS conexoes INTEGER[] NOT NULL DEFAULT '{}';
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS conexao_padrao INTEGER;
+
 -- 1.5.0: quem começou a conversa (cliente = passivo, equipe = ativo). As antigas
 -- iniciadas pela equipe nasceram já assumidas, no mesmo instante da abertura.
 ALTER TABLE atendimentos ADD COLUMN IF NOT EXISTS origem TEXT NOT NULL DEFAULT 'cliente';
