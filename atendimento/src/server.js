@@ -225,7 +225,10 @@ api.put('/contatos/:id', r(async (req, res) => {
 // ------------------------------------------------ cadastros (leitura para todos)
 api.get('/setores', r(async (req, res) => res.json(await todos('SELECT * FROM setores WHERE office = $1 ORDER BY ordem, nome', [req.office]))));
 api.get('/equipe', r(async (req, res) => res.json(await todos(
-  'SELECT id, login, nome, papel, setores, whatsapp, ativo, ultimo_acesso FROM usuarios WHERE office = $1 ORDER BY nome', [req.office]))));
+  `SELECT u.id, u.login, u.nome, u.papel, u.setores, u.whatsapp, u.ativo, u.ultimo_acesso,
+          (SELECT o.login FROM usuarios o WHERE o.office = u.office AND o.id <> u.id AND lower(o.login) = lower(u.login)
+            ORDER BY o.ultimo_acesso DESC NULLS LAST LIMIT 1) AS repetido_de
+     FROM usuarios u WHERE u.office = $1 ORDER BY u.nome`, [req.office]))));
 api.get('/respostas', r(async (req, res) => res.json(await todos('SELECT * FROM respostas_rapidas WHERE office = $1 ORDER BY atalho', [req.office]))));
 api.get('/conexoes', r(async (req, res) => {
   const lista = await todos(
@@ -268,8 +271,8 @@ gestor.post('/equipe', r(async (req, res) => {
   const login = String(b.login || '').trim();
   const nome = String(b.nome || '').trim();
   if (!login || !nome) throw new Error('Informe o usuário do Hub e o nome.');
-  const existe = await um('SELECT id FROM usuarios WHERE office = $1 AND login = $2', [req.office, login]);
-  if (existe) throw new Error('Já existe alguém com este usuário na equipe.');
+  const existe = await um('SELECT nome, login FROM usuarios WHERE office = $1 AND lower(login) = lower($2)', [req.office, login]);
+  if (existe) throw new Error(`${existe.nome} já está na equipe com o usuário "${existe.login}". Use Editar no cadastro dela para mudar papel e setores.`);
   res.json(await um(
     `INSERT INTO usuarios (office, login, nome, papel, setores, whatsapp) VALUES ($1, $2, $3, $4, $5, $6)
      RETURNING id, login, nome, papel, setores, whatsapp, ativo, ultimo_acesso`,

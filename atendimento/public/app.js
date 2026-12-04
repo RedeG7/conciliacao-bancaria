@@ -1127,14 +1127,19 @@ function editarSetor(s = null) {
 }
 
 function cfgEquipe() {
-  const nomeSetores = (ids) => (ids.length ? ids.map((id) => h(E.setores.find((s) => s.id === id)?.nome || '')).join(', ') : 'Todos');
+  const nomeSetores = (ids) => (ids.length ? ids.map((id) => h(E.setores.find((s) => s.id === id)?.nome || '')).join(', ') : '<span style="color:var(--text-3)">Todos os setores</span>');
+  const situacao = (u) => {
+    if (u.repetido_de && !u.ultimo_acesso) return `<span class="etiqueta alta" title="O login não diferencia maiúsculas: este cadastro é a mesma pessoa de ${h(u.repetido_de)}">Repetido de ${h(u.repetido_de)} · exclua</span>`;
+    if (!u.ativo) return '<span class="etiqueta">Desativado</span>';
+    return u.ultimo_acesso ? new Date(u.ultimo_acesso).toLocaleDateString('pt-BR') : '<span class="etiqueta fila">Aguardando 1º acesso</span>';
+  };
   $('#cfg').innerHTML = `<div style="display:flex;align-items:flex-start;gap:14px;margin-bottom:14px;flex-wrap:wrap">
-      <div class="ajuda" style="flex:1;min-width:260px;margin:0">Cadastre os colaboradores com o <b>mesmo usuário do Hub</b>: no primeiro acesso pelo card a pessoa já entra com o papel, os setores e o WhatsApp definidos aqui. Quem entra sem cadastro aparece sozinho como atendente (administrador do escritório no Hub entra como <b>gestor</b>). Quem tem setores marcados (atendente ou gestor) <b>só vê os atendimentos desses setores</b>, também nos relatórios; os outros setores ficam ocultos. Sem setor marcado, vê todos.</div>
+      <div class="ajuda" style="flex:1;min-width:260px;margin:0">Cada pessoa aparece <b>uma vez</b>, pelo usuário do Hub (maiúsculas e minúsculas não importam). Quem já entrou pelo card aparece sozinho: para mudar papel ou setores, use <b>Editar</b>. Use <b>Nova pessoa</b> só para quem ainda não entrou. No primeiro acesso, administrador do escritório no Hub entra como gestor; depois vale o que estiver aqui. Quem tem setores marcados (atendente ou gestor) <b>só vê os atendimentos desses setores</b>, também nos relatórios; os outros setores ficam ocultos. Sem setor marcado, vê todos.</div>
       <button class="btn primario" id="nova-pessoa">${ic('mais')} Nova pessoa</button></div>
-    <div class="cartao"><div class="corpo" style="overflow:auto"><table class="tabela"><thead><tr><th>Pessoa</th><th>Papel</th><th>Setores</th><th>WhatsApp para avisos</th><th>Último acesso</th><th></th></tr></thead><tbody>
-    ${E.equipe.map((u) => `<tr style="${u.ativo ? '' : 'opacity:.5'}"><td><div style="display:flex;gap:10px;align-items:center">${avatar(u.nome, 'p')}<div><b>${h(u.nome)}</b><div style="font-size:12px;color:var(--text-3)">${h(u.login)}</div></div></div></td>
+    <div class="cartao"><div class="corpo" style="overflow:auto"><table class="tabela"><thead><tr><th>Pessoa</th><th>Papel</th><th>Setores</th><th>WhatsApp para avisos</th><th>Situação</th><th></th></tr></thead><tbody>
+    ${E.equipe.map((u) => `<tr style="${u.ativo ? '' : 'opacity:.5'}"><td><div style="display:flex;gap:10px;align-items:center">${avatar(u.nome, 'p')}<div><b>${h(u.nome)}</b><div style="font-size:12px;color:var(--text-3)">Hub: ${h(u.login)}</div></div></div></td>
       <td>${u.papel === 'gestor' ? 'Gestor' : 'Atendente'}</td><td>${nomeSetores(u.setores)}</td>
-      <td>${u.whatsapp ? h(telefoneBonito(u.whatsapp)) : '—'}</td><td>${u.ultimo_acesso ? new Date(u.ultimo_acesso).toLocaleDateString('pt-BR') : '<span class="etiqueta fila">Aguardando 1º acesso</span>'}</td>
+      <td>${u.whatsapp ? h(telefoneBonito(u.whatsapp)) : '<span style="color:var(--text-3)">Sem aviso</span>'}</td><td>${situacao(u)}</td>
       <td><button class="btn p" data-u="${u.id}">Editar</button></td></tr>`).join('') || '<tr><td colspan="6"><div class="vazio">Ninguém na equipe ainda.</div></td></tr>'}</tbody></table></div></div>`;
   $('#nova-pessoa').onclick = () => editarPessoa();
   $$('[data-u]').forEach((b) => b.onclick = () => editarPessoa(E.equipe.find((x) => String(x.id) === b.dataset.u)));
@@ -1145,7 +1150,7 @@ function editarPessoa(u = null) {
   modal({
     titulo: u ? u.nome : 'Nova pessoa na equipe',
     corpo: `<div class="grade-form">
-        <label class="campo"><span>Usuário do Hub</span><input class="entrada" id="u-login" value="${h(u?.login || '')}" ${u ? 'disabled' : ''} placeholder="o mesmo login usado no Hub" autocomplete="off">${u ? '' : '<small>Exatamente como no Hub (maiúsculas e minúsculas contam).</small>'}</label>
+        <label class="campo"><span>Usuário do Hub</span><input class="entrada" id="u-login" value="${h(u?.login || '')}" ${u ? 'disabled' : ''} placeholder="o mesmo login usado no Hub" autocomplete="off">${u ? '' : '<small>O mesmo login usado no Hub (maiúsculas e minúsculas não importam). Se a pessoa já aparece na lista, use Editar.</small>'}</label>
         <label class="campo"><span>Nome</span><input class="entrada" id="u-nome" value="${h(u?.nome || '')}"></label>
       </div>
       <label class="campo"><span>Papel</span><select class="entrada" id="u-papel"><option value="atendente">Atendente</option><option value="gestor" ${u?.papel === 'gestor' ? 'selected' : ''}>Gestor (Ajustes e Relatórios)</option></select></label>

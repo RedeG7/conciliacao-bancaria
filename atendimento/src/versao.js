@@ -1,8 +1,18 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.2.1';
+export const VERSAO = '1.2.2';
 
 export const NOVIDADES = [
+  {
+    versao: '1.2.2',
+    data: '2026-12-04',
+    itens: [
+      'Equipe: o usuário do Hub não diferencia maiúsculas e minúsculas ("Dayse" e "dayse" são a mesma pessoa) e o sistema não deixa cadastrar a mesma pessoa duas vezes',
+      'Cadastro repetido aparece marcado na lista para ser excluído',
+      'O papel definido na Equipe passa a valer sempre: administrador do Hub só entra como gestor no primeiro acesso',
+      'Lista da Equipe mais clara: usuário do Hub, "Todos os setores", "Sem aviso" e coluna Situação',
+    ],
+  },
   {
     versao: '1.2.1',
     data: '2026-12-03',

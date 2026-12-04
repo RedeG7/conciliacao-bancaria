@@ -26,17 +26,29 @@ function cookieSessao(token, maxAgeS) {
 }
 
 // usuário do escritório (criado no primeiro acesso)
+// Login do Hub sem diferença de maiúsculas/minúsculas ("Dayse" = "dayse").
+// O papel do Hub (administrador = gestor) só vale na criação: depois, quem
+// manda é o cadastro em Ajustes > Equipe.
 export async function garantirUsuario({ office, login, nome, gestor }) {
-  const u = await um(
-    `INSERT INTO usuarios (office, login, nome, papel, ultimo_acesso)
-       VALUES ($1, $2, $3, $4, NOW())
-     ON CONFLICT (office, login) DO UPDATE
-       SET nome = EXCLUDED.nome, ultimo_acesso = NOW(),
-           papel = CASE WHEN $5 THEN 'gestor' ELSE usuarios.papel END
-     RETURNING *`,
-    [office, login, nome || login, gestor ? 'gestor' : 'atendente', !!gestor]
+  const achado = await um(
+    `SELECT id FROM usuarios WHERE office = $1 AND lower(login) = lower($2)
+      ORDER BY (login = $2) DESC, (ultimo_acesso IS NOT NULL) DESC, id LIMIT 1`,
+    [office, login]
   );
-  return u;
+  if (achado) {
+    return um(
+      `UPDATE usuarios SET nome = $2, ultimo_acesso = NOW(),
+              login = CASE WHEN EXISTS (SELECT 1 FROM usuarios o WHERE o.office = usuarios.office AND o.login = $3 AND o.id <> usuarios.id)
+                           THEN login ELSE $3 END
+        WHERE id = $1 RETURNING *`,
+      [achado.id, nome || login, login]
+    );
+  }
+  return um(
+    `INSERT INTO usuarios (office, login, nome, papel, ultimo_acesso)
+       VALUES ($1, $2, $3, $4, NOW()) RETURNING *`,
+    [office, login, nome || login, gestor ? 'gestor' : 'atendente']
+  );
 }
 
 export async function criarSessao(res, usuario, dados = {}) {
