@@ -473,3 +473,8 @@ h2.secao small { font-size: 12.5px; font-weight: 500; color: var(--text-3); marg
 
 /* 1.6.0: faixa do grupo sempre aberto */
 .faixa.grupo-aberto { background: color-mix(in srgb, #0891b2 12%, var(--surface)); color: var(--text-2); }
+
+/* 1.7.0: nome do escritório ao lado do título */
+.titulo-marca { color: var(--accent-texto, var(--accent)); font-weight: 750; }
+.previa-nome { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding: 12px 14px; border: 1px dashed var(--border); border-radius: 12px; font-size: 17px; }
+.previa-nome > span { font-size: 11px; font-weight: 700; color: var(--text-3); text-transform: uppercase; letter-spacing: .05em; }

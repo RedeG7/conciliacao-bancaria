@@ -106,7 +106,7 @@ api.get('/eu', r(async (req, res) => {
 // identidade visual do escritório: vale para todos que entram
 async function marcaDo(office) {
   const cfg = await lerConfig(office);
-  return { cor: /^#[0-9a-f]{6}$/i.test(cfg.marca_cor) ? cfg.marca_cor : '', logo: cfg.marca_logo || '' };
+  return { cor: /^#[0-9a-f]{6}$/i.test(cfg.marca_cor) ? cfg.marca_cor : '', logo: cfg.marca_logo || '', nome: String(cfg.marca_nome || '').trim() };
 }
 
 api.post('/escritorio', r(async (req, res) => {
@@ -409,6 +409,7 @@ gestor.put('/config', r(async (req, res) => {
   const cor = req.body?.marca_cor;
   if (cor != null && cor !== '' && !/^#[0-9a-f]{6}$/i.test(cor)) throw new Error('Cor inválida. Use o formato #RRGGBB.');
   if (req.body) delete req.body.marca_logo; // a logo só muda pelo envio do arquivo
+  if (req.body?.marca_nome != null) req.body.marca_nome = String(req.body.marca_nome).replace(/\s+/g, ' ').trim().slice(0, 40);
   await salvarConfig(req.office, req.body || {});
   res.json(configParaTela(await lerConfig(req.office)));
 }));

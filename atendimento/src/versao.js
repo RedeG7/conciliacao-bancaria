@@ -1,8 +1,16 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.6.0';
+export const VERSAO = '1.7.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.7.0',
+    data: '2026-12-04',
+    itens: [
+      'Ajustes > Identidade visual: campo Nome do escritório. O nome aparece ao lado do título de cada tela (ex.: Atendimentos Real4u, Ajustes Real4u), na cor da marca, e na aba do navegador',
+      'A assistente de IA se apresenta aos clientes com esse nome, quando preenchido',
+    ],
+  },
   {
     versao: '1.6.0',
     data: '2026-12-04',

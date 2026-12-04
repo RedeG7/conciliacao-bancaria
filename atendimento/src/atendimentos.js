@@ -71,7 +71,12 @@ async function setoresAtivos(office) {
 }
 
 async function nomeEscritorio(office) {
-  const r = await um("SELECT valor FROM config WHERE office = $1 AND chave = 'nome_escritorio'", [office]);
+  // nome escolhido em Ajustes > Identidade visual; senão, o nome do escritório no Hub
+  const r = await um(
+    `SELECT COALESCE(NULLIF(TRIM(MAX(valor) FILTER (WHERE chave = 'marca_nome')), ''), MAX(valor) FILTER (WHERE chave = 'nome_escritorio')) AS valor
+       FROM config WHERE office = $1 AND chave IN ('marca_nome', 'nome_escritorio')`,
+    [office]
+  );
   return r?.valor || '';
 }
 

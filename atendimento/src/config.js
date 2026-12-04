@@ -29,6 +29,7 @@ export const PADROES = {
   avisar_equipe: 'true',
   // identidade visual (Ajustes > Identidade visual)
   marca_cor: '',
+  marca_nome: '',
   marca_logo: '',
 };
 

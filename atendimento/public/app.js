@@ -266,9 +266,11 @@ function aoClicarGlobal(e) {
 }
 
 function definirTitulo(t, sub = '') {
-  $('#titulo').textContent = t;
+  E.titulo = [t, sub];
+  const nome = String(E.eu?.marca?.nome || '').trim();
+  $('#titulo').innerHTML = `${h(t)}${nome ? ` <span class="titulo-marca">${h(nome)}</span>` : ''}`;
   $('#subtitulo').textContent = sub;
-  document.title = `${t} · Atendimento`;
+  document.title = `${t} · ${nome || 'Atendimento'}`;
 }
 
 function rotear() {
@@ -1591,6 +1593,12 @@ function aplicarMarca(previa = null) {
   });
   const topo = $('#logo-topo');
   if (topo) { topo.hidden = !m.logo; if (m.logo) topo.src = m.logo; }
+  if (E.titulo && $('#titulo')) {
+    const salvo = E.eu?.marca;
+    if (previa && E.eu) E.eu.marca = { ...salvo, nome: m.nome };
+    definirTitulo(...E.titulo);
+    if (previa && E.eu) E.eu.marca = salvo;
+  }
 }
 
 // Cores mais marcantes de uma imagem (para sugerir a cor pela logo)
@@ -1624,7 +1632,16 @@ function cfgMarca() {
   const m = { ...(E.eu.marca || {}) };
   let cor = corValida(m.cor) || COR_PADRAO;
   const SUGESTOES = ['#2563eb', '#0f766e', '#16a34a', '#7c3aed', '#db2777', '#dc2626', '#ea580c', '#ca8a04', '#0f172a'];
-  $('#cfg').innerHTML = `<div class="grade-2 marca-cfg">
+  $('#cfg').innerHTML = `<div class="cartao" style="margin-bottom:16px"><div class="corpo">
+      <h3 style="margin:0 0 4px">Nome do escritório</h3>
+      <p style="margin:0 0 14px;color:var(--text-2);font-size:13px">Aparece ao lado do título de cada tela (ex.: <b>Atendimentos Real4u</b>, <b>Ajustes Real4u</b>), na aba do navegador e na apresentação da assistente de IA aos clientes. Deixe em branco para usar só o título.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <input class="entrada" id="m-nome" maxlength="40" value="${h(m.nome || '')}" placeholder="Ex.: Real4u" style="flex:1;min-width:200px;max-width:360px" aria-label="Nome do escritório">
+        <button class="btn primario" id="m-salvar-nome">Salvar nome</button>
+      </div>
+      <div class="previa-nome"><span>Prévia</span><b id="m-previa-nome"></b></div>
+    </div></div>
+    <div class="grade-2 marca-cfg">
     <div class="cartao"><div class="corpo">
       <h3 style="margin:0 0 4px">Logo da empresa</h3>
       <p style="margin:0 0 14px;color:var(--text-2);font-size:13px">Aparece no menu lateral e, no celular, no topo da tela. PNG, JPG ou WebP, até 2 MB. Prefira a versão com fundo transparente.</p>
@@ -1674,6 +1691,23 @@ function cfgMarca() {
   $('#m-hex').addEventListener('input', (e) => { const v = e.target.value.trim(); usar(v.startsWith('#') ? v : `#${v}`); });
   $$('[data-cor]').forEach((b) => b.addEventListener('click', () => usar(b.dataset.cor)));
   $('#m-padrao').onclick = () => usar(COR_PADRAO);
+  const previaNome = () => {
+    const v = $('#m-nome').value.replace(/\s+/g, ' ').trim();
+    $('#m-previa-nome').innerHTML = `Atendimentos${v ? ` <span class="titulo-marca">${h(v)}</span>` : ''}`;
+    aplicarMarca({ ...E.eu.marca, cor, nome: v });
+  };
+  $('#m-nome').addEventListener('input', previaNome);
+  $('#m-nome').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#m-salvar-nome').click(); });
+  $('#m-salvar-nome').onclick = async () => {
+    try {
+      const cfg = await api('/config', { method: 'PUT', body: { marca_nome: $('#m-nome').value } });
+      E.eu.marca = { ...E.eu.marca, nome: String(cfg.marca_nome || '').trim() };
+      $('#m-nome').value = E.eu.marca.nome;
+      aplicarMarca(); previaNome();
+      toast(E.eu.marca.nome ? 'Nome salvo para todo o escritório.' : 'Nome removido.');
+    } catch (e) { falhou(e); }
+  };
+  previaNome();
   $('#m-salvar').onclick = async () => {
     try {
       const salvar = cor === COR_PADRAO ? '' : cor;
