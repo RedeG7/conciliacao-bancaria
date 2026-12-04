@@ -184,6 +184,9 @@ CREATE TABLE IF NOT EXISTS protocolo_seq (
 -- 1.1.0: grupos do WhatsApp (recebe e responde, sem a assistente de IA)
 ALTER TABLE conexoes ADD COLUMN IF NOT EXISTS grupos BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE atendimentos ADD COLUMN IF NOT EXISTS grupo BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- 1.3.0: permissões por pessoa (só as que fogem do padrão do papel)
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS permissoes JSONB NOT NULL DEFAULT '{}'::jsonb;
 `;
 
 export async function migrar() {

@@ -342,3 +342,9 @@ textarea.entrada { height: auto; padding: 10px 12px; resize: vertical; min-heigh
   .chat-cab { padding: 0 10px; gap: 8px; }
   .compositor .modo > span { display: none; }
 }
+
+/* Equipe > Permissões: duas colunas de chaves */
+.grade-perm { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; }
+.grade-perm .linha-chave { padding: 12px 0; }
+.grade-perm .linha-chave:last-child { border-bottom: 1px solid var(--border); }
+@media (max-width: 640px) { .grade-perm { grid-template-columns: minmax(0, 1fr); } }

@@ -89,16 +89,31 @@ test('versão visível bate com a primeira novidade', () => {
   assert.equal(NOVIDADES[0].versao, VERSAO);
 });
 
-test('acesso por setor', async () => {
-  const { podeVer, condicaoSQL } = await import('../src/acesso.js');
-  const livre = { id: 1, setores: [] };
-  const fiscal = { id: 2, setores: [10] };
-  assert.equal(podeVer(livre, { setor_id: 99, atendente_id: null }), true);
-  assert.equal(podeVer(fiscal, { setor_id: 10, atendente_id: null }), true);
-  assert.equal(podeVer(fiscal, { setor_id: 11, atendente_id: null }), false);
-  assert.equal(podeVer(fiscal, { setor_id: null, atendente_id: null }), false);
-  assert.equal(podeVer(fiscal, { setor_id: 11, atendente_id: 2 }), true);
+test('acesso por setor e permissões', async () => {
+  const { podeVer, condicaoSQL, permissoesEfetivas } = await import('../src/acesso.js');
+  const livre = { id: 1, papel: 'atendente', setores: [] };
+  const fiscal = { id: 2, papel: 'atendente', setores: [10] };
+  assert.equal(podeVer(livre, { setor_id: 99, atendente_id: null, status: 'fila' }), true);
+  assert.equal(podeVer(livre, { setor_id: null, atendente_id: null, status: 'ia' }), true);
+  assert.equal(podeVer(fiscal, { setor_id: 10, atendente_id: null, status: 'fila' }), true);
+  assert.equal(podeVer(fiscal, { setor_id: 11, atendente_id: null, status: 'fila' }), false);
+  assert.equal(podeVer(fiscal, { setor_id: null, atendente_id: null, status: 'ia' }), false);
+  assert.equal(podeVer(fiscal, { setor_id: 11, atendente_id: 2, status: 'atendimento' }), true);
+  // permissões
+  const semGrupo = { ...livre, permissoes: permissoesEfetivas('atendente', { grupos: false }) };
+  assert.equal(podeVer(semGrupo, { setor_id: 1, atendente_id: null, status: 'fila', grupo: true }), false);
+  const soMeus = { ...livre, permissoes: permissoesEfetivas('atendente', { ver_outros_atendentes: false, ver_fila: false }) };
+  assert.equal(podeVer(soMeus, { setor_id: 1, atendente_id: 5, status: 'atendimento' }), false);
+  assert.equal(podeVer(soMeus, { setor_id: 1, atendente_id: null, status: 'fila' }), false);
+  assert.equal(podeVer(soMeus, { setor_id: 1, atendente_id: 1, status: 'fila' }), true);
+  const todos = { ...fiscal, permissoes: permissoesEfetivas('atendente', { ver_outros_setores: true }, [10]) };
+  assert.equal(podeVer(todos, { setor_id: 11, atendente_id: null, status: 'fila' }), true);
+  // SQL com o mesmo critério
+  assert.equal(condicaoSQL(livre, ['x']), null);
   const p = ['x'];
-  assert.equal(condicaoSQL(livre, p), null);
-  assert.match(condicaoSQL(fiscal, p), /ANY\(\$2::int\[\]\) OR a\.atendente_id = \$3/);
+  assert.equal(condicaoSQL(fiscal, p), '(a.atendente_id = $3 OR ((a.setor_id = ANY($2::int[]))))');
+  assert.deepEqual(p, ['x', [10], 2]);
+  assert.ok(condicaoSQL(soMeus, ['x']).includes("a.atendente_id IS NULL AND NOT (a.atendente_id IS NULL AND a.status IN ('ia', 'fila'))"));
+  assert.equal(permissoesEfetivas('gestor', {}).relatorios, true);
+  assert.equal(permissoesEfetivas('atendente', {}).relatorios, false);
 });

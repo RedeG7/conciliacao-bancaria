@@ -50,7 +50,7 @@ async function gravarMensagem({ atendimento, autor, autorId = null, autorNome = 
   );
   if (!m) return null; // eco repetido
   await q('UPDATE atendimentos SET ultima_mensagem_em = GREATEST(ultima_mensagem_em, $2) WHERE id = $1', [atendimento.id, data]);
-  const dono = await um('SELECT id, setor_id, atendente_id FROM atendimentos WHERE id = $1', [atendimento.id]);
+  const dono = await um('SELECT id, setor_id, atendente_id, status, grupo FROM atendimentos WHERE id = $1', [atendimento.id]);
   emitir(atendimento.office, 'mensagem', m, dono || atendimento);
   return m;
 }
@@ -203,11 +203,17 @@ export async function receberMensagem(ev) {
 async function rodarAssistente(a, cfg, { textoIA, imagens }) {
   const office = a.office;
   const setores = await setoresAtivos(office);
+  // equipe para a IA (sem cadastro repetido que nunca foi usado)
+  const equipe = (await todos(
+    `SELECT u.id, u.nome, u.setores FROM usuarios u WHERE u.office = $1 AND u.ativo
+        AND NOT (u.ultimo_acesso IS NULL AND EXISTS (SELECT 1 FROM usuarios o WHERE o.office = u.office AND o.id <> u.id AND lower(o.login) = lower(u.login)))
+      ORDER BY u.nome`, [office]))
+    .map((u) => ({ id: u.id, nome: u.nome, setoresIds: u.setores || [], setores: (u.setores || []).map((id) => setores.find((s) => s.id === id)?.nome).filter(Boolean) }));
   const contato = await um('SELECT * FROM contatos WHERE id = $1', [a.contato_id]);
   let r;
   try {
     r = await responderCliente({
-      cfg, setores, contato, atendimento: a, escritorio: await nomeEscritorio(office),
+      cfg, setores, equipe, contato, atendimento: a, escritorio: await nomeEscritorio(office),
       mensagem: textoIA, imagens,
       consultarProtocolos: async () => (await todos(
         `SELECT a.protocolo, a.status, a.assunto, s.nome AS setor, to_char(a.criado_em AT TIME ZONE INTERVAL '-03:00', 'DD/MM/YYYY') AS data
@@ -257,33 +263,38 @@ async function rodarAssistente(a, cfg, { textoIA, imagens }) {
   }
   if (acoes.transferir || acoes.protocolo) {
     const resumo = acoes.transferir?.resumo || '';
+    // cliente pediu uma pessoa: vai para a fila dela (no setor dela, se o atual não for)
+    const pessoa = equipe.find((u) => u.id === acoes.transferir?.atendenteId) || null;
+    const setorPessoa = pessoa && pessoa.setoresIds.length && !pessoa.setoresIds.includes(b.setor_id) ? pessoa.setoresIds[0] : null;
     await q(
       `UPDATE atendimentos SET status = 'fila', fila_em = NOW(),
               resumo = CASE WHEN $2 <> '' AND $3 THEN $2 ELSE resumo END,
-              assunto = COALESCE(assunto, NULLIF($4, ''))
+              assunto = COALESCE(assunto, NULLIF($4, '')),
+              atendente_id = $5, setor_id = COALESCE($6, setor_id)
         WHERE id = $1`,
-      [a.id, resumo, comportamentos(cfg).resumo || !b.resumo, acoes.transferir?.motivo || '']
+      [a.id, resumo, comportamentos(cfg).resumo || !b.resumo, acoes.transferir?.motivo || '', pessoa?.id || null, setorPessoa]
     );
     b = await avisarMudanca(office, a.id);
-    if (acoes.transferir?.motivo || resumo) {
-      await gravarMensagem({
-        atendimento: b, autor: 'nota', autorNome: cfg.ia_nome || 'Assistente',
-        corpo: `Transferido pela assistente.${acoes.transferir?.motivo ? `\nMotivo: ${acoes.transferir.motivo}` : ''}${resumo && comportamentos(cfg).resumo ? `\nResumo: ${resumo}` : ''}`,
-      });
-    }
-    await avisarEquipe(b, cfg, 'Cliente aguardando atendente').catch(() => {});
+    const destino = pessoa ? `para a fila de ${pessoa.nome}, a pedido do cliente` : b.setor_nome ? `para a fila do setor ${b.setor_nome}` : 'para a fila';
+    await gravarMensagem({
+      atendimento: b, autor: 'nota', autorNome: cfg.ia_nome || 'Assistente',
+      corpo: `Transferido pela assistente ${destino}.${acoes.transferir?.motivo ? `\nMotivo: ${acoes.transferir.motivo}` : ''}${resumo && comportamentos(cfg).resumo ? `\nResumo: ${resumo}` : ''}`,
+    });
+    if (pessoa) await avisarEquipe(b, cfg, 'Cliente pediu para falar com você', pessoa.id).catch(() => {});
+    else await avisarEquipe(b, cfg, 'Cliente aguardando atendente').catch(() => {});
     return;
   }
   await avisarMudanca(office, a.id);
 }
 
 // Aviso no WhatsApp dos atendentes do setor (com WhatsApp no cadastro)
-async function avisarEquipe(a, cfg, titulo) {
+async function avisarEquipe(a, cfg, titulo, soPessoaId = null) {
   if (!ligado(cfg.avisar_equipe)) return;
   const equipe = await todos(
     `SELECT whatsapp FROM usuarios WHERE office = $1 AND ativo AND COALESCE(whatsapp, '') <> ''
-        AND (cardinality(setores) = 0 OR $2::int = ANY(setores))`,
-    [a.office, a.setor_id]
+        AND ($3::int IS NULL OR id = $3)
+        AND ($3::int IS NOT NULL OR cardinality(setores) = 0 OR $2::int = ANY(setores))`,
+    [a.office, a.setor_id, soPessoaId]
   );
   const vistos = new Set();
   const texto = `🔔 *${titulo}*\nProtocolo ${a.protocolo}${a.setor_nome ? ` · ${a.setor_nome}` : ''}\n`

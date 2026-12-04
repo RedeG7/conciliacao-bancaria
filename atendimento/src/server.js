@@ -16,7 +16,13 @@ import { relatorio, agora, linhasExportacao, paraCSV } from './relatorios.js';
 import { resumirParaAtendente, comportamentos } from './bot.js';
 import { configIA, rodarIA, MODELOS_PADRAO } from './ia.js';
 import { VERSAO, NOVIDADES } from './versao.js';
-import { podeVer, condicaoSQL } from './acesso.js';
+import {
+  podeVer, condicaoSQL, pode, PERMISSOES, permissoesPadrao, permissoesEfetivas, limparPermissoes,
+} from './acesso.js';
+
+const exigirPermissao = (chave) => (req, res, next) => (pode(req.usuario, chave)
+  ? next()
+  : res.status(403).json({ erro: 'Você não tem permissão para isso. Fale com um gestor.' }));
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 16 * 1024 * 1024 } });
@@ -89,6 +95,10 @@ api.get('/eu', r(async (req, res) => {
     hub: d.hub || '',
     versao: VERSAO,
     novidades: NOVIDADES,
+    catalogoPermissoes: {
+      lista: PERMISSOES,
+      padrao: { atendente: permissoesPadrao('atendente'), gestor: permissoesPadrao('gestor') },
+    },
   });
 }));
 
@@ -101,7 +111,7 @@ api.get('/eventos', (req, res) => assinar(req.office, res, req.usuario));
 
 // atendimento de setor que a pessoa não atende: nem abre, nem mexe
 api.use('/atendimentos/:id', r(async (req, res, next) => {
-  const a = await um('SELECT id, setor_id, atendente_id FROM atendimentos WHERE office = $1 AND id = $2', [req.office, Number(req.params.id)]);
+  const a = await um('SELECT id, setor_id, atendente_id, status, grupo FROM atendimentos WHERE office = $1 AND id = $2', [req.office, Number(req.params.id)]);
   if (!a || !podeVer(req.usuario, a)) return res.status(404).json({ erro: 'Atendimento não encontrado ou de outro setor.' });
   next();
 }));
@@ -144,7 +154,7 @@ api.get('/atendimentos/:id', r(async (req, res) => {
   const [mensagens, contato, anteriores] = await Promise.all([
     atend.mensagensDo(req.office, a.id),
     um('SELECT * FROM contatos WHERE id = $1', [a.contato_id]),
-    todos(`SELECT id, protocolo, status, assunto, criado_em, avaliacao, setor_id, atendente_id FROM atendimentos
+    todos(`SELECT id, protocolo, status, assunto, criado_em, avaliacao, setor_id, atendente_id, grupo FROM atendimentos
             WHERE office = $1 AND telefone = $2 AND id <> $3 ORDER BY criado_em DESC LIMIT 30`, [req.office, a.telefone, a.id])
       .then((l) => l.filter((x) => podeVer(req.usuario, x)).slice(0, 10)),
   ]);
@@ -168,12 +178,16 @@ api.post('/atendimentos/:id/nota', r(async (req, res) => {
   if (!texto) throw new Error('Escreva a nota.');
   res.json(await atend.nota(req.office, Number(req.params.id), req.usuario, texto));
 }));
-api.post('/atendimentos/:id/transferir', r(async (req, res) => {
+api.post('/atendimentos/:id/transferir', exigirPermissao('transferir'), r(async (req, res) => {
   res.json(await atend.transferir(req.office, Number(req.params.id), req.usuario, {
     setorId: Number(req.body.setorId) || null, atendenteId: Number(req.body.atendenteId) || null, motivo: String(req.body.motivo || ''),
   }));
 }));
 api.post('/atendimentos/:id/finalizar', r(async (req, res) => {
+  const at = await um('SELECT status, atendente_id FROM atendimentos WHERE office = $1 AND id = $2', [req.office, Number(req.params.id)]);
+  if (at && ['ia', 'fila'].includes(at.status) && at.atendente_id !== req.usuario.id && !pode(req.usuario, 'finalizar_fila')) {
+    throw new Error('Você não tem permissão para finalizar atendimentos da fila. Assuma a conversa antes.');
+  }
   res.json(await atend.finalizar(req.office, Number(req.params.id), { usuario: req.usuario, enviarMensagem: req.body.silencioso !== true }));
 }));
 api.post('/atendimentos/:id/reabrir', r(async (req, res) => res.json(await atend.reabrir(req.office, Number(req.params.id), req.usuario))));
@@ -193,14 +207,14 @@ api.post('/atendimentos/:id/resumo', r(async (req, res) => {
   const mensagens = await atend.mensagensDo(req.office, a.id);
   res.json(await resumirParaAtendente({ cfg, mensagens, atendimento: a }));
 }));
-api.post('/conversas', r(async (req, res) => {
+api.post('/conversas', exigirPermissao('iniciar'), r(async (req, res) => {
   res.json(await atend.iniciarConversa(req.office, req.usuario, {
     conexaoId: Number(req.body.conexaoId), numero: req.body.numero, nome: String(req.body.nome || '').trim(), setorId: Number(req.body.setorId) || null,
   }));
 }));
 
 // ------------------------------------------------ contatos
-api.get('/contatos', r(async (req, res) => {
+api.get('/contatos', exigirPermissao('contatos'), r(async (req, res) => {
   const busca = `%${String(req.query.busca || '').toLowerCase()}%`;
   res.json(await todos(
     `SELECT c.*, (SELECT COUNT(*)::int FROM atendimentos a WHERE a.contato_id = c.id) AS atendimentos,
@@ -211,7 +225,7 @@ api.get('/contatos', r(async (req, res) => {
     [req.office, busca]
   ));
 }));
-api.put('/contatos/:id', r(async (req, res) => {
+api.put('/contatos/:id', exigirPermissao('contatos'), r(async (req, res) => {
   const b = req.body || {};
   const c = await um(
     `UPDATE contatos SET nome = $3, empresa = $4, documento = $5, email = $6, observacoes = $7
@@ -224,11 +238,14 @@ api.put('/contatos/:id', r(async (req, res) => {
 
 // ------------------------------------------------ cadastros (leitura para todos)
 api.get('/setores', r(async (req, res) => res.json(await todos('SELECT * FROM setores WHERE office = $1 ORDER BY ordem, nome', [req.office]))));
-api.get('/equipe', r(async (req, res) => res.json(await todos(
-  `SELECT u.id, u.login, u.nome, u.papel, u.setores, u.whatsapp, u.ativo, u.ultimo_acesso,
-          (SELECT o.login FROM usuarios o WHERE o.office = u.office AND o.id <> u.id AND lower(o.login) = lower(u.login)
-            ORDER BY o.ultimo_acesso DESC NULLS LAST LIMIT 1) AS repetido_de
-     FROM usuarios u WHERE u.office = $1 ORDER BY u.nome`, [req.office]))));
+api.get('/equipe', r(async (req, res) => {
+  const lista = await todos(
+    `SELECT u.id, u.login, u.nome, u.papel, u.setores, u.whatsapp, u.ativo, u.ultimo_acesso, u.permissoes,
+            (SELECT o.login FROM usuarios o WHERE o.office = u.office AND o.id <> u.id AND lower(o.login) = lower(u.login)
+              ORDER BY o.ultimo_acesso DESC NULLS LAST LIMIT 1) AS repetido_de
+       FROM usuarios u WHERE u.office = $1 ORDER BY u.nome`, [req.office]);
+  res.json(lista.map((u) => ({ ...u, permissoes: permissoesEfetivas(u.papel, u.permissoes, u.setores) })));
+}));
 api.get('/respostas', r(async (req, res) => res.json(await todos('SELECT * FROM respostas_rapidas WHERE office = $1 ORDER BY atalho', [req.office]))));
 api.get('/conexoes', r(async (req, res) => {
   const lista = await todos(
@@ -274,10 +291,10 @@ gestor.post('/equipe', r(async (req, res) => {
   const existe = await um('SELECT nome, login FROM usuarios WHERE office = $1 AND lower(login) = lower($2)', [req.office, login]);
   if (existe) throw new Error(`${existe.nome} já está na equipe com o usuário "${existe.login}". Use Editar no cadastro dela para mudar papel e setores.`);
   res.json(await um(
-    `INSERT INTO usuarios (office, login, nome, papel, setores, whatsapp) VALUES ($1, $2, $3, $4, $5, $6)
+    `INSERT INTO usuarios (office, login, nome, papel, setores, whatsapp, permissoes) VALUES ($1, $2, $3, $4, $5, $6, $7)
      RETURNING id, login, nome, papel, setores, whatsapp, ativo, ultimo_acesso`,
     [req.office, login, nome, b.papel === 'gestor' ? 'gestor' : 'atendente',
-      (b.setores || []).map(Number).filter(Boolean), String(b.whatsapp || '').replace(/\D/g, '') || null]
+      (b.setores || []).map(Number).filter(Boolean), String(b.whatsapp || '').replace(/\D/g, '') || null, JSON.stringify(limparPermissoes(b.permissoes))]
   ));
 }));
 gestor.delete('/equipe/:id', r(async (req, res) => {
@@ -291,10 +308,12 @@ gestor.put('/equipe/:id', r(async (req, res) => {
   const b = req.body || {};
   if (Number(req.params.id) === req.usuario.id && b.papel && b.papel !== 'gestor') throw new Error('Você não pode tirar o seu próprio acesso de gestor.');
   const u = await um(
-    `UPDATE usuarios SET papel = $3, setores = $4, whatsapp = $5, ativo = $6, nome = COALESCE(NULLIF($7, ''), nome) WHERE office = $1 AND id = $2
+    `UPDATE usuarios SET papel = $3, setores = $4, whatsapp = $5, ativo = $6, nome = COALESCE(NULLIF($7, ''), nome),
+            permissoes = CASE WHEN $8::jsonb IS NULL THEN permissoes ELSE $8::jsonb END WHERE office = $1 AND id = $2
      RETURNING id, login, nome, papel, setores, whatsapp, ativo`,
     [req.office, Number(req.params.id), b.papel === 'gestor' ? 'gestor' : 'atendente',
-      (b.setores || []).map(Number).filter(Boolean), String(b.whatsapp || '').replace(/\D/g, '') || null, b.ativo !== false, String(b.nome || '').trim()]
+      (b.setores || []).map(Number).filter(Boolean), String(b.whatsapp || '').replace(/\D/g, '') || null, b.ativo !== false, String(b.nome || '').trim(),
+      b.permissoes && typeof b.permissoes === 'object' ? JSON.stringify(limparPermissoes(b.permissoes)) : null]
   );
   if (!u) throw new Error('Usuário não encontrado.');
   if (!u.ativo) await q('DELETE FROM sessoes WHERE usuario_id = $1', [u.id]);
@@ -338,12 +357,12 @@ async function conexaoDoEscritorio(req) {
   if (!c) throw new Error('Conexão não encontrada.');
   return c;
 }
-gestor.post('/conexoes/:id/conectar', r(async (req, res) => {
+api.post('/conexoes/:id/conectar', exigirPermissao('conexoes'), r(async (req, res) => {
   const c = await conexaoDoEscritorio(req);
   whatsapp.definirGrupos(c.id, c.office, c.grupos);
   res.json(await whatsapp.conectar(c.id, c.office));
 }));
-gestor.post('/conexoes/:id/desconectar', r(async (req, res) => {
+api.post('/conexoes/:id/desconectar', exigirPermissao('conexoes'), r(async (req, res) => {
   const c = await conexaoDoEscritorio(req);
   await whatsapp.desconectar(c.id, true);
   await q('UPDATE conexoes SET numero = NULL WHERE id = $1', [c.id]);
@@ -381,8 +400,8 @@ gestor.post('/config/testar-ia', r(async (req, res) => {
   res.json({ resposta, provedor: conf.provedor, modelo: conf.modelo });
 }));
 
-gestor.get('/relatorios', r(async (req, res) => res.json(await relatorio(req.office, req.query, req.usuario))));
-gestor.get('/relatorios/exportar', r(async (req, res) => {
+api.get('/relatorios', exigirPermissao('relatorios'), r(async (req, res) => res.json(await relatorio(req.office, req.query, req.usuario))));
+api.get('/relatorios/exportar', exigirPermissao('relatorios'), r(async (req, res) => {
   const linhas = await linhasExportacao(req.office, req.query, req.usuario);
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="atendimentos_${req.query.de || ''}_${req.query.ate || ''}.csv"`);

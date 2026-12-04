@@ -1,8 +1,18 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.2.2';
+export const VERSAO = '1.3.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.3.0',
+    data: '2026-12-04',
+    itens: [
+      'Assistente de IA transfere a pedido do cliente: pediu um setor, vai para a fila do setor; pediu uma pessoa pelo nome, vai para a fila dessa pessoa (e ela recebe o aviso no WhatsApp)',
+      'Conversa na fila de uma pessoa aparece com "Para você" / "Para Fulano"',
+      'Equipe: aba Permissões em cada pessoa - ver a fila, sem setor, outros setores, outros atendentes, grupos, finalizar da fila, transferir, iniciar conversa, ações nas conexões, Painel, Contatos e Relatórios',
+      'Atendente com "Ações nas conexões" pode conectar e ler o QR Code em Ajustes > Conexões; com "Ver Relatórios", vê os relatórios',
+    ],
+  },
   {
     versao: '1.2.2',
     data: '2026-12-04',

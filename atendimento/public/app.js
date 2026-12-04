@@ -101,10 +101,11 @@ function duracao(min) {
 const minutosDesde = (d) => (d ? (Date.now() - new Date(d).getTime()) / 60000 : null);
 const pct = (v) => (v == null ? '—' : `${Math.round(v * 100)}%`);
 const ehGestor = () => E.eu?.usuario?.papel === 'gestor';
+const pode = (k) => !!E.eu?.usuario?.permissoes?.[k];
 // setores que a pessoa enxerga (sem setores no cadastro = todos)
 const meusSetores = () => {
   const ids = (E.eu?.usuario?.setores || []).map(Number);
-  return ids.length ? E.setores.filter((s) => ids.includes(Number(s.id))) : E.setores;
+  return ids.length && !pode('ver_outros_setores') ? E.setores.filter((s) => ids.includes(Number(s.id))) : E.setores;
 };
 
 function modal({ titulo, corpo, pe = '', largo = false, aoAbrir }) {
@@ -204,9 +205,10 @@ function montarLayout() {
   const u = E.eu.usuario;
   const itens = [
     ['atendimentos', 'chat', 'Atender'],
-    ['painel', 'painel', 'Painel'],
-    ['contatos', 'contatos', 'Contatos'],
-    ...(ehGestor() ? [['relatorios', 'relatorios', 'Relatórios'], ['config', 'config', 'Ajustes']] : []),
+    ...(pode('painel') ? [['painel', 'painel', 'Painel']] : []),
+    ...(pode('contatos') ? [['contatos', 'contatos', 'Contatos']] : []),
+    ...(pode('relatorios') ? [['relatorios', 'relatorios', 'Relatórios']] : []),
+    ...(ehGestor() || pode('conexoes') ? [['config', 'config', 'Ajustes']] : []),
   ];
   const escritorios = E.eu.escritorios;
   $('#app').className = '';
@@ -264,10 +266,11 @@ function rotear() {
   const c = $('#conteudo');
   c.className = 'conteudo';
   if (rota === 'atendimentos') return telaAtendimentos(p1 ? Number(p1) : null);
-  if (rota === 'painel') return telaPainel();
-  if (rota === 'contatos') return telaContatos();
-  if (rota === 'relatorios' && ehGestor()) return telaRelatorios();
+  if (rota === 'painel' && pode('painel')) return telaPainel();
+  if (rota === 'contatos' && pode('contatos')) return telaContatos();
+  if (rota === 'relatorios' && pode('relatorios')) return telaRelatorios();
   if (rota === 'config' && ehGestor()) return telaConfig(p1 || 'conexoes', p2);
+  if (rota === 'config' && pode('conexoes')) return telaConfig('conexoes');
   location.hash = '#/atendimentos';
 }
 
@@ -417,7 +420,7 @@ async function telaAtendimentos(id) {
         <div class="lista-topo">
           <div style="display:flex;gap:8px">
             <div class="busca" style="flex:1">${ic('busca')}<input class="entrada" id="busca" placeholder="Buscar nome, empresa, número, protocolo" value="${h(E.busca)}"></div>
-            <button class="btn primario icone" data-nova title="Nova conversa">${ic('mais')}</button>
+            ${pode('iniciar') ? `<button class="btn primario icone" data-nova title="Nova conversa">${ic('mais')}</button>` : ''}
           </div>
           <div class="filtros-fila" id="filtros"></div>
           ${meusSetores().length > 1 ? `<select class="entrada" id="setor-filtro" style="height:32px;font-size:13px"><option value="">${meusSetores().length < E.setores.length ? 'Todos os meus setores' : 'Todos os setores'}</option>${meusSetores().map((s) => `<option value="${s.id}" ${String(s.id) === E.setorFiltro ? 'selected' : ''}>${h(s.nome)}</option>`).join('')}</select>` : ''}
@@ -430,7 +433,7 @@ async function telaAtendimentos(id) {
     let t;
     $('#busca').addEventListener('input', (e) => { clearTimeout(t); t = setTimeout(() => { E.busca = e.target.value; carregarLista(); }, 250); });
     $('#setor-filtro')?.addEventListener('change', (e) => { E.setorFiltro = e.target.value; carregarLista(); });
-    $('[data-nova]').onclick = novaConversa;
+    $('[data-nova]')?.addEventListener('click', novaConversa);
     await carregarLista();
   } else {
     desenharLista();
@@ -499,6 +502,7 @@ function desenharLista() {
           ${E.filtro !== a.status ? `<span class="etiqueta ${a.status}">${STATUS[a.status]}</span>` : ''}
           ${a.prioridade === 'alta' ? '<span class="etiqueta alta">Alta</span>' : ''}
           ${a.atendente_nome && a.status === 'atendimento' && E.filtro !== 'meus' ? `<span class="etiqueta">${h(a.atendente_nome.split(' ')[0])}</span>` : ''}
+          ${a.atendente_id && a.status === 'fila' ? `<span class="etiqueta fila">Para ${a.atendente_id === E.eu.usuario.id ? 'você' : h(a.atendente_nome.split(' ')[0])}</span>` : ''}
           ${espera != null ? `<span class="espera">⏱ ${duracao(espera)}</span>` : ''}
           ${a.nao_lidas ? `<span class="naolidas">${a.nao_lidas}</span>` : ''}
         </div>
@@ -548,8 +552,8 @@ function desenharCabecalhoChat() {
       <small>${a.grupo ? 'Grupo do WhatsApp' : h(telefoneBonito(a.telefone))} · Protocolo ${h(a.protocolo)}${a.conexao_nome ? ` · ${h(a.conexao_nome)}` : ''}</small></div>
     <div class="acoes">
       ${aberto && a.status !== 'atendimento' ? `<button class="btn primario" data-assumir>${ic('check')}<span class="txt">Assumir</span></button>` : ''}
-      ${aberto ? `<button class="btn" data-transferir>${ic('transferir')}<span class="txt">Transferir</span></button>` : ''}
-      ${aberto ? `<button class="btn ok" data-finalizar>${ic('check')}<span class="txt">Finalizar</span></button>` : `<button class="btn" data-reabrir>Reabrir</button>`}
+      ${aberto && pode('transferir') ? `<button class="btn" data-transferir>${ic('transferir')}<span class="txt">Transferir</span></button>` : ''}
+      ${aberto ? (podeFinalizar(a) ? `<button class="btn ok" data-finalizar>${ic('check')}<span class="txt">Finalizar</span></button>` : '') : `<button class="btn" data-reabrir>Reabrir</button>`}
       <button class="btn fantasma icone" data-info title="Detalhes">${ic('info')}</button>
     </div>`;
   $('[data-voltar]', el).onclick = () => { location.hash = '#/atendimentos'; };
@@ -560,12 +564,15 @@ function desenharCabecalhoChat() {
   $('[data-info]', el).onclick = () => { $('.caixa').classList.toggle('mostrar-detalhe'); };
 }
 
+const podeFinalizar = (a) => !['ia', 'fila'].includes(a.status) || a.atendente_id === E.eu.usuario.id || pode('finalizar_fila');
+
 function desenharFaixa() {
   const a = E.detalhe?.atendimento;
   const el = $('#faixa');
   if (!el || !a) return;
   if (a.status === 'ia') el.innerHTML = `<div class="faixa ia">${ic('ia', 'width="18" height="18"')} A assistente de IA está conversando com o cliente. Se você responder, assume o atendimento.<button class="btn p" data-faixa-assumir>Assumir agora</button></div>`;
   else if (a.status === 'fila' && a.grupo) el.innerHTML = `<div class="faixa fila">👥 Conversa de grupo · a IA não participa e nada é enviado automaticamente. Aguardando há ${duracao(minutosDesde(a.fila_em || a.criado_em))}<button class="btn p primario" data-faixa-assumir>Assumir</button></div>`;
+  else if (a.status === 'fila' && a.atendente_id) el.innerHTML = `<div class="faixa fila">⏱ O cliente pediu para falar com ${a.atendente_id === E.eu.usuario.id ? '<b>você</b>' : `<b>${h(a.atendente_nome || 'um atendente')}</b>`} · aguardando há ${duracao(minutosDesde(a.fila_em || a.criado_em))}${a.assunto ? ` · ${h(a.assunto)}` : ''}<button class="btn p primario" data-faixa-assumir>Assumir</button></div>`;
   else if (a.status === 'fila') el.innerHTML = `<div class="faixa fila">⏱ Aguardando atendente há ${duracao(minutosDesde(a.fila_em || a.criado_em))}${a.assunto ? ` · ${h(a.assunto)}` : ''}<button class="btn p primario" data-faixa-assumir>Assumir</button></div>`;
   else if (a.status === 'finalizado') el.innerHTML = `<div class="faixa fim">${ic('check', 'width="18" height="18"')} Finalizado ${a.finalizado_em ? `em ${new Date(a.finalizado_em).toLocaleString('pt-BR')}` : ''}${a.avaliacao ? ` · Nota do cliente: ${'★'.repeat(a.avaliacao)}` : ''}${a.resolvido_por_ia ? ' · resolvido pela IA' : ''}</div>`;
   else el.innerHTML = '';
@@ -1029,15 +1036,15 @@ const ABAS_CONFIG = [['conexoes', 'Conexões'], ['setores', 'Setores'], ['equipe
 async function telaConfig(aba) {
   definirTitulo('Ajustes');
   const c = $('#conteudo');
-  c.innerHTML = `<div class="abas">${ABAS_CONFIG.map(([k, t]) => `<a class="aba ${k === aba ? 'ativa' : ''}" href="#/config/${k}" style="text-decoration:none">${t}</a>`).join('')}</div><div id="cfg"></div>`;
+  c.innerHTML = `<div class="abas">${ABAS_CONFIG.filter(([k]) => ehGestor() || k === 'conexoes').map(([k, t]) => `<a class="aba ${k === aba ? 'ativa' : ''}" href="#/config/${k}" style="text-decoration:none">${t}</a>`).join('')}</div><div id="cfg"></div>`;
   await carregarCadastros().catch(falhou);
   ({ conexoes: cfgConexoes, setores: cfgSetores, equipe: cfgEquipe, ia: cfgIA, mensagens: cfgMensagens, respostas: cfgRespostas }[aba] || cfgConexoes)();
 }
 
 function cfgConexoes() {
   $('#cfg').innerHTML = `<div style="display:flex;align-items:center;margin-bottom:14px"><p style="margin:0;color:var(--text-2)">Cada conexão é um número de WhatsApp. Conecte quantos números quiser e escolha o setor que recebe as conversas de cada um.</p>
-    <button class="btn primario" id="nova-conexao" style="margin-left:auto">${ic('mais')} Nova conexão</button></div><div class="conexoes" id="lista-conexoes"></div>`;
-  $('#nova-conexao').onclick = () => editarConexao();
+    ${ehGestor() ? `<button class="btn primario" id="nova-conexao" style="margin-left:auto">${ic('mais')} Nova conexão</button>` : ''}</div><div class="conexoes" id="lista-conexoes"></div>`;
+  $('#nova-conexao')?.addEventListener('click', () => editarConexao());
   desenharConexoes();
 }
 
@@ -1049,12 +1056,12 @@ function desenharConexoes() {
     <div class="cartao conexao"><div class="corpo">
       <div class="topo-c"><div class="icone-wa">${ic('wa', 'width="24" height="24"')}</div>
         <div style="flex:1;min-width:0"><b style="font-size:15px">${h(x.nome)}</b><div class="status ${x.status}"><i></i>${txt[x.status] || x.status}</div></div>
-        <button class="btn fantasma p" data-editar-con="${x.id}">Editar</button></div>
+        ${ehGestor() ? `<button class="btn fantasma p" data-editar-con="${x.id}">Editar</button>` : ''}</div>
       <dl class="dados" style="margin-top:12px"><dt>Número</dt><dd>${x.numero ? h(telefoneBonito(x.numero)) : '—'}</dd><dt>Setor padrão</dt><dd>${h(x.setor_nome || 'Nenhum (a IA faz a triagem)')}</dd><dt>Assistente de IA</dt><dd>${x.ia_ativa ? 'Ligada' : 'Desligada nesta conexão'}</dd><dt>Grupos</dt><dd>${x.grupos ? 'Recebe (sem IA)' : 'Não recebe'}</dd></dl>
       ${x.erro && x.status !== 'conectado' ? `<div class="ajuda" style="margin-top:10px">${h(x.erro)}</div>` : ''}
       ${x.status === 'qr' && x.qr ? `<div class="qr-box"><img src="${h(x.qr)}" alt="QR Code"></div><ol class="passos"><li>Abra o WhatsApp no celular deste número</li><li>Toque em <b>Dispositivos conectados › Conectar dispositivo</b></li><li>Aponte a câmera para o código</li></ol>` : ''}
       <div style="display:flex;gap:8px;margin-top:14px">
-        ${x.status === 'conectado' ? `<button class="btn perigo" data-desc="${x.id}">Desconectar</button>` : `<button class="btn primario" data-con="${x.id}" ${x.status === 'conectando' ? 'disabled' : ''}>${x.status === 'qr' ? 'Gerar novo QR Code' : 'Conectar'}</button>`}
+        ${!pode('conexoes') ? '' : x.status === 'conectado' ? `<button class="btn perigo" data-desc="${x.id}">Desconectar</button>` : `<button class="btn primario" data-con="${x.id}" ${x.status === 'conectando' ? 'disabled' : ''}>${x.status === 'qr' ? 'Gerar novo QR Code' : 'Conectar'}</button>`}
       </div></div></div>`).join('') : `<div class="cartao"><div class="vazio">${ic('wa')}<div>Nenhuma conexão ainda. Clique em <b>Nova conexão</b> e leia o QR Code com o celular.</div></div></div>`;
   $$('[data-con]', el).forEach((b) => b.onclick = async () => { b.disabled = true; try { const st = await api(`/conexoes/${b.dataset.con}/conectar`, { method: 'POST' }); aoMudarConexao({ id: Number(b.dataset.con), ...st }); } catch (e) { falhou(e); b.disabled = false; } });
   $$('[data-desc]', el).forEach((b) => b.onclick = async () => {
@@ -1147,22 +1154,49 @@ function cfgEquipe() {
 
 function editarPessoa(u = null) {
   const setores = u?.setores || [];
+  const cat = E.eu.catalogoPermissoes;
+  const padraoDo = (papel, temSetores) => ({ ...cat.padrao[papel === 'gestor' ? 'gestor' : 'atendente'], ...(temSetores ? { ver_sem_setor: false } : {}) });
+  const inicial = u?.permissoes || padraoDo('atendente', false);
   modal({
     titulo: u ? u.nome : 'Nova pessoa na equipe',
-    corpo: `<div class="grade-form">
+    largo: true,
+    corpo: `<div class="abas" style="margin:-6px 0 14px"><button type="button" class="aba ativa" data-aba-p="geral">Geral</button><button type="button" class="aba" data-aba-p="perm">Permissões</button></div>
+      <div data-painel="geral">
+      <div class="grade-form">
         <label class="campo"><span>Usuário do Hub</span><input class="entrada" id="u-login" value="${h(u?.login || '')}" ${u ? 'disabled' : ''} placeholder="o mesmo login usado no Hub" autocomplete="off">${u ? '' : '<small>O mesmo login usado no Hub (maiúsculas e minúsculas não importam). Se a pessoa já aparece na lista, use Editar.</small>'}</label>
         <label class="campo"><span>Nome</span><input class="entrada" id="u-nome" value="${h(u?.nome || '')}"></label>
       </div>
       <label class="campo"><span>Papel</span><select class="entrada" id="u-papel"><option value="atendente">Atendente</option><option value="gestor" ${u?.papel === 'gestor' ? 'selected' : ''}>Gestor (Ajustes e Relatórios)</option></select></label>
       <div class="campo"><span>Setores que atende</span><div class="chips">${E.setores.map((s) => `<label class="chip-sel"><input type="checkbox" value="${s.id}" ${setores.includes(s.id) ? 'checked' : ''}>${h(s.nome)}</label>`).join('') || '<small>Cadastre setores primeiro.</small>'}</div><small>Marcando setores, a pessoa só vê os atendimentos deles (e os que estiverem com ela). Nenhum marcado = vê todos.</small></div>
-      <label class="campo"><span>WhatsApp para avisos</span><input class="entrada" id="u-wa" value="${h(u?.whatsapp || '')}" placeholder="62999999999"><small>Recebe aviso quando chega cliente na fila do setor.</small></label>
-      ${u ? `<label class="linha-chave" style="border:0;padding:4px 0"><span class="chave"><input type="checkbox" id="u-ativo" ${u.ativo ? 'checked' : ''}><span></span></span><span class="txt"><b>Acesso ativo</b></span></label>` : ''}`,
+      <label class="campo"><span>WhatsApp para avisos</span><input class="entrada" id="u-wa" value="${h(u?.whatsapp || '')}" placeholder="62999999999"><small>Recebe aviso quando chega cliente na fila do setor, ou quando o cliente pede para falar com ela.</small></label>
+      ${u ? `<label class="linha-chave" style="border:0;padding:4px 0"><span class="chave"><input type="checkbox" id="u-ativo" ${u.ativo ? 'checked' : ''}><span></span></span><span class="txt"><b>Acesso ativo</b></span></label>` : ''}
+      </div>
+      <div data-painel="perm" hidden>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px"><p style="margin:0;color:var(--text-2);flex:1;min-width:220px">O que esta pessoa pode ver e fazer. Ajustes (setores, equipe, IA) é sempre só do gestor.</p><button type="button" class="btn p" id="u-padrao">Voltar ao padrão do papel</button></div>
+        <div class="grade-perm">${cat.lista.map(([k, t, d]) => `<label class="linha-chave"><span class="chave"><input type="checkbox" data-perm="${k}"><span></span></span><span class="txt"><b>${h(t)}</b><p>${h(d)}</p></span></label>`).join('')}</div>
+      </div>`,
     pe: `${u && !u.ultimo_acesso ? '<button class="btn perigo" id="u-del" style="margin-right:auto">Excluir</button>' : ''}<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="u-ok">${u ? 'Salvar' : 'Cadastrar'}</button>`,
     aoAbrir: (el, fechar) => {
+      const marcar = (p) => $$('[data-perm]', el).forEach((i) => { i.checked = !!p[i.dataset.perm]; });
+      const temSetores = () => $$('.chip-sel input:checked', el).length > 0;
+      marcar(inicial);
+      $$('[data-aba-p]', el).forEach((b) => b.onclick = () => {
+        $$('[data-aba-p]', el).forEach((x) => x.classList.toggle('ativa', x === b));
+        $$('[data-painel]', el).forEach((p) => { p.hidden = p.dataset.painel !== b.dataset.abaP; });
+      });
+      $('#u-padrao', el).onclick = () => { marcar(padraoDo($('#u-papel', el).value, temSetores())); toast('Permissões no padrão do papel. Salve para gravar.'); };
+      // pessoa nova: as permissões acompanham o papel e os setores escolhidos
+      if (!u) {
+        const seguir = () => marcar(padraoDo($('#u-papel', el).value, temSetores()));
+        $('#u-papel', el).addEventListener('change', seguir);
+        $$('.chip-sel input', el).forEach((i) => i.addEventListener('change', seguir));
+      }
       $('#u-ok', el).onclick = async () => {
+        const permissoes = {};
+        $$('[data-perm]', el).forEach((i) => { permissoes[i.dataset.perm] = i.checked; });
         const body = {
           nome: $('#u-nome', el).value, papel: $('#u-papel', el).value,
-          setores: $$('.chip-sel input:checked', el).map((i) => Number(i.value)), whatsapp: $('#u-wa', el).value,
+          setores: $$('.chip-sel input:checked', el).map((i) => Number(i.value)), whatsapp: $('#u-wa', el).value, permissoes,
         };
         try {
           if (u) await api(`/equipe/${u.id}`, { method: 'PUT', body: { ...body, ativo: $('#u-ativo', el).checked } });

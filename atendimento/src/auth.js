@@ -5,6 +5,7 @@
 // escritório no topo da tela.
 import crypto from 'node:crypto';
 import { um, q } from './db.js';
+import { permissoesEfetivas } from './acesso.js';
 
 const COOKIE = 'atend_sessao';
 const VALIDADE_MS = 12 * 60 * 60 * 1000;
@@ -85,6 +86,7 @@ export async function sessaoDaRequisicao(req) {
     usuario: {
       id: s.id, login: s.login, nome: s.nome, papel: s.papel,
       setores: s.setores || [], whatsapp: s.whatsapp, office: s.office,
+      permissoes: permissoesEfetivas(s.papel, s.permissoes, s.setores || []),
     },
   };
 }

@@ -24,7 +24,7 @@ export function iaConversa(cfg) {
   return ligado(cfg.ia_ativa) && !!configIA(cfg).chave && (c.triagem || c.responder || c.protocolo);
 }
 
-export function ferramentas(cfg, setores) {
+export function ferramentas(cfg, setores, equipe = []) {
   const c = comportamentos(cfg);
   const lista = [
     {
@@ -49,7 +49,8 @@ export function ferramentas(cfg, setores) {
         properties: {
           motivo: { type: 'string', description: 'O que o cliente precisa, em uma frase' },
           resumo: { type: 'string', description: 'Resumo da conversa para o atendente: quem é o cliente, o que pediu e o que já foi informado' },
-          setor_id: setores.length ? { type: 'number', description: 'Setor que deve atender (id da lista de setores), se já souber' } : undefined,
+          setor_id: setores.length ? { type: 'number', description: 'Setor que deve atender (id da lista de setores). Use quando o cliente pedir um setor/departamento, ou quando você souber o setor certo' } : undefined,
+          atendente_id: equipe.length ? { type: 'number', description: 'id da pessoa da EQUIPE. Use SOMENTE quando o cliente pedir para falar com uma pessoa específica pelo nome' } : undefined,
         },
         required: ['motivo'],
       },
@@ -108,7 +109,7 @@ export function ferramentas(cfg, setores) {
   return lista;
 }
 
-export function montarSistema({ cfg, setores, contato, atendimento, escritorio }) {
+export function montarSistema({ cfg, setores, equipe = [], contato, atendimento, escritorio }) {
   const c = comportamentos(cfg);
   const persona = String(cfg.ia_persona || '').trim();
   const nome = String(cfg.ia_nome || 'Assistente').trim();
@@ -126,6 +127,11 @@ export function montarSistema({ cfg, setores, contato, atendimento, escritorio }
     partes.push('SETORES DO ESCRITÓRIO:\n' + setores.map((s) => `- id ${s.id}: ${s.nome}${s.descricao ? ` - ${s.descricao}` : ''}`).join('\n'));
   }
 
+  if (equipe.length) {
+    partes.push('EQUIPE (só para transferir; nunca passe telefone, e-mail ou outros dados da equipe ao cliente):\n'
+      + equipe.map((u) => `- id ${u.id}: ${u.nome}${u.setores.length ? ` (${u.setores.join(', ')})` : ''}`).join('\n'));
+  }
+
   const oQueFazer = [];
   if (!contato?.nome && !contato?.empresa) oQueFazer.push('Descubra com naturalidade o nome do cliente e a empresa, e registre com identificar_cliente.');
   if (c.triagem) oQueFazer.push('TRIAGEM: entenda o assunto e escolha o setor certo com definir_setor.');
@@ -135,8 +141,14 @@ export function montarSistema({ cfg, setores, contato, atendimento, escritorio }
     oQueFazer.push('Você NÃO responde dúvidas técnicas: depois de entender o pedido, transfira para um atendente.');
   }
   if (c.protocolo) oQueFazer.push('PROTOCOLO: quando o pedido precisar da equipe (guia, documento, alteração, problema), registre com registrar_protocolo e informe o número ao cliente, dizendo que a equipe vai dar retorno. Depois disso, transfira para o atendente.');
-  oQueFazer.push('Se o cliente pedir uma pessoa, ou você não souber responder com segurança, use transferir_para_atendente com um resumo da conversa.');
+  oQueFazer.push('Se você não souber responder com segurança, use transferir_para_atendente com um resumo da conversa.');
   partes.push('O QUE FAZER:\n' + oQueFazer.map((t) => `- ${t}`).join('\n'));
+  const pedidos = [];
+  if (setores.length) pedidos.push('Cliente pediu um SETOR/DEPARTAMENTO (ex.: "quero falar com o fiscal", "me passa para o DP"): use transferir_para_atendente com o setor_id desse setor, sem atendente_id. A conversa vai para a fila do setor e quem atende esse setor assume.');
+  if (equipe.length) pedidos.push('Cliente pediu uma PESSOA pelo nome (ex.: "quero falar com a Dayse"): use transferir_para_atendente com o atendente_id dessa pessoa da EQUIPE. A conversa vai para a fila dela. Se houver mais de uma pessoa com nome parecido, pergunte qual antes. Se o nome não estiver na EQUIPE, diga que vai encaminhar ao setor responsável e use o setor_id.');
+  pedidos.push('Cliente pediu "um atendente", "uma pessoa" ou "humano" sem dizer quem: transfira para o setor do assunto (setor_id), ou sem setor se ainda não souber.');
+  pedidos.push('Quando o cliente pedir a transferência, faça logo: não insista na triagem. No máximo pergunte o nome dele, se ainda não souber, e avise em uma frase para quem está passando.');
+  partes.push('TRANSFERÊNCIA A PEDIDO DO CLIENTE:\n' + pedidos.map((t) => `- ${t}`).join('\n'));
 
   if (c.responder) {
     const base = setores.filter((s) => String(s.conhecimento || '').trim())
@@ -155,10 +167,11 @@ export function montarSistema({ cfg, setores, contato, atendimento, escritorio }
 
 // Roda a IA para a mensagem do cliente. Devolve a resposta e as ações pedidas
 // pelas ferramentas; consultarProtocolos() vem de quem chama (banco).
-export async function responderCliente({ cfg, setores, contato, atendimento, escritorio, mensagem, imagens = [], consultarProtocolos }) {
+export async function responderCliente({ cfg, setores, equipe = [], contato, atendimento, escritorio, mensagem, imagens = [], consultarProtocolos }) {
   const acoes = {};
   const idsSetores = new Set(setores.map((s) => Number(s.id)));
   const setorValido = (v) => (idsSetores.has(Number(v)) ? Number(v) : null);
+  const idsEquipe = new Set(equipe.map((u) => Number(u.id)));
   const ctx = atendimento.ia_contexto || {};
   const historico = Array.isArray(ctx.historico) ? ctx.historico : [];
 
@@ -189,6 +202,10 @@ export async function responderCliente({ cfg, setores, contato, atendimento, esc
     }
     if (nome === 'transferir_para_atendente') {
       acoes.transferir = { motivo: String(input.motivo || ''), resumo: String(input.resumo || '') };
+      if (input.atendente_id != null) {
+        if (!idsEquipe.has(Number(input.atendente_id))) return { erro: 'Pessoa não encontrada. Use um id da lista EQUIPE ou transfira para o setor.' };
+        acoes.transferir.atendenteId = Number(input.atendente_id);
+      }
       const s = setorValido(input.setor_id);
       if (s) acoes.setorId = s;
       return { ok: true, aviso: 'Avise o cliente, em uma frase, que um atendente vai continuar a conversa.' };
@@ -201,11 +218,11 @@ export async function responderCliente({ cfg, setores, contato, atendimento, esc
   };
 
   const resposta = await rodarIA(configIA(cfg), {
-    system: montarSistema({ cfg, setores, contato, atendimento, escritorio }),
+    system: montarSistema({ cfg, setores, equipe, contato, atendimento, escritorio }),
     historico,
     mensagem,
     imagens,
-    ferramentas: ferramentas(cfg, setores),
+    ferramentas: ferramentas(cfg, setores, equipe),
     executar,
     esforco: 'low',
   });
