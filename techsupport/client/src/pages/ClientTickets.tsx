@@ -82,7 +82,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Label } from "@/components/ui/label";
-import ClientLayout from "../components/layouts/ClientLayout";
 import { apiRequest } from "../lib/queryClient";
 
 type Ticket = {
@@ -797,7 +796,7 @@ export default function ClientTickets() {
   };
 
   return (
-    <ClientLayout>
+    <>
       <div className="space-y-6">
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 sm:gap-0">
           <h1 className="text-xl sm:text-2xl font-bold">Meus Chamados</h1>
@@ -1326,6 +1325,6 @@ export default function ClientTickets() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </ClientLayout>
+    </>
   );
 }

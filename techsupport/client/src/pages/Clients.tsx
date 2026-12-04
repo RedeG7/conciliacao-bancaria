@@ -49,10 +49,15 @@ export default function Clients() {
     if (!searchTerm) return true;
     
     const search = searchTerm.toLowerCase();
+    // CNPJ/CPF: compara só os dígitos (acha com ou sem pontuação)
+    const searchDigits = searchTerm.replace(/\D/g, "");
+    const docMatch = (doc?: string | null) =>
+      Boolean(doc) && (doc!.includes(searchTerm) || (searchDigits.length >= 3 && doc!.replace(/\D/g, "").includes(searchDigits)));
     return (
       (client.businessName && client.businessName.toLowerCase().includes(search)) ||
       (client.tradeName && client.tradeName.toLowerCase().includes(search)) ||
-      (client.cnpj && client.cnpj.includes(search)) ||
+      docMatch(client.cnpj) ||
+      docMatch(client.cpf) ||
       (client.email && client.email.toLowerCase().includes(search))
     );
   });
@@ -145,8 +150,8 @@ export default function Clients() {
   };
   
   return (
-    <section className="p-4 md:p-8">
-      <div className="flex justify-between items-center mb-6">
+    <section className="p-0 md:p-8">
+      <div className="flex justify-between items-center gap-3 mb-6">
         <h2 className="text-2xl font-semibold text-neutral-700">Clientes</h2>
         <Button onClick={handleCreateClient} className="flex items-center">
           <Plus className="h-4 w-4 mr-2" /> Novo Cliente
@@ -154,16 +159,17 @@ export default function Clients() {
       </div>
       
       {/* Tabs Filter */}
-      <div className="flex justify-between items-center mb-6">
-        <Tabs value={activeFilter} onValueChange={setActiveFilter} className="w-full">
-          <TabsList>
+      {/* no celular: filtros numa linha e Imprimir na de baixo */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:justify-between sm:items-center mb-6">
+        <Tabs value={activeFilter} onValueChange={setActiveFilter} className="w-full min-w-0">
+          <TabsList className="w-full sm:w-auto">
             <TabsTrigger value="all">Todos</TabsTrigger>
             <TabsTrigger value="cliente">Clientes</TabsTrigger>
             <TabsTrigger value="fornecedor">Fornecedores</TabsTrigger>
           </TabsList>
         </Tabs>
         
-        <Button variant="outline" className="ml-4 flex items-center" onClick={handlePrint}>
+        <Button variant="outline" className="sm:ml-4 flex shrink-0 items-center" onClick={handlePrint}>
           <Printer className="h-4 w-4 mr-2" />
           Imprimir
         </Button>
@@ -200,7 +206,40 @@ export default function Clients() {
               Nenhum cliente encontrado. {searchTerm && "Tente ajustar sua pesquisa."}
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <>
+            {/* Celular: um cartão por cliente */}
+            <div className="md:hidden divide-y divide-neutral-200">
+              {filteredClients.map((client: Client) => (
+                <div key={client.id} className="py-3">
+                  <div className="flex items-start gap-3">
+                    <div className="flex-shrink-0 h-9 w-9 bg-neutral-200 rounded-full flex items-center justify-center">
+                      <Building className="h-4 w-4 text-neutral-500" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium text-neutral-900 break-words">{client.businessName}</p>
+                      {client.tradeName && <p className="text-xs text-neutral-500 truncate">{client.tradeName}</p>}
+                      <p className="mt-1 text-xs text-neutral-500">{client.cnpj || client.cpf || "Sem CNPJ/CPF"}</p>
+                      {(client.email || client.phone) && (
+                        <p className="text-xs text-neutral-500 break-all">
+                          {[client.phone, client.email].filter(Boolean).join(" · ")}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="mt-2 flex gap-2 pl-12">
+                    <Button variant="outline" size="sm" className="h-8 flex-1" onClick={() => handleViewClient(client)}>
+                      <Eye className="h-4 w-4 mr-1" />
+                      Ver
+                    </Button>
+                    <Button variant="outline" size="sm" className="h-8 flex-1" onClick={() => handleEditClient(client)}>
+                      <Edit className="h-4 w-4 mr-1" />
+                      Editar
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full">
                 <thead className="bg-neutral-100">
                   <tr>
@@ -265,6 +304,7 @@ export default function Clients() {
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </CardContent>
       </Card>

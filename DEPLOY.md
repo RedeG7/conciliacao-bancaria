@@ -405,6 +405,41 @@ docker run --rm -v conciliacao-bancaria_rh_data:/data -v $(pwd):/b alpine \
   tar czf /b/rh-$(date +%Y%m%d).tgz -C /data .
 ```
 
+## Atendimento (atendimento.redeg7.com)
+
+App separado (Node.js, pasta `atendimento/`, ver `atendimento/README.md`):
+serviço `atendimento` do `docker-compose.yml`, imagem
+`ghcr.io/redeg7/atendimento:latest`, banco `atendimento` no mesmo Postgres
+(criado sozinho na primeira subida) e volume `atendimento_data` com as sessões
+do WhatsApp (uma por conexão) e os arquivos das conversas. Na home do Hub
+aparece o card "🎧 Atendimento" (departamento Gestão), que abre o app numa aba
+nova **já logado** (`/api/sso/atendimento` em `api.py`), no escritório do
+usuário. Administrador do escritório no Hub entra como **gestor**; os demais
+como **atendente**.
+
+Ativar (uma vez só):
+
+1. No DNS do `redeg7.com`, crie um registro **A** `atendimento` apontando pro
+   mesmo IP do Hub (o Caddy emite o HTTPS sozinho).
+2. Nada a fazer no `.env`: o deploy acrescenta `atendimento` em
+   `COMPOSE_PROFILES` assim que a imagem puder ser baixada e gera o
+   `ATENDIMENTO_SSO_SECRET`. (Outro endereço: `DOMINIO_ATENDIMENTO=...`.)
+   Opcional: `ATENDIMENTO_ANTHROPIC_API_KEY=...` vale para os escritórios que
+   não cadastrarem a própria chave em Ajustes › Assistente de IA.
+3. Entre pelo card como gestor: cadastre os setores (com a base de
+   conhecimento), crie as conexões em Ajustes › Conexões e leia o QR Code de
+   cada número no celular.
+
+Liberar/bloquear por escritório ou usuário: id `atendimento` em Gerenciar
+Escritórios/Usuários do Hub.
+
+Backup do volume (as sessões do WhatsApp; o resto está no Postgres):
+
+```bash
+docker run --rm -v conciliacao-bancaria_atendimento_data:/data -v $(pwd):/b alpine \
+  tar czf /b/atendimento-$(date +%Y%m%d).tgz -C /data .
+```
+
 ## Admissões (card "🧑‍💼 Admissões", departamento Pessoal)
 
 Atalho `admissao.redeg7.com`: o Caddy redireciona para

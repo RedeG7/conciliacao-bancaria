@@ -34,14 +34,18 @@ import { useBranding } from "@/hooks/useBranding";
 
 type SidebarProps = {
   onItemClick?: () => void;
+  // menu do celular (gaveta por cima da tela): sempre aberto, com os nomes, e
+  // sem mexer na preferência recolhida/largura da barra do desktop
+  mobile?: boolean;
 };
 
-export default function Sidebar({ onItemClick }: SidebarProps) {
+export default function Sidebar({ onItemClick, mobile = false }: SidebarProps) {
   const [location] = useLocation();
   const [userName, setUserName] = useState("Usuário");
   const [userRole, setUserRole] = useState("Usuário");
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsedState, setCollapsed] = useState(false);
+  const collapsed = mobile ? false : collapsedState;
   const [sidebarWidth, setSidebarWidth] = useState(256);
   const [showWidthSlider, setShowWidthSlider] = useState(false);
   const [openTicketId, setOpenTicketId] = useState<number | null>(null);
@@ -201,6 +205,7 @@ export default function Sidebar({ onItemClick }: SidebarProps) {
 
   // Por padrão, em telas menores o menu fica colapsado
   useEffect(() => {
+    if (mobile) return;
     const handleResize = () => {
       const isSmallScreen = window.innerWidth < 1024;
       if (isSmallScreen && !collapsed) {
@@ -236,6 +241,7 @@ export default function Sidebar({ onItemClick }: SidebarProps) {
   
   // Salvar estado de collapse e largura no localStorage quando mudar
   useEffect(() => {
+    if (mobile) return;
     localStorage.setItem("sidebar_collapsed", String(collapsed));
     localStorage.setItem("sidebar_width", String(sidebarWidth));
     
@@ -273,14 +279,14 @@ export default function Sidebar({ onItemClick }: SidebarProps) {
 
   // Estilo dinâmico para a largura da barra lateral
   const sidebarStyle = {
-    width: collapsed ? '80px' : `${sidebarWidth}px`,
+    width: mobile ? '100%' : collapsed ? '80px' : `${sidebarWidth}px`,
     transition: 'width 0.3s ease'
   };
 
   return (
     <>
     <aside 
-      className="bg-neutral-700 text-white h-screen flex-shrink-0 flex flex-col relative overflow-hidden"
+      className={`bg-neutral-700 text-white ${mobile ? 'h-full' : 'h-screen'} flex-shrink-0 flex flex-col relative overflow-hidden`}
       style={sidebarStyle}
     >
       {/* Botão para mostrar/esconder a barra lateral */}

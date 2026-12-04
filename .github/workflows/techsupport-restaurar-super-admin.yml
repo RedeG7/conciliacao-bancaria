@@ -1,0 +1,31 @@
+# TechSupportCRM: devolve o perfil Super Admin ao usuario "admin" quando ele
+# foi rebaixado para "admin" (licenciado) pela tela Editar Usuario, que nao
+# tinha a opcao Super Admin. Nao mexe na senha; sem efeito se ja estiver certo.
+name: TechSupportCRM - restaurar Super Admin
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/nifty-noether-51epxh]
+    paths: [.github/workflows/techsupport-restaurar-super-admin.yml]
+
+jobs:
+  restaurar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Restaurar o perfil no VPS
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            set -e
+            cd /opt/conciliacao-bancaria
+            docker compose exec -T db psql -U conciliacao -d techsupport -tA -c "
+              update users set role = 'super_admin', tenant_id = null
+               where username = 'admin' and role = 'admin'
+              returning 'usuario id=' || id || ' agora e ' || role"
+            docker compose exec -T db psql -U conciliacao -d techsupport -tA -c "
+              select 'conferencia: usuario admin perfil=' || role from users where username = 'admin'"

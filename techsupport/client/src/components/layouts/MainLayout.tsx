@@ -84,7 +84,7 @@ export default function MainLayout({ children }: MainLayoutProps) {
 
       {/* Mobile Sidebar */}
       <div className={`
-        fixed top-0 left-0 bottom-0 z-50 w-[280px] bg-neutral-700 transform transition-transform duration-300 md:hidden
+        fixed inset-0 z-50 w-full bg-neutral-700 transform transition-transform duration-300 md:hidden
         ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}
       `}>
         <div className="flex justify-between items-center p-4 border-b border-neutral-600">
@@ -99,21 +99,22 @@ export default function MainLayout({ children }: MainLayoutProps) {
           </Button>
         </div>
         <div className="h-[calc(100%-60px)] overflow-y-auto">
-          <Sidebar onItemClick={toggleSidebar} />
+          <Sidebar onItemClick={toggleSidebar} mobile />
         </div>
       </div>
 
       {/* Main Content - com padding dinâmico baseado na largura atual da sidebar */}
+      {/* espaço da sidebar só no desktop (no celular ela é um menu por cima) */}
       <main 
-        style={{ paddingLeft: sidebarWidth > 0 ? `${sidebarWidth}px` : '0' }}
+        style={{ ["--sidebar-w" as any]: `${sidebarWidth || 256}px` }}
         className={`
-          flex-1 transition-all duration-300
-          pt-16 md:pt-6
-          px-3 sm:px-4 md:px-6
+          flex-1 min-w-0 transition-all duration-300
+          pt-20 md:pt-6
+          px-3 sm:px-4 md:pr-6 md:pl-[calc(var(--sidebar-w)+1.5rem)]
           pb-4 md:pb-6
         `}
       >
-        <div className="max-w-7xl mx-auto w-full">
+        <div className="max-w-7xl mx-auto w-full min-w-0">
           {children}
         </div>
       </main>

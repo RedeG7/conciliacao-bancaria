@@ -2,6 +2,11 @@
 # (Vite) e o servidor (esbuild) e roda o servidor, que tambem serve o front.
 FROM node:20-bookworm-slim
 
+# ffmpeg: converte o áudio gravado no Chat WhatsApp para mensagem de voz (OGG/Opus)
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ffmpeg \
+  && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 # o puppeteer (whatsapp-web.js, caminho antigo) nao baixa o Chrome: o
@@ -23,7 +28,9 @@ RUN rm -rf uploads whatsapp-auth whatsapp-session \
   && ln -s /data/whatsapp-session whatsapp-session \
   && chmod +x docker-entrypoint.sh
 
-ENV NODE_ENV=production
+# sessão do WhatsApp gravada direto no volume (ver server/whatsapp-baileys.ts)
+ENV NODE_ENV=production \
+    WHATSAPP_AUTH_DIR=/data/whatsapp-auth
 VOLUME ["/data"]
 EXPOSE 5000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s \

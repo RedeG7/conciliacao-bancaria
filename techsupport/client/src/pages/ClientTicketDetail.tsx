@@ -37,7 +37,6 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
-import ClientLayout from '@/components/layouts/ClientLayout';
 import { Separator } from "@/components/ui/separator";
 
 // Definição dos tipos
@@ -454,17 +453,17 @@ export default function ClientTicketDetail() {
   
   if (loading) {
     return (
-      <ClientLayout>
+      <>
         <div className="flex items-center justify-center min-h-screen">
           <div className="w-8 h-8 border-4 border-t-blue-500 border-blue-200 rounded-full animate-spin"></div>
         </div>
-      </ClientLayout>
+      </>
     );
   }
   
   if (!ticket) {
     return (
-      <ClientLayout>
+      <>
         <div className="flex flex-col items-center justify-center min-h-screen">
           <AlertCircle className="h-12 w-12 text-red-500 mb-4" />
           <h1 className="text-2xl font-bold mb-2">Chamado não encontrado</h1>
@@ -473,7 +472,7 @@ export default function ClientTicketDetail() {
             Voltar para a lista de chamados
           </Button>
         </div>
-      </ClientLayout>
+      </>
     );
   }
   
@@ -481,7 +480,7 @@ export default function ClientTicketDetail() {
   const waitTime = calculateWaitTime(ticket);
   
   return (
-    <ClientLayout>
+    <>
       <div className="max-w-full md:max-w-6xl mx-auto py-4 sm:py-6 px-2 sm:px-4 md:px-6">
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-4 sm:mb-6 gap-3">
           <div className="w-full sm:w-auto">
@@ -1094,6 +1093,6 @@ export default function ClientTicketDetail() {
           </div>
         </div>
       </div>
-    </ClientLayout>
+    </>
   );
 }

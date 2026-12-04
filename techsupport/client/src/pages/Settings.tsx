@@ -8,6 +8,7 @@ import {
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import {
@@ -63,7 +64,9 @@ import {
   Copy,
   Check,
   Globe,
-  Link2
+  Link2,
+  Bot,
+  Loader2
 } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import NotificationTester from "@/components/notifications/NotificationTester";
@@ -173,12 +176,33 @@ export default function Settings() {
   };
   
   // Profile settings state
+  // Meu Perfil: dados do usuário logado (carregados de /api/user)
   const [profileForm, setProfileForm] = useState({
-    name: "Admin User",
-    email: "admin@example.com",
-    role: "admin",
+    id: 0,
+    name: "",
+    email: "",
+    phone: "",
+    role: "",
     avatar: "",
   });
+  useEffect(() => {
+    fetch("/api/user", { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((u) => {
+        if (u?.id) {
+          setProfileForm({ id: u.id, name: u.name || "", email: u.email || "", phone: u.phone || "", role: u.role || "", avatar: u.avatar || "" });
+        }
+      })
+      .catch(() => {});
+  }, []);
+  const roleLabels: Record<string, string> = {
+    super_admin: "Super Admin",
+    admin: "Administrador",
+    supervisor: "Supervisor",
+    operacional: "Operacional",
+    support: "Suporte",
+    client: "Portal do Cliente",
+  };
   
   // Formulário de criação de usuário
   const [newUserForm, setNewUserForm] = useState({
@@ -186,6 +210,7 @@ export default function Settings() {
     password: "",
     name: "",
     email: "",
+    phone: "",
     role: "support",
     createPortalAccess: false,
     clientId: 0,
@@ -230,6 +255,7 @@ export default function Settings() {
     username: "",
     name: "",
     email: "",
+    phone: "",
     role: "",
     password: "",
     showPassword: false,
@@ -287,7 +313,42 @@ export default function Settings() {
     callmebotApiKey: "",
     cnpjApiEnabled: true,
     cnpjApiKey: "••••••••••••••••",
+    // IA (Claude ou ChatGPT): as chaves nunca vêm do servidor, só se estão configuradas
+    aiProvider: "anthropic",
+    aiAnthropicApiKey: "",
+    aiAnthropicApiKeyConfigured: false,
+    aiAnthropicApiKeyFromEnv: false,
+    aiAnthropicModel: "claude-opus-5-5",
+    aiOpenaiApiKey: "",
+    aiOpenaiApiKeyConfigured: false,
+    aiOpenaiModel: "gpt-4o",
+    aiCustomPrompt: "",
+    aiWhatsappAutoReply: true,
   });
+  const [aiTest, setAiTest] = useState<{ loading: boolean; reply?: string; error?: string; message?: string }>({ loading: false });
+
+  // Testa a IA com a configuração já salva
+  const handleTestAI = async () => {
+    setAiTest({ loading: true });
+    try {
+      // salva o que está na tela antes (provedor, chave, modelo, prompt)
+      if (!(await handleIntegrationSave())) {
+        setAiTest({ loading: false, error: "Não foi possível salvar as configurações antes do teste." });
+        return;
+      }
+      const response = await fetch("/api/settings/ai/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({}),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) throw new Error(data.message || "Erro ao chamar a IA");
+      setAiTest({ loading: false, reply: data.reply, message: data.message });
+    } catch (error: any) {
+      setAiTest({ loading: false, error: error?.message || "Erro ao chamar a IA" });
+    }
+  };
   
   // Buscar categorias e usuários ao carregar o componente
   useEffect(() => {
@@ -313,7 +374,7 @@ export default function Settings() {
 
       if (response.ok) {
         const data = await response.json();
-        setIntegrationSettings(data);
+        setIntegrationSettings(prev => ({ ...prev, ...data }));
       }
     } catch (error) {
       console.error("Erro ao carregar configurações de integração:", error);
@@ -394,11 +455,26 @@ export default function Settings() {
     }));
   };
   
-  const handleProfileSave = () => {
-    toast({
-      title: "Perfil atualizado",
-      description: "Suas informações de perfil foram atualizadas com sucesso.",
-    });
+  const handleProfileSave = async () => {
+    if (!profileForm.id || !profileForm.name.trim() || !profileForm.email.trim()) {
+      toast({ title: "Campos obrigatórios", description: "Preencha nome e e-mail.", variant: "destructive" });
+      return;
+    }
+    try {
+      const response = await fetch(`/api/users/${profileForm.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ name: profileForm.name.trim(), email: profileForm.email.trim(), phone: profileForm.phone.trim() || null }),
+      });
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || "Erro ao salvar");
+      toast({
+        title: "Perfil atualizado",
+        description: "Suas informações de perfil foram atualizadas com sucesso.",
+      });
+    } catch (error: any) {
+      toast({ title: "Erro ao salvar perfil", description: error?.message || "Tente novamente.", variant: "destructive" });
+    }
   };
   
   const handleNotificationToggle = (setting: string) => {
@@ -437,7 +513,7 @@ export default function Settings() {
     }));
   };
   
-  const handleIntegrationSave = async () => {
+  const handleIntegrationSave = async (): Promise<boolean> => {
     try {
       const response = await fetch("/api/settings/integration", {
         method: "POST",
@@ -451,10 +527,12 @@ export default function Settings() {
       const data = await response.json();
       
       if (response.ok && data.success) {
+        fetchIntegrationSettings();
         toast({
           title: "Configurações de integração salvas",
           description: "Suas configurações de integração foram atualizadas com sucesso.",
         });
+        return true;
       } else {
         throw new Error(data.message || "Erro ao salvar configurações");
       }
@@ -465,6 +543,7 @@ export default function Settings() {
         description: "Não foi possível salvar as configurações de integração. Tente novamente.",
         variant: "destructive",
       });
+      return false;
     }
   };
 
@@ -677,6 +756,7 @@ export default function Settings() {
       username: user.username,
       name: user.name,
       email: user.email,
+      phone: user.phone || "",
       role: user.role,
       password: "",
       showPassword: false,
@@ -754,6 +834,7 @@ export default function Settings() {
         username: editUserForm.username,
         name: editUserForm.name,
         email: editUserForm.email,
+        phone: editUserForm.phone || null,
         role: editUserForm.role,
         isActive: editUserForm.isActive
       };
@@ -823,6 +904,7 @@ export default function Settings() {
         password: newUserForm.password,
         name: newUserForm.name,
         email: newUserForm.email,
+        phone: newUserForm.phone || null,
         role: newUserForm.role,
         isActive: true
       };
@@ -895,6 +977,7 @@ export default function Settings() {
         password: "",
         name: "",
         email: "",
+        phone: "",
         role: "support",
         createPortalAccess: false,
         clientId: 0,
@@ -1142,10 +1225,22 @@ export default function Settings() {
                     />
                   </div>
                   <div className="space-y-2">
+                    <Label htmlFor="profile-phone">WhatsApp</Label>
+                    <Input
+                      id="profile-phone"
+                      name="phone"
+                      type="tel"
+                      placeholder="(62) 99999-9999"
+                      value={profileForm.phone}
+                      onChange={handleProfileChange}
+                    />
+                    <p className="text-xs text-muted-foreground">Recebe aviso dos chamados em que você for o técnico responsável.</p>
+                  </div>
+                  <div className="space-y-2">
                     <Label htmlFor="role">Função</Label>
                     <Input
                       id="role"
-                      value={profileForm.role === "admin" ? "Administrador" : "Suporte"}
+                      value={roleLabels[profileForm.role] || profileForm.role}
                       readOnly
                       disabled
                     />
@@ -1229,6 +1324,18 @@ export default function Settings() {
                         value={newUserForm.email}
                         onChange={handleNewUserChange}
                       />
+                    </div>
+                    <div className="space-y-2 lg:col-span-2">
+                      <Label htmlFor="phone">WhatsApp</Label>
+                      <Input
+                        id="phone"
+                        name="phone"
+                        type="tel"
+                        placeholder="(62) 99999-9999"
+                        value={newUserForm.phone}
+                        onChange={handleNewUserChange}
+                      />
+                      <p className="text-xs text-muted-foreground">Recebe aviso dos chamados em que for o técnico responsável.</p>
                     </div>
                     
                     <div className="flex items-center space-x-2 lg:col-span-5">
@@ -1679,7 +1786,7 @@ export default function Settings() {
         {/* Categories Settings */}
         <TabsContent value="categories">
           <Card>
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <CardHeader className="flex flex-col gap-3 pb-2 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <CardTitle>Categorias de Chamados</CardTitle>
                 <CardDescription>
@@ -1707,7 +1814,7 @@ export default function Settings() {
                     <TableHeader>
                       <TableRow>
                         <TableHead>Nome</TableHead>
-                        <TableHead>Descrição</TableHead>
+                        <TableHead className="hidden sm:table-cell">Descrição</TableHead>
                         <TableHead>Cor</TableHead>
                         <TableHead>Ações</TableHead>
                       </TableRow>
@@ -1716,7 +1823,7 @@ export default function Settings() {
                       {categories.map(category => (
                         <TableRow key={category.id}>
                           <TableCell>{category.name}</TableCell>
-                          <TableCell>{category.description || "-"}</TableCell>
+                          <TableCell className="hidden sm:table-cell">{category.description || "-"}</TableCell>
                           <TableCell>
                             {category.color ? (
                               <div className="flex items-center space-x-2">
@@ -1724,7 +1831,7 @@ export default function Settings() {
                                   className="w-6 h-6 rounded-full"
                                   style={{ backgroundColor: category.color }}
                                 />
-                                <span>{category.color}</span>
+                                <span className="hidden sm:inline">{category.color}</span>
                               </div>
                             ) : (
                               "-"
@@ -1737,14 +1844,14 @@ export default function Settings() {
                                 size="sm"
                                 onClick={() => openEditCategoryDialog(category)}
                               >
-                                <Pencil className="h-4 w-4 mr-1" /> Editar
+                                <Pencil className="h-4 w-4 sm:mr-1" /><span className="hidden sm:inline">Editar</span>
                               </Button>
                               <Button
                                 variant="destructive"
                                 size="sm"
                                 onClick={() => openDeleteDialog(category)}
                               >
-                                <Trash2 className="h-4 w-4 mr-1" /> Excluir
+                                <Trash2 className="h-4 w-4 sm:mr-1" /><span className="hidden sm:inline">Excluir</span>
                               </Button>
                             </div>
                           </TableCell>
@@ -1776,8 +1883,8 @@ export default function Settings() {
                 <div className="space-y-4">
                   <h3 className="text-lg font-medium">Email</h3>
                   <div className="grid gap-4">
-                    <div className="grid grid-cols-4 gap-4">
-                      <div className="space-y-2 col-span-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+                      <div className="space-y-2 sm:col-span-1">
                         <Label htmlFor="emailService">Serviço</Label>
                         <Select
                           value={integrationSettings.emailService}
@@ -1793,7 +1900,7 @@ export default function Settings() {
                           </SelectContent>
                         </Select>
                       </div>
-                      <div className="space-y-2 col-span-3">
+                      <div className="space-y-2 sm:col-span-3">
                         <Label htmlFor="smtpHost">Servidor SMTP</Label>
                         <Input
                           id="smtpHost"
@@ -1803,8 +1910,8 @@ export default function Settings() {
                         />
                       </div>
                     </div>
-                    <div className="grid grid-cols-4 gap-4">
-                      <div className="space-y-2 col-span-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+                      <div className="space-y-2 sm:col-span-1">
                         <Label htmlFor="smtpPort">Porta</Label>
                         <Input
                           id="smtpPort"
@@ -1813,7 +1920,7 @@ export default function Settings() {
                           onChange={handleIntegrationChange}
                         />
                       </div>
-                      <div className="space-y-2 col-span-3">
+                      <div className="space-y-2 sm:col-span-3">
                         <Label htmlFor="smtpUser">Usuário</Label>
                         <Input
                           id="smtpUser"
@@ -1878,8 +1985,14 @@ export default function Settings() {
                         placeholder="5511999999999"
                       />
                       <p className="text-xs text-muted-foreground">
-                        Número para receber notificações de novos chamados. Formato: código do país + DDD + número (ex: 5511999999999)
+                        Recebe os avisos de novos chamados, junto com todos da equipe que têm WhatsApp no cadastro do usuário. Formato: código do país + DDD + número (ex: 5562999999999)
                       </p>
+                      {(integrationSettings as any).whatsappAdminIsOwnNumber && (
+                        <p className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-800">
+                          ⚠️ Este é o próprio número do WhatsApp conectado ao sistema: a mensagem cai em "Você" e não avisa ninguém.
+                          Coloque o celular de quem deve receber os avisos. Os avisos também vão para todos da equipe que têm WhatsApp no cadastro do usuário.
+                        </p>
+                      )}
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="callmebotApiKey">Chave API CallMeBot</Label>
@@ -1938,6 +2051,145 @@ export default function Settings() {
                 <Separator />
                 
                 <div className="space-y-4">
+                  <div className="flex items-center gap-2">
+                    <Bot className="h-5 w-5 text-primary" />
+                    <h3 className="text-lg font-medium">Inteligência Artificial (Chatbot)</h3>
+                  </div>
+                  <p className="text-sm text-muted-foreground">
+                    A IA responde os clientes no WhatsApp, abre chamados e ajuda a equipe no Chatbot IA.
+                    Escolha o provedor e cole a chave de API da conta da empresa.
+                  </p>
+                  <div className="grid gap-4 md:grid-cols-2">
+                    <div className="space-y-2">
+                      <Label>Provedor</Label>
+                      <Select
+                        value={integrationSettings.aiProvider}
+                        onValueChange={(value) => handleIntegrationSelectChange("aiProvider", value)}
+                      >
+                        <SelectTrigger>
+                          <SelectValue placeholder="Selecione" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="anthropic">Claude (Anthropic)</SelectItem>
+                          <SelectItem value="openai">ChatGPT (OpenAI)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="flex items-center justify-between rounded-md border p-3">
+                      <div>
+                        <Label className="text-sm">Responder clientes no WhatsApp</Label>
+                        <p className="text-xs text-muted-foreground">Desligado, as mensagens ficam para o atendente.</p>
+                      </div>
+                      <Switch
+                        checked={Boolean(integrationSettings.aiWhatsappAutoReply)}
+                        onCheckedChange={() => handleIntegrationToggle("aiWhatsappAutoReply")}
+                      />
+                    </div>
+                  </div>
+
+                  {integrationSettings.aiProvider === "openai" ? (
+                    <div className="grid gap-4 md:grid-cols-2">
+                      <div className="space-y-2">
+                        <Label htmlFor="aiOpenaiApiKey">Chave de API da OpenAI</Label>
+                        <Input
+                          id="aiOpenaiApiKey"
+                          name="aiOpenaiApiKey"
+                          type="password"
+                          autoComplete="off"
+                          placeholder={integrationSettings.aiOpenaiApiKeyConfigured ? "•••••••• (configurada - deixe vazio para manter)" : "sk-..."}
+                          value={integrationSettings.aiOpenaiApiKey}
+                          onChange={handleIntegrationChange}
+                        />
+                        <p className="text-xs text-muted-foreground">
+                          {integrationSettings.aiOpenaiApiKeyConfigured ? "✅ Chave configurada." : "Nenhuma chave configurada."} Crie em platform.openai.com › API keys.
+                        </p>
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="aiOpenaiModel">Modelo</Label>
+                        <Input
+                          id="aiOpenaiModel"
+                          name="aiOpenaiModel"
+                          placeholder="gpt-4o"
+                          value={integrationSettings.aiOpenaiModel}
+                          onChange={handleIntegrationChange}
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid gap-4 md:grid-cols-2">
+                      <div className="space-y-2">
+                        <Label htmlFor="aiAnthropicApiKey">Chave de API da Anthropic (Claude)</Label>
+                        <Input
+                          id="aiAnthropicApiKey"
+                          name="aiAnthropicApiKey"
+                          type="password"
+                          autoComplete="off"
+                          placeholder={integrationSettings.aiAnthropicApiKeyConfigured ? "•••••••• (configurada - deixe vazio para manter)" : "sk-ant-..."}
+                          value={integrationSettings.aiAnthropicApiKey}
+                          onChange={handleIntegrationChange}
+                        />
+                        <p className="text-xs text-muted-foreground">
+                          {integrationSettings.aiAnthropicApiKeyConfigured
+                            ? "✅ Chave configurada."
+                            : integrationSettings.aiAnthropicApiKeyFromEnv
+                              ? "✅ Usando a chave do servidor."
+                              : "Nenhuma chave configurada."} Crie em console.anthropic.com › API Keys.
+                        </p>
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="aiAnthropicModel">Modelo</Label>
+                        <Input
+                          id="aiAnthropicModel"
+                          name="aiAnthropicModel"
+                          placeholder="claude-opus-5-5"
+                          value={integrationSettings.aiAnthropicModel}
+                          onChange={handleIntegrationChange}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-2">
+                    <Label htmlFor="aiCustomPrompt">Como a IA deve responder os clientes (prompt)</Label>
+                    <Textarea
+                      id="aiCustomPrompt"
+                      name="aiCustomPrompt"
+                      rows={6}
+                      className="min-h-[140px]"
+                      placeholder={"Ex.: Seja simpático e próximo, trate o cliente pelo primeiro nome e use \"você\". Nunca prometa prazo de atendimento. Se o cliente estiver irritado, peça desculpas e diga que um técnico vai ligar em até 30 minutos. Nosso horário é de segunda a sexta, das 8h às 18h."}
+                      value={integrationSettings.aiCustomPrompt}
+                      onChange={(e) => setIntegrationSettings(prev => ({ ...prev, aiCustomPrompt: e.target.value }))}
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Vale para o Claude e para o ChatGPT. A IA já conversa de forma humanizada; aqui você ajusta o tom, regras e informações da empresa.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+                    <Button type="button" variant="outline" onClick={handleTestAI} disabled={aiTest.loading} className="shrink-0">
+                      {aiTest.loading ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Bot className="h-4 w-4 mr-2" />}
+                      Testar IA
+                    </Button>
+                    <div className="text-xs text-muted-foreground sm:pt-2">
+                      Salva as configurações desta tela e envia uma mensagem de teste para a IA. Nenhuma mensagem é enviada a clientes.
+                    </div>
+                  </div>
+                  {aiTest.error && (
+                    <div className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">
+                      {aiTest.error}
+                    </div>
+                  )}
+                  {aiTest.reply && (
+                    <div className="space-y-2 rounded-md border bg-muted/40 p-3 text-sm">
+                      <p><span className="font-medium">Cliente:</span> {aiTest.message}</p>
+                      <p className="whitespace-pre-wrap"><span className="font-medium">IA:</span> {aiTest.reply}</p>
+                    </div>
+                  )}
+                </div>
+
+                <Separator />
+
+                <div className="space-y-4">
                   <div className="flex items-center justify-between">
                     <h3 className="text-lg font-medium">API de Consulta CNPJ</h3>
                     <Switch
@@ -1961,7 +2213,7 @@ export default function Settings() {
                 </div>
               </div>
             </CardContent>
-            <div className="flex justify-end gap-3 p-6 pt-0">
+            <div className="flex flex-col-reverse gap-3 p-4 pt-0 sm:flex-row sm:justify-end sm:p-6 sm:pt-0">
               <Button 
                 onClick={handleTestEmail} 
                 variant="outline" 
@@ -1971,7 +2223,7 @@ export default function Settings() {
                 <Mail className="h-4 w-4 mr-2" /> 
                 {loading ? "Enviando..." : "Testar Email"}
               </Button>
-              <Button onClick={handleIntegrationSave} className="flex items-center">
+              <Button onClick={() => handleIntegrationSave()} className="flex items-center">
                 <Save className="h-4 w-4 mr-2" /> Salvar Configurações
               </Button>
             </div>
@@ -2185,6 +2437,18 @@ export default function Settings() {
               />
             </div>
             <div className="space-y-2">
+              <Label htmlFor="edit-phone">WhatsApp</Label>
+              <Input
+                id="edit-phone"
+                name="phone"
+                type="tel"
+                placeholder="(62) 99999-9999"
+                value={editUserForm.phone}
+                onChange={handleEditUserChange}
+              />
+              <p className="text-xs text-muted-foreground">Recebe aviso dos chamados em que for o técnico responsável.</p>
+            </div>
+            <div className="space-y-2">
               <Label htmlFor="edit-role">Função</Label>
               <Select
                 value={editUserForm.role}
@@ -2194,6 +2458,9 @@ export default function Settings() {
                   <SelectValue placeholder="Selecione" />
                 </SelectTrigger>
                 <SelectContent>
+                  {editUserForm.role === "super_admin" && (
+                    <SelectItem value="super_admin">Super Admin</SelectItem>
+                  )}
                   <SelectItem value="admin">Administrador</SelectItem>
                   <SelectItem value="support">Suporte</SelectItem>
                   <SelectItem value="client">Portal do Cliente</SelectItem>

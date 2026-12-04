@@ -39,6 +39,9 @@ services:
       - DOMINIO_INSSOBRAS=${DOMINIO_INSSOBRAS:-inssobras.redeg7.com}
       # RH (pasta rh/) - o card dele na home passa por /api/sso/rh (api.py)
       - DOMINIO_RH=${DOMINIO_RH:-rh.redeg7.com}
+      # Sistema de Atendimento (pasta atendimento/) - o card dele na home
+      # passa por /api/sso/atendimento (api.py)
+      - DOMINIO_ATENDIMENTO=${DOMINIO_ATENDIMENTO:-atendimento.redeg7.com}
       # WhatsApp Disparos (pasta whatsapp/) - o card dele na home passa por
       # /api/sso/whatsapp (api.py)
       - DOMINIO_WHATSAPP=${DOMINIO_WHATSAPP:-autoenviopro.com.br}
@@ -91,6 +94,10 @@ services:
       # pelo deploy (deploy.yml)
       - DOMINIO_RH=${DOMINIO_RH:-rh.redeg7.com}
       - RH_SSO_SECRET=${RH_SSO_SECRET:-}
+      # login unico no Sistema de Atendimento (/api/sso/atendimento) - o
+      # segredo e gerado sozinho no .env pelo deploy (deploy.yml)
+      - DOMINIO_ATENDIMENTO=${DOMINIO_ATENDIMENTO:-atendimento.redeg7.com}
+      - ATENDIMENTO_SSO_SECRET=${ATENDIMENTO_SSO_SECRET:-}
       # login unico no WhatsApp Disparos (/api/sso/whatsapp) - o segredo e
       # gerado sozinho no .env pelo deploy (deploy.yml)
       - DOMINIO_WHATSAPP=${DOMINIO_WHATSAPP:-autoenviopro.com.br}
@@ -121,7 +128,9 @@ services:
       # SEFAZ-GO tem verificacao da Cloudflare que nao passa no navegador
       # do VPS (confirmado ao vivo) - roda no programa do PC do escritorio
       # (attended_worker/gui_nfgo.py), que pega a execucao pela API.
-      - WORKER_MODULOS=issweb_rest_dms
+      # juceg_acompanhamento: consulta dos protocolos da JUCEG com o
+      # certificado do escritorio (rpa/juceg/tarefa.py), com a fila vazia.
+      - WORKER_MODULOS=issweb_rest_dms,juceg_acompanhamento
     depends_on:
       db:
         condition: service_healthy
@@ -275,6 +284,37 @@ services:
     expose:
       - "5000"
 
+  # Sistema de Atendimento (pasta atendimento/, Node + Baileys + IA): banco
+  # proprio ("atendimento") dentro do mesmo Postgres do Hub - criado sozinho
+  # pelo container na primeira subida. Sessoes do WhatsApp (uma por conexao)
+  # e arquivos das conversas ficam no volume atendimento_data: sem ele seria
+  # preciso ler o QR Code de novo a cada deploy. Login so pelo card do Hub
+  # (SSO). Profile "atendimento": o deploy liga sozinho quando a imagem ja
+  # pode ser baixada (mesma logica do Marketing).
+  atendimento:
+    image: ghcr.io/redeg7/atendimento:latest
+    profiles: ["atendimento"]
+    container_name: atendimento
+    restart: unless-stopped
+    environment:
+      - PORT=3000
+      - DATA_DIR=/data
+      - DATABASE_URL=postgresql://conciliacao:${POSTGRES_PASSWORD}@db:5432/atendimento
+      - SSO_SECRET=${ATENDIMENTO_SSO_SECRET:-}
+      - COOKIE_SECURE=1
+      - TRUST_PROXY=1
+      - HUB_URL=https://${DOMINIO}
+      # opcional: chave da Anthropic usada quando o escritorio nao cadastrou
+      # a propria em Ajustes > Assistente de IA
+      - ANTHROPIC_API_KEY=${ATENDIMENTO_ANTHROPIC_API_KEY:-}
+    volumes:
+      - atendimento_data:/data
+    depends_on:
+      db:
+        condition: service_healthy
+    expose:
+      - "3000"
+
   # Calculadora RTC - Regime Regular: a calculadora OFICIAL da Receita Federal
   # (API Java + banco SQLite das tabelas oficiais, montada por
   # calculadora-rtc/Dockerfile). A API nao tem login, entao fica SO na rede
@@ -340,6 +380,8 @@ services:
       - DOMINIO_INSSOBRAS=${DOMINIO_INSSOBRAS:-inssobras.redeg7.com}
       # subdominio do RH (registro DNS A apontando pro VPS)
       - DOMINIO_RH=${DOMINIO_RH:-rh.redeg7.com}
+      # subdominio do Sistema de Atendimento (registro DNS A apontando pro VPS)
+      - DOMINIO_ATENDIMENTO=${DOMINIO_ATENDIMENTO:-atendimento.redeg7.com}
       # atalho para a tela de Admissoes do Hub (registro DNS A apontando pro VPS)
       - DOMINIO_ADMISSAO=${DOMINIO_ADMISSAO:-admissao.redeg7.com}
       # subdominio do WhatsApp Disparos (registro DNS A apontando pro VPS)
@@ -361,3 +403,4 @@ volumes:
   rh_data:
   whatsapp_data:
   techsupport_data:
+  atendimento_data:

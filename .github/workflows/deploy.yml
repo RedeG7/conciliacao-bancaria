@@ -121,6 +121,15 @@ jobs:
           cache-from: type=gha,scope=whatsapp
           cache-to: type=gha,mode=max,scope=whatsapp
 
+      # Sistema de Atendimento (pasta atendimento/, Node + Baileys + IA)
+      - uses: docker/build-push-action@v5
+        with:
+          context: atendimento
+          push: true
+          tags: ghcr.io/redeg7/atendimento:latest
+          cache-from: type=gha,scope=atendimento
+          cache-to: type=gha,mode=max,scope=atendimento
+
       # TechSupportCRM / Suporte RedeG7 (pasta techsupport/, Node vindo do Replit)
       - uses: docker/build-push-action@v5
         with:
@@ -253,6 +262,16 @@ jobs:
             else
               echo "Imagem techsupport nao acessivel - TechSupportCRM nao ligado"
             fi
+            # idem Sistema de Atendimento (profile "atendimento")
+            if docker pull -q ghcr.io/redeg7/atendimento:latest >/dev/null 2>&1; then
+              if ! grep -q '^COMPOSE_PROFILES=' .env; then
+                printf '\nCOMPOSE_PROFILES=atendimento\n' >> .env
+              elif ! grep -qE '^COMPOSE_PROFILES=(.*,)?atendimento(,|$)' .env; then
+                sed -i 's/^COMPOSE_PROFILES=\(.*\)$/COMPOSE_PROFILES=\1,atendimento/' .env
+              fi
+            else
+              echo "Imagem atendimento nao acessivel - Sistema de Atendimento nao ligado"
+            fi
             # idem Calculadora RTC (profile "calculadorartc")
             if docker pull -q ghcr.io/redeg7/calculadora-rtc:latest >/dev/null 2>&1; then
               if ! grep -q '^COMPOSE_PROFILES=' .env; then
@@ -304,6 +323,12 @@ jobs:
             if ! grep -q '^RH_SSO_SECRET=.' .env; then
               sed -i '/^RH_SSO_SECRET=/d' .env
               printf '\nRH_SSO_SECRET=%s\n' "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" >> .env
+            fi
+            # segredo do login unico Hub -> Sistema de Atendimento (api.py e
+            # atendimento/src/sso.js): gerado uma vez e guardado no .env
+            if ! grep -q '^ATENDIMENTO_SSO_SECRET=.' .env; then
+              sed -i '/^ATENDIMENTO_SSO_SECRET=/d' .env
+              printf '\nATENDIMENTO_SSO_SECRET=%s\n' "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" >> .env
             fi
             # segredo do login unico Hub -> Simulador INSS Obras (api.py e
             # inss-obras/src/sso.js): gerado uma vez e guardado no .env

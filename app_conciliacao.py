@@ -42,6 +42,7 @@ import tela_nfse_adn
 import financeiro
 import tela_financeiro
 from rpa.nfse_adn import banco as nfse_banco
+import soc_acompanhamento
 import societario
 import tela_societario
 import json
@@ -119,6 +120,7 @@ def _garantir_schema_extra() -> bool:
     admissoes_canais.garantir_schema()
     obrigacoes.garantir_schema()
     societario.garantir_schema()
+    soc_acompanhamento.garantir_schema()
     nfse_banco.garantir_schema()
     financeiro.garantir_schema()
     return True
@@ -2757,6 +2759,18 @@ _APPS_HOME = [
         # docker-compose), no subdominio DOMINIO_WHATSAPP - entra ja logado
         # via /api/sso/whatsapp (api.py).
         "url": "/api/sso/whatsapp" if os.environ.get("DOMINIO_WHATSAPP") else None,
+    },
+    {
+        "id": "atendimento",
+        "icone": "🎧",
+        "titulo": "Atendimento",
+        "descricao": "Atendimento aos clientes pelo WhatsApp com assistente de IA, filas por setor, protocolos e relatórios. Abre em outra aba, já logado.",
+        "departamento": "Gestão",
+        "tela": None,
+        # app separado (pasta atendimento/, servico "atendimento" do
+        # docker-compose), no subdominio DOMINIO_ATENDIMENTO - entra ja logado
+        # via /api/sso/atendimento (api.py).
+        "url": "/api/sso/atendimento" if os.environ.get("DOMINIO_ATENDIMENTO") else None,
     },
 ]
 

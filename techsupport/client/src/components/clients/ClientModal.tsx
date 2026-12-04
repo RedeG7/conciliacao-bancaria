@@ -15,9 +15,11 @@ interface ClientModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialData?: any;
+  // chamado quando um cliente NOVO é cadastrado (ex.: já selecionar no chamado)
+  onCreated?: (client: any) => void;
 }
 
-export default function ClientModal({ isOpen, onClose, initialData }: ClientModalProps) {
+export default function ClientModal({ isOpen, onClose, initialData, onCreated }: ClientModalProps) {
   const { toast } = useToast();
   const [isLookingUp, setIsLookingUp] = useState(false);
   
@@ -95,6 +97,7 @@ export default function ClientModal({ isOpen, onClose, initialData }: ClientModa
           : "O cliente foi cadastrado com sucesso",
       });
       
+      if (!initialData?.id && data?.id) onCreated?.(data);
       onClose();
     },
     onError: (error) => {

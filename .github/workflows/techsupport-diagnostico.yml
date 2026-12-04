@@ -1,0 +1,107 @@
+# TechSupportCRM: diagnostico SO DE LEITURA no VPS - estado do container,
+# saude e as linhas de erro/inicio do log (filtradas: o repo e publico, o log
+# completo poderia mostrar dados de clientes). Nao altera nada.
+name: TechSupportCRM - diagnostico
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/nifty-noether-51epxh]
+    paths: [.github/workflows/techsupport-diagnostico.yml]
+
+jobs:
+  diagnostico:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Estado do TechSupportCRM no VPS
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            cd /opt/conciliacao-bancaria
+            echo "== perfis ligados"; grep '^COMPOSE_PROFILES=' .env || true
+            echo "== container"; docker ps -a --filter name='^techsupport$' --format '{{.Names}} | {{.Status}} | {{.Image}}'
+            docker inspect techsupport --format 'reinicios={{.RestartCount}} saida={{.State.ExitCode}} saude={{if .State.Health}}{{.State.Health.Status}}{{end}}' 2>&1 || true
+            echo "== log (inicio e erros)"
+            docker logs --tail 300 techsupport 2>&1 \
+              | grep -iE "error|erro|fail|exit|cannot|not found|serving|banco|migration|drizzle|aviso|throw|at .*\(|listen|EADDR|ECONN|denied" \
+              | cut -c1-200 | tail -40
+            echo "== resposta local"
+            docker exec techsupport node -e "fetch('http://127.0.0.1:5000/').then(r=>console.log('HTTP',r.status)).catch(e=>console.log('falhou',e.message))" 2>&1 || true
+            echo "== cadastro da empresa do CNPJ 18.831.489/0001-09 / nome com 'elaine' (so ids e sim/nao)"
+            docker compose exec -T db psql -U conciliacao -d techsupport -tA -F ' | ' -c "
+              select 'cliente id=' || c.id, 'tenant=' || coalesce(c.tenant_id::text, 'global'),
+                     'cnpj_gravado=' || (c.cnpj is not null and c.cnpj <> ''),
+                     'cnpj_confere=' || (regexp_replace(coalesce(c.cnpj, ''), '\\D', '', 'g') = '18831489000109'),
+                     'ativo=' || coalesce(c.is_active, true),
+                     'contatos=' || (select count(*) from client_contacts cc where cc.client_id = c.id),
+                     'com_login=' || (select count(*) from client_contacts cc where cc.client_id = c.id and cc.has_credentials and cc.username is not null),
+                     'login_ativo=' || (select count(*) from client_contacts cc where cc.client_id = c.id and cc.has_credentials and cc.is_active),
+                     'com_whatsapp=' || (select count(*) from client_contacts cc where cc.client_id = c.id and coalesce(cc.whatsapp, '') <> '')
+                from clients c
+               where regexp_replace(coalesce(c.cnpj, ''), '\\D', '', 'g') = '18831489000109'
+                  or c.business_name ilike '%elaine%' or c.trade_name ilike '%elaine%'" 2>&1 || true
+            echo "total de clientes: $(docker compose exec -T db psql -U conciliacao -d techsupport -tAc 'select count(*) from clients' 2>&1)"
+            echo "== contatos com 'elaine' no nome ou no usuario (so ids e sim/nao)"
+            docker compose exec -T db psql -U conciliacao -d techsupport -tA -F ' | ' -c "
+              select 'contato id=' || cc.id, 'cliente id=' || cc.client_id,
+                     'cliente_existe=' || (c.id is not null),
+                     'cnpj_do_cliente_gravado=' || coalesce(c.cnpj is not null and c.cnpj <> '', false),
+                     'tem_usuario=' || (cc.username is not null and cc.username <> ''),
+                     'has_credentials=' || coalesce(cc.has_credentials, false),
+                     'ativo=' || coalesce(cc.is_active, true)
+                from client_contacts cc left join clients c on c.id = cc.client_id
+               where cc.name ilike '%elaine%' or cc.username ilike '%elaine%' or cc.email ilike '%elaine%'" 2>&1 || true
+            echo "== todos os clientes (so ids e sim/nao)"
+            docker compose exec -T db psql -U conciliacao -d techsupport -tA -F ' | ' -c "
+              select 'cliente id=' || c.id, 'escritorio=' || coalesce(c.tenant_id::text, 'global'), 'cnpj_gravado=' || (c.cnpj is not null and c.cnpj <> ''),
+                     'contatos=' || (select count(*) from client_contacts cc where cc.client_id = c.id),
+                     'com_login=' || (select count(*) from client_contacts cc where cc.client_id = c.id and cc.has_credentials and cc.username is not null and coalesce(cc.is_active, true))
+                from clients c order by c.id" 2>&1 || true
+            echo "== usuarios internos (so id, perfil e escritorio)"
+            docker compose exec -T db psql -U conciliacao -d techsupport -tA -F ' | ' -c "
+              select 'usuario id=' || id, 'perfil=' || role, 'escritorio=' || coalesce(tenant_id::text, '-'),
+                     'ativo=' || coalesce(is_active, true), 'login_admin=' || (username = 'admin')
+                from users order by id" 2>&1 || true
+            echo "== conversas do Chat WhatsApp (so contagens)"
+            docker compose exec -T db psql -U conciliacao -d techsupport -tA -c "
+              select 'total=' || count(*) || ' | aguardando=' || count(*) filter (where status = 'aguardando')
+                     || ' | atendendo=' || count(*) filter (where status = 'atendendo')
+                     || ' | finalizado=' || count(*) filter (where status = 'finalizado')
+                     || ' | com @lid=' || count(*) filter (where phone_number like '%@lid')
+                     || ' | fantasmas (digitos de um @lid)=' || count(*) filter (where exists (
+                          select 1 from whatsapp_conversations l where l.phone_number = whatsapp_conversations.phone_number || '@lid'))
+                from whatsapp_conversations" 2>&1 || true
+            echo "coluna tenant_id: $(docker compose exec -T db psql -U conciliacao -d techsupport -tAc "select count(*) from information_schema.columns where table_name = 'whatsapp_conversations' and column_name = 'tenant_id'" 2>&1)"
+            docker logs --tail 400 techsupport 2>&1 | grep -E "juntad|WA-BOT\] (Bot não|Número|Chamado)" | cut -c1-160 | tail -8
+            echo "== sessao do WhatsApp (pasta e quedas)"
+            docker exec techsupport sh -c 'echo "pasta da sessao: ${WHATSAPP_AUTH_DIR:-padrao}"; echo "arquivos na sessao: $(ls ${WHATSAPP_AUTH_DIR:-/app/whatsapp-auth} 2>/dev/null | wc -l)"; command -v ffmpeg >/dev/null && echo "ffmpeg: instalado" || echo "ffmpeg: NAO"' 2>&1 || true
+            docker exec techsupport sh -c 'ls -ld /app/whatsapp-auth; echo "arquivos no volume: $(ls /data/whatsapp-auth 2>/dev/null | wc -l)"; echo "arquivos na pasta do app: $(ls /app/whatsapp-auth 2>/dev/null | wc -l)"; [ -f /app/whatsapp-auth/creds.json ] && echo "creds.json: sim" || echo "creds.json: nao"' 2>&1 || true
+            docker logs --since 24h techsupport 2>&1 | grep -E "Conexão fechada|deslogou|WhatsApp conectado|Tentando reconectar|Sessão WhatsApp encontrada|Nenhuma sessão|limpando sessão|Auto-reconex" | cut -c1-120 | tail -25
+            echo "== avisos de chamado (ultimos 8 chamados, so ids e sim/nao)"
+            docker compose exec -T db psql -U conciliacao -d techsupport -tA -F ' | ' -c "
+              select 'chamado #' || t.id, to_char(t.created_at, 'DD/MM HH24:MI'),
+                     'status=' || t.status,
+                     'responsavel=' || coalesce(t.assigned_to::text, 'nenhum'),
+                     'responsavel_tem_whatsapp=' || coalesce((u.phone is not null and u.phone <> '')::text, '-'),
+                     'contato_cliente=' || coalesce(t.created_by_contact_id::text, 'nenhum'),
+                     'contato_tem_whatsapp=' || coalesce((coalesce(cc.whatsapp, cc.phone, '') <> '')::text, '-')
+                from tickets t left join users u on u.id = t.assigned_to left join client_contacts cc on cc.id = t.created_by_contact_id
+               order by t.id desc limit 8" 2>&1 || true
+            echo "numero do administrador preenchido: $(docker compose exec -T db psql -U conciliacao -d techsupport -tAc "select coalesce((select (value <> '')::text from system_settings where key = 'whatsappAdminNumber'), 'nao existe')" 2>&1)"
+            echo "usuarios internos com WhatsApp: $(docker compose exec -T db psql -U conciliacao -d techsupport -tAc "select count(*) filter (where coalesce(phone,'') <> '') || ' de ' || count(*) from users where role <> 'client'" 2>&1)"
+            docker logs --since 24h techsupport 2>&1 | grep -E "WHATSAPP-NOTIFY|está no WhatsApp como|Mensagem enviada|não está conectado|Erro ao avisar|NOVO CHAMADO|Conexão fechada|WhatsApp conectado" | sed -E 's/[0-9]{8,}/<num>/g' | cut -c1-110 | tail -20
+            echo "== numeros dos avisos x numero conectado ao sistema (so iguais/diferentes)"
+            CONN=$(docker exec techsupport sh -c 'cat /app/whatsapp-auth/creds.json 2>/dev/null || cat /data/whatsapp-auth/creds.json 2>/dev/null' | tr -d ' \n' | grep -o '"me":{[^}]*' | grep -o '"id":"[0-9]*' | head -1 | grep -o '[0-9]*$')
+            ADM=$(docker compose exec -T db psql -U conciliacao -d techsupport -tAc "select regexp_replace(value, '[^0-9]', '', 'g') from system_settings where key = 'whatsappAdminNumber'" 2>/dev/null)
+            USR=$(docker compose exec -T db psql -U conciliacao -d techsupport -tAc "select regexp_replace(coalesce(phone,''), '[^0-9]', '', 'g') from users where role <> 'client' and coalesce(phone,'') <> '' limit 1" 2>/dev/null)
+            k() { d=$(echo "$1" | tr -dc 0-9); [ ${#d} -ge 12 ] && [ "${d#55}" != "$d" ] && d=${d#55}; [ ${#d} -ge 10 ] && echo "${d:0:2}${d: -8}"; }
+            echo "numero conectado lido: $([ -n "$CONN" ] && echo sim || echo nao)"
+            echo "administrador = numero conectado: $([ -n "$CONN" ] && [ "$(k "$ADM")" = "$(k "$CONN")" ] && echo SIM || echo nao)"
+            echo "WhatsApp do usuario = numero conectado: $([ -n "$CONN" ] && [ "$(k "$USR")" = "$(k "$CONN")" ] && echo SIM || echo nao)"
+            echo "administrador = WhatsApp do usuario: $([ "$(k "$ADM")" = "$(k "$USR")" ] && echo SIM || echo nao)"
+            echo "== caddy -> techsupport"
+            docker logs --since 30m conciliacao-caddy 2>&1 | grep -i "suporte\|techsupport" | cut -c1-300 | tail -5

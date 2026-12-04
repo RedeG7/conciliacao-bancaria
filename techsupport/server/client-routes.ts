@@ -1,8 +1,9 @@
 import type { Express, Request, Response, NextFunction } from "express";
+import { createClientPortalSession, deleteClientPortalSession } from "./client-portal-sessions";
 import { storage } from "./storage";
 import { isClientAuthenticated } from "./routes";
 import { notificationService } from "./notificationService";
-import { notifyTicketOpened } from "./whatsapp-ticket-notifications";
+import { notifyNewTicket } from "./whatsapp-ticket-notifications";
 import multer from "multer";
 import * as path from "path";
 import * as fs from "fs";
@@ -76,6 +77,19 @@ export function registerClientRoutes(app: Express) {
   });
   
   // Rota para obter tickets do cliente
+  // Sair do portal: invalida a chave deste login
+  app.post("/api/client/logout", async (req: Request, res: Response) => {
+    const auth = req.headers.authorization || "";
+    if (auth.startsWith("Bearer ")) await deleteClientPortalSession(auth.slice(7)).catch(() => {});
+    res.json({ success: true });
+  });
+
+  // Perfil do portal: dados da empresa e do contato logado (sem senha/token)
+  app.get("/api/client/profile", isClientAuthenticated, async (req: Request, res: Response) => {
+    const { password, authToken, ...clientContact } = (req as any).clientContact || {};
+    res.json({ client: (req as any).client, clientContact });
+  });
+
   app.get("/api/client/tickets", isClientAuthenticated, async (req: Request, res: Response) => {
     try {
       // O middleware isClientAuthenticated já associou o cliente e o contato ao request
@@ -199,10 +213,8 @@ export function registerClientRoutes(app: Express) {
         isInternal: false
       });
 
-      const whatsappSent = await notifyTicketOpened(ticket).catch((error) => {
-        console.error("Erro ao notificar abertura por WhatsApp:", error);
-        return false;
-      });
+      // avisa o cliente e o técnico responsável pelo WhatsApp
+      const { client: whatsappSent } = await notifyNewTicket(ticket);
       
       // Enviar notificação por email para o cliente que criou o ticket
       try {
@@ -363,11 +375,11 @@ export function registerClientRoutes(app: Express) {
         return res.status(404).json({ success: false, message: "Cliente não encontrado" });
       }
       
-      // Usar o ID do contato como token de autenticação simples
-      const authToken = `client_${contact.id}`;
+      // chave aleatória deste login (não é mais o id do contato)
+      const authToken = await createClientPortalSession(contact.id);
       
       // Retornar o contato com informações do cliente, mas sem a senha
-      const { password: _, ...contactWithoutPassword } = contact;
+      const { password: _, authToken: _oldToken, ...contactWithoutPassword } = contact;
       
       res.json({
         ...contactWithoutPassword,
@@ -433,10 +445,8 @@ export function registerClientRoutes(app: Express) {
         isInternal: false
       });
 
-      const whatsappSent = await notifyTicketOpened(ticket).catch((error) => {
-        console.error("Erro ao notificar abertura por WhatsApp:", error);
-        return false;
-      });
+      // avisa o cliente e o técnico responsável pelo WhatsApp
+      const { client: whatsappSent } = await notifyNewTicket(ticket);
       
       // Enviar notificação por email
       try {
@@ -805,7 +815,8 @@ export function registerClientRoutes(app: Express) {
       
       const contact = await storage.getClientContact(contactId);
       
-      if (!contact) {
+      // só contatos da própria empresa (antes qualquer contato de qualquer cliente)
+      if (!contact || contact.clientId !== req.client?.id) {
         return res.status(404).json({ 
           success: false, 
           message: "Contato não encontrado" 

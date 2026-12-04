@@ -1,0 +1,461 @@
+// Atendimentos: cada conversa com um contato numa conexão vira um atendimento
+// com protocolo, que passa por
+//   ia          - a assistente está conversando
+//   fila        - aguardando um atendente (no setor)
+//   atendimento - uma pessoa assumiu
+//   finalizado  - encerrado (cliente pode avaliar de 1 a 5)
+// Mensagem nova de um contato sem atendimento aberto abre outro.
+import { q, um, todos, novoProtocolo } from './db.js';
+import { lerConfig, preencher, ligado } from './config.js';
+import { whatsapp } from './whatsapp.js';
+import { emitir } from './eventos.js';
+import { iaConversa, responderCliente, comportamentos } from './bot.js';
+import { transcreverAudio } from './ia.js';
+import { lerNota, primeiroNome, formatarTelefone, chaveComparacao } from './util.js';
+
+const AVALIACAO_VALE_MS = 2 * 24 * 60 * 60 * 1000;
+const urlMidia = (arquivo) => (arquivo ? `/midia/${arquivo}` : null);
+
+export const CAMPOS_LISTA = `
+  a.*, c.nome AS contato_nome, c.empresa AS contato_empresa, c.documento AS contato_documento,
+  s.nome AS setor_nome, s.cor AS setor_cor, u.nome AS atendente_nome, x.nome AS conexao_nome,
+  (SELECT corpo FROM mensagens m WHERE m.atendimento_id = a.id AND m.autor <> 'nota' ORDER BY m.criado_em DESC, m.id DESC LIMIT 1) AS ultima_mensagem,
+  (SELECT midia_tipo FROM mensagens m WHERE m.atendimento_id = a.id AND m.autor <> 'nota' ORDER BY m.criado_em DESC, m.id DESC LIMIT 1) AS ultima_midia`;
+
+const FROM_LISTA = `
+  FROM atendimentos a
+  LEFT JOIN contatos c ON c.id = a.contato_id
+  LEFT JOIN setores s ON s.id = a.setor_id
+  LEFT JOIN usuarios u ON u.id = a.atendente_id
+  LEFT JOIN conexoes x ON x.id = a.conexao_id`;
+
+export async function buscarAtendimento(office, id) {
+  return um(`SELECT ${CAMPOS_LISTA} ${FROM_LISTA} WHERE a.office = $1 AND a.id = $2`, [office, id]);
+}
+
+async function avisarMudanca(office, id) {
+  const a = await buscarAtendimento(office, id);
+  if (a) emitir(office, 'atendimento', a, a);
+  return a;
+}
+
+async function gravarMensagem({ atendimento, autor, autorId = null, autorNome = null, corpo = '', waId = null, midia = null, data = new Date() }) {
+  const m = await um(
+    `INSERT INTO mensagens (atendimento_id, office, conexao_id, wa_id, autor, autor_id, autor_nome, corpo, midia_url, midia_tipo, criado_em)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+     ON CONFLICT DO NOTHING
+     RETURNING *`,
+    [atendimento.id, atendimento.office, atendimento.conexao_id, waId, autor, autorId, autorNome, corpo,
+      midia ? urlMidia(midia.arquivo) : null, midia?.tipo || null, data]
+  );
+  if (!m) return null; // eco repetido
+  await q('UPDATE atendimentos SET ultima_mensagem_em = GREATEST(ultima_mensagem_em, $2) WHERE id = $1', [atendimento.id, data]);
+  const dono = await um('SELECT id, setor_id, atendente_id, status, grupo, conexao_id FROM atendimentos WHERE id = $1', [atendimento.id]);
+  emitir(atendimento.office, 'mensagem', m, dono || atendimento);
+  return m;
+}
+
+async function garantirContato(office, chave, nome, grupo = false) {
+  // grupo: o nome acompanha o assunto atual do grupo no WhatsApp
+  return um(
+    `INSERT INTO contatos (office, telefone, nome) VALUES ($1, $2, $3)
+       ON CONFLICT (office, telefone) DO UPDATE
+         SET nome = CASE WHEN $4 THEN COALESCE(EXCLUDED.nome, contatos.nome) ELSE COALESCE(contatos.nome, EXCLUDED.nome) END
+     RETURNING *`,
+    [office, chave, nome || null, grupo]
+  );
+}
+
+async function setoresAtivos(office) {
+  return todos('SELECT * FROM setores WHERE office = $1 AND ativo ORDER BY ordem, nome', [office]);
+}
+
+async function nomeEscritorio(office) {
+  // nome escolhido em Ajustes > Identidade visual; senão, o nome do escritório no Hub
+  const r = await um(
+    `SELECT COALESCE(NULLIF(TRIM(MAX(valor) FILTER (WHERE chave = 'marca_nome')), ''), MAX(valor) FILTER (WHERE chave = 'nome_escritorio')) AS valor
+       FROM config WHERE office = $1 AND chave IN ('marca_nome', 'nome_escritorio')`,
+    [office]
+  );
+  return r?.valor || '';
+}
+
+function valoresMensagem(a, extra = {}) {
+  return {
+    cliente: primeiroNome(a.contato_nome) || 'cliente',
+    protocolo: a.protocolo,
+    setor: a.setor_nome || '',
+    ...extra,
+  };
+}
+
+// Envia um texto ao cliente pela conexão do atendimento e grava no histórico
+export async function enviarAoCliente(a, texto, { autor = 'sistema', autorId = null, autorNome = null } = {}) {
+  if (!String(texto || '').trim()) return null;
+  let waId = null;
+  try {
+    waId = await whatsapp.enviarTexto(a.conexao_id, a.telefone, texto);
+  } catch (err) {
+    console.error(`[atend] não enviou para ${a.telefone}:`, err.message);
+    throw err;
+  }
+  return gravarMensagem({ atendimento: a, autor, autorId, autorNome, corpo: texto, waId });
+}
+
+// ---------------------------------------------------------------------------
+// Mensagem recebida do WhatsApp (handler do whatsapp.js)
+// ---------------------------------------------------------------------------
+export async function receberMensagem(ev) {
+  const conexao = await um('SELECT * FROM conexoes WHERE id = $1', [ev.conexaoId]);
+  if (!conexao) return;
+  const office = conexao.office;
+  const cfg = await lerConfig(office);
+
+  // mensagem enviada pelo celular / WhatsApp Web da conexão (uma pessoa respondeu fora do sistema)
+  if (ev.deMim) {
+    const aberto = await um(
+      `SELECT * FROM atendimentos WHERE conexao_id = $1 AND telefone = $2 AND status <> 'finalizado' ORDER BY criado_em DESC LIMIT 1`,
+      [conexao.id, ev.chave]
+    );
+    if (!aberto) return; // sem atendimento aberto: não cria um (pode ser conversa pessoal)
+    await gravarMensagem({ atendimento: aberto, autor: 'atendente', autorNome: 'Pelo celular', corpo: ev.texto || '', waId: ev.waId, midia: ev.midia, data: ev.data });
+    if (aberto.status === 'ia' || aberto.status === 'fila') {
+      // a assistente sai da conversa: alguém respondeu pelo celular
+      await q(`UPDATE atendimentos SET status = 'atendimento', assumido_em = COALESCE(assumido_em, NOW()),
+                 primeira_resposta_em = COALESCE(primeira_resposta_em, NOW()) WHERE id = $1`, [aberto.id]);
+      await avisarMudanca(office, aberto.id);
+    }
+    return;
+  }
+
+  const grupo = !!ev.grupo;
+  const contato = await garantirContato(office, ev.chave, ev.nome, grupo);
+
+  // nota (1 a 5) respondendo ao pedido de avaliação de um atendimento finalizado
+  // (grupos não recebem pedido de avaliação)
+  const nota = grupo ? 0 : lerNota(ev.texto);
+  if (nota) {
+    const pedido = await um(
+      `SELECT * FROM atendimentos WHERE conexao_id = $1 AND telefone = $2 AND status = 'finalizado'
+          AND avaliacao_pedida_em > $3 AND avaliacao IS NULL
+        ORDER BY finalizado_em DESC LIMIT 1`,
+      [conexao.id, ev.chave, new Date(Date.now() - AVALIACAO_VALE_MS)]
+    );
+    const aberto = await um(`SELECT id FROM atendimentos WHERE conexao_id = $1 AND telefone = $2 AND status <> 'finalizado' LIMIT 1`, [conexao.id, ev.chave]);
+    if (pedido && !aberto) {
+      await q('UPDATE atendimentos SET avaliacao = $2, avaliacao_pedida_em = NULL WHERE id = $1', [pedido.id, nota]);
+      await gravarMensagem({ atendimento: pedido, autor: 'cliente', corpo: ev.texto, waId: ev.waId, data: ev.data });
+      const a = await avisarMudanca(office, pedido.id);
+      const agradece = preencher(cfg.msg_agradece_avaliacao, valoresMensagem(a, { estrelas: '⭐'.repeat(nota) }));
+      await enviarAoCliente(a, agradece).catch(() => {});
+      return;
+    }
+  }
+
+  // atendimento aberto deste contato nesta conexão (ou um novo)
+  let a = await um(
+    `SELECT * FROM atendimentos WHERE conexao_id = $1 AND telefone = $2 AND status <> 'finalizado' ORDER BY criado_em DESC LIMIT 1`,
+    [conexao.id, ev.chave]
+  );
+  let novo = false;
+  if (!a) {
+    // grupo nunca passa pela assistente de IA: vai direto para a fila
+    const comIA = !grupo && conexao.ia_ativa && iaConversa(cfg);
+    a = await um(
+      `INSERT INTO atendimentos (office, protocolo, conexao_id, contato_id, telefone, setor_id, status, fila_em, grupo)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+      [office, await novoProtocolo(office), conexao.id, contato.id, ev.chave, conexao.setor_id, comIA ? 'ia' : 'fila', comIA ? null : new Date(), grupo]
+    );
+    novo = true;
+  }
+
+  // mídia: áudio vira texto (para a IA e para o atendente ler)
+  let corpo = ev.texto || '';
+  let textoIA = corpo;
+  const imagens = [];
+  if (grupo) {
+    // sem IA no grupo (nem transcrição): o áudio fica para ouvir na tela
+  } else if (ev.midia?.tipo === 'audio' && ev.midia.buffer) {
+    const transcrito = await transcreverAudio(cfg, ev.midia.buffer, ev.midia.mime).catch((e) => {
+      console.error('[atend] erro ao transcrever áudio:', e?.message || e);
+      return null;
+    });
+    corpo = transcrito ? `🎤 "${transcrito}"` : '';
+    textoIA = transcrito || '(o cliente mandou um áudio que não foi transcrito)';
+  } else if (ev.midia?.tipo === 'imagem') {
+    if (ev.midia.buffer) imagens.push({ mediaType: ev.midia.mime, base64: ev.midia.buffer.toString('base64') });
+    textoIA = corpo || '(o cliente mandou uma foto, sem texto)';
+  } else if (ev.midia) {
+    textoIA = corpo || `(o cliente mandou um arquivo: ${ev.midia.nomeOriginal || ev.midia.tipo})`;
+  }
+
+  const gravada = await gravarMensagem({ atendimento: a, autor: 'cliente', autorNome: grupo ? ev.remetente : ev.nome, corpo, waId: ev.waId, midia: ev.midia, data: ev.data });
+  if (!gravada) return; // repetida
+  await q('UPDATE atendimentos SET nao_lidas = nao_lidas + 1 WHERE id = $1', [a.id]);
+  a = await avisarMudanca(office, a.id);
+
+  if (a.grupo) {
+    if (novo) await avisarEquipe(a, cfg, 'Nova conversa de grupo na fila').catch(() => {});
+  } else if (a.status === 'ia') {
+    await rodarAssistente(a, cfg, { textoIA, imagens });
+  } else if (novo) {
+    // sem IA: confirma o recebimento com o protocolo
+    await enviarAoCliente(a, preencher(cfg.msg_sem_ia, valoresMensagem(a))).catch(() => {});
+    await avisarEquipe(a, cfg, 'Novo atendimento na fila').catch(() => {});
+  }
+}
+
+async function rodarAssistente(a, cfg, { textoIA, imagens }) {
+  const office = a.office;
+  const setores = await setoresAtivos(office);
+  // equipe para a IA (sem cadastro repetido que nunca foi usado)
+  const equipe = (await todos(
+    `SELECT u.id, u.nome, u.setores FROM usuarios u WHERE u.office = $1 AND u.ativo
+        AND NOT (u.ultimo_acesso IS NULL AND EXISTS (SELECT 1 FROM usuarios o WHERE o.office = u.office AND o.id <> u.id AND lower(o.login) = lower(u.login)))
+      ORDER BY u.nome`, [office]))
+    .map((u) => ({ id: u.id, nome: u.nome, setoresIds: u.setores || [], setores: (u.setores || []).map((id) => setores.find((s) => s.id === id)?.nome).filter(Boolean) }));
+  const contato = await um('SELECT * FROM contatos WHERE id = $1', [a.contato_id]);
+  let r;
+  try {
+    r = await responderCliente({
+      cfg, setores, equipe, contato, atendimento: a, escritorio: await nomeEscritorio(office),
+      mensagem: textoIA, imagens,
+      consultarProtocolos: async () => (await todos(
+        `SELECT a.protocolo, a.status, a.assunto, s.nome AS setor, to_char(a.criado_em AT TIME ZONE INTERVAL '-03:00', 'DD/MM/YYYY') AS data
+           FROM atendimentos a LEFT JOIN setores s ON s.id = a.setor_id
+          WHERE a.office = $1 AND a.telefone = $2 ORDER BY a.criado_em DESC LIMIT 5`,
+        [office, a.telefone]
+      )),
+    });
+  } catch (err) {
+    // IA fora do ar ou sem chave: o atendimento vai para a fila
+    console.error(`[atend] IA falhou no atendimento ${a.protocolo}:`, err?.message || err);
+    await q(`UPDATE atendimentos SET status = 'fila', fila_em = NOW() WHERE id = $1`, [a.id]);
+    const b = await avisarMudanca(office, a.id);
+    await gravarMensagem({ atendimento: b, autor: 'nota', autorNome: 'Sistema', corpo: `A assistente de IA não respondeu (${err?.message || 'erro'}). O atendimento foi para a fila.` });
+    await enviarAoCliente(b, preencher(cfg.msg_sem_ia, valoresMensagem(b))).catch(() => {});
+    return;
+  }
+
+  const { acoes } = r;
+  const sets = ['ia_contexto = $2'];
+  const vals = [a.id, JSON.stringify(r.contexto)];
+  const add = (sql, v) => { vals.push(v); sets.push(sql.replace('?', `$${vals.length}`)); };
+  if (acoes.setorId) add('setor_id = ?', acoes.setorId);
+  const assunto = acoes.protocolo?.assunto || acoes.assunto;
+  if (assunto) add('assunto = ?', assunto);
+  if (acoes.protocolo) {
+    add('prioridade = ?', acoes.protocolo.prioridade);
+    sets.push('protocolo_registrado = TRUE');
+    add('resumo = ?', acoes.protocolo.descricao);
+  }
+  await q(`UPDATE atendimentos SET ${sets.join(', ')} WHERE id = $1`, vals);
+  if (acoes.contato && Object.keys(acoes.contato).length) {
+    const c = acoes.contato;
+    await q(
+      `UPDATE contatos SET nome = COALESCE($2, nome), empresa = COALESCE($3, empresa), documento = COALESCE($4, documento), email = COALESCE($5, email) WHERE id = $1`,
+      [a.contato_id, c.nome || null, c.empresa || null, c.documento || null, c.email || null]
+    );
+  }
+
+  let b = await buscarAtendimento(a.office, a.id);
+  await enviarAoCliente(b, r.resposta, { autor: 'ia', autorNome: cfg.ia_nome || 'Assistente' }).catch(() => {});
+
+  if (acoes.encerrar && !acoes.transferir && !acoes.protocolo) {
+    await q(`UPDATE atendimentos SET resolvido_por_ia = TRUE, resumo = COALESCE(NULLIF($2, ''), resumo) WHERE id = $1`, [a.id, acoes.encerrar.resumo]);
+    await finalizar(office, a.id, { porIA: true });
+    return;
+  }
+  if (acoes.transferir || acoes.protocolo) {
+    const resumo = acoes.transferir?.resumo || '';
+    // cliente pediu uma pessoa: vai para a fila dela (no setor dela, se o atual não for)
+    const pessoa = equipe.find((u) => u.id === acoes.transferir?.atendenteId) || null;
+    const setorPessoa = pessoa && pessoa.setoresIds.length && !pessoa.setoresIds.includes(b.setor_id) ? pessoa.setoresIds[0] : null;
+    await q(
+      `UPDATE atendimentos SET status = 'fila', fila_em = NOW(),
+              resumo = CASE WHEN $2 <> '' AND $3 THEN $2 ELSE resumo END,
+              assunto = COALESCE(assunto, NULLIF($4, '')),
+              atendente_id = $5, setor_id = COALESCE($6, setor_id)
+        WHERE id = $1`,
+      [a.id, resumo, comportamentos(cfg).resumo || !b.resumo, acoes.transferir?.motivo || '', pessoa?.id || null, setorPessoa]
+    );
+    b = await avisarMudanca(office, a.id);
+    const quem = acoes.transferir?.automatico ? 'Transferido pelo sistema (a assistente avisou o cliente mas não concluiu a transferência)' : 'Transferido pela assistente';
+    const destino = pessoa ? `para a fila de ${pessoa.nome}, a pedido do cliente` : b.setor_nome ? `para a fila do setor ${b.setor_nome}` : 'para a fila';
+    await gravarMensagem({
+      atendimento: b, autor: 'nota', autorNome: cfg.ia_nome || 'Assistente',
+      corpo: `${quem} ${destino}.${acoes.transferir?.motivo ? `\nMotivo: ${acoes.transferir.motivo}` : ''}${resumo && comportamentos(cfg).resumo ? `\nResumo: ${resumo}` : ''}`,
+    });
+    if (pessoa) await avisarEquipe(b, cfg, 'Cliente pediu para falar com você', pessoa.id).catch(() => {});
+    else await avisarEquipe(b, cfg, 'Cliente aguardando atendente').catch(() => {});
+    return;
+  }
+  await avisarMudanca(office, a.id);
+}
+
+// Aviso no WhatsApp dos atendentes do setor (com WhatsApp no cadastro)
+async function avisarEquipe(a, cfg, titulo, soPessoaId = null) {
+  if (!ligado(cfg.avisar_equipe)) return;
+  const equipe = await todos(
+    `SELECT whatsapp FROM usuarios WHERE office = $1 AND ativo AND COALESCE(whatsapp, '') <> ''
+        AND ($3::int IS NULL OR id = $3)
+        AND ($3::int IS NOT NULL OR cardinality(setores) = 0 OR $2::int = ANY(setores))`,
+    [a.office, a.setor_id, soPessoaId]
+  );
+  const vistos = new Set();
+  const texto = `🔔 *${titulo}*\nProtocolo ${a.protocolo}${a.setor_nome ? ` · ${a.setor_nome}` : ''}\n`
+    + `${a.contato_nome || formatarTelefone(a.telefone)}${a.contato_empresa ? ` (${a.contato_empresa})` : ''}`
+    + `${a.assunto ? `\n📝 ${a.assunto}` : ''}`;
+  for (const { whatsapp: numero } of equipe) {
+    const k = chaveComparacao(numero);
+    if (!k || vistos.has(k) || whatsapp.ehNumeroDeConexao(numero)) continue;
+    vistos.add(k);
+    await whatsapp.enviarTexto(a.conexao_id, numero.replace(/\D/g, ''), texto).catch((e) => console.error('[atend] aviso à equipe falhou:', e.message));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Ações do atendente
+// ---------------------------------------------------------------------------
+export async function assumir(office, id, usuario, { cumprimentar = true } = {}) {
+  const a = await buscarAtendimento(office, id);
+  if (!a) throw new Error('Atendimento não encontrado.');
+  if (a.grupo) throw new Error('Conversas de grupo ficam sempre abertas para toda a equipe: não são assumidas, transferidas nem finalizadas.');
+  if (a.status === 'finalizado') throw new Error('Este atendimento já foi finalizado. Use Reabrir.');
+  await q(
+    `UPDATE atendimentos SET status = 'atendimento', atendente_id = $2, assumido_em = COALESCE(assumido_em, NOW()),
+            fila_em = COALESCE(fila_em, NOW()) WHERE id = $1`,
+    [id, usuario.id]
+  );
+  let b = await avisarMudanca(office, id);
+  if (cumprimentar && a.atendente_id !== usuario.id) {
+    const cfg = await lerConfig(office);
+    await gravarMensagem({ atendimento: b, autor: 'nota', autorNome: 'Sistema', corpo: `${usuario.nome} assumiu o atendimento.` });
+    if (b.grupo) return avisarMudanca(office, id); // no grupo não manda apresentação automática
+    const txt = preencher(cfg.msg_assumir, valoresMensagem(b, { atendente: primeiroNome(usuario.nome) }));
+    await enviarAoCliente(b, txt, { autor: 'atendente', autorId: usuario.id, autorNome: usuario.nome }).catch(() => {});
+    await q('UPDATE atendimentos SET primeira_resposta_em = COALESCE(primeira_resposta_em, NOW()) WHERE id = $1', [id]);
+    b = await avisarMudanca(office, id);
+  }
+  return b;
+}
+
+export async function responder(office, id, usuario, texto) {
+  let a = await buscarAtendimento(office, id);
+  if (!a) throw new Error('Atendimento não encontrado.');
+  // responder já assume (sem a mensagem de apresentação); grupo continua sem dono
+  if (!a.grupo && (a.status !== 'atendimento' || !a.atendente_id)) a = await assumir(office, id, usuario, { cumprimentar: false });
+  const m = await enviarAoCliente(a, texto, { autor: 'atendente', autorId: usuario.id, autorNome: usuario.nome });
+  await q('UPDATE atendimentos SET primeira_resposta_em = COALESCE(primeira_resposta_em, NOW()), nao_lidas = 0 WHERE id = $1', [id]);
+  await avisarMudanca(office, id);
+  return m;
+}
+
+export async function responderMidia(office, id, usuario, arquivo, legenda) {
+  let a = await buscarAtendimento(office, id);
+  if (!a) throw new Error('Atendimento não encontrado.');
+  if (!a.grupo && (a.status !== 'atendimento' || !a.atendente_id)) a = await assumir(office, id, usuario, { cumprimentar: false });
+  const r = await whatsapp.enviarMidia(a.conexao_id, a.telefone, arquivo, legenda);
+  const m = await gravarMensagem({
+    atendimento: a, autor: 'atendente', autorId: usuario.id, autorNome: usuario.nome,
+    corpo: legenda || (r.tipo === 'documento' ? arquivo.nome : ''), waId: r.waId, midia: { tipo: r.tipo, arquivo: r.arquivo },
+  });
+  await q('UPDATE atendimentos SET primeira_resposta_em = COALESCE(primeira_resposta_em, NOW()), nao_lidas = 0 WHERE id = $1', [id]);
+  await avisarMudanca(office, id);
+  return m;
+}
+
+export async function nota(office, id, usuario, texto) {
+  const a = await buscarAtendimento(office, id);
+  if (!a) throw new Error('Atendimento não encontrado.');
+  return gravarMensagem({ atendimento: a, autor: 'nota', autorId: usuario.id, autorNome: usuario.nome, corpo: texto });
+}
+
+export async function transferir(office, id, usuario, { setorId = null, atendenteId = null, motivo = '' }) {
+  const a = await buscarAtendimento(office, id);
+  if (!a) throw new Error('Atendimento não encontrado.');
+  if (a.grupo) throw new Error('Conversas de grupo ficam sempre abertas para toda a equipe: não são assumidas, transferidas nem finalizadas.');
+  if (setorId) {
+    const s = await um('SELECT id FROM setores WHERE office = $1 AND id = $2', [office, setorId]);
+    if (!s) throw new Error('Setor não encontrado.');
+  }
+  if (atendenteId) {
+    const u = await um('SELECT id FROM usuarios WHERE office = $1 AND id = $2 AND ativo', [office, atendenteId]);
+    if (!u) throw new Error('Atendente não encontrado.');
+  }
+  await q(
+    `UPDATE atendimentos SET setor_id = COALESCE($2, setor_id), atendente_id = $3,
+            status = CASE WHEN $3::int IS NULL THEN 'fila' ELSE 'atendimento' END,
+            fila_em = COALESCE(fila_em, NOW()), assumido_em = CASE WHEN $3::int IS NULL THEN assumido_em ELSE COALESCE(assumido_em, NOW()) END
+      WHERE id = $1`,
+    [id, setorId || null, atendenteId || null]
+  );
+  const b = await avisarMudanca(office, id);
+  const destino = [b.setor_nome && `setor ${b.setor_nome}`, b.atendente_nome].filter(Boolean).join(' · ');
+  await gravarMensagem({ atendimento: b, autor: 'nota', autorId: usuario.id, autorNome: usuario.nome, corpo: `Transferido por ${usuario.nome} para ${destino || 'a fila'}.${motivo ? `\nMotivo: ${motivo}` : ''}` });
+  if (!atendenteId) await avisarEquipe(b, await lerConfig(office), 'Atendimento transferido').catch(() => {});
+  return b;
+}
+
+export async function finalizar(office, id, { usuario = null, porIA = false, enviarMensagem = true } = {}) {
+  const a = await buscarAtendimento(office, id);
+  if (!a) throw new Error('Atendimento não encontrado.');
+  if (a.status === 'finalizado') return a;
+  if (a.grupo) throw new Error('Conversas de grupo ficam sempre abertas para toda a equipe: não são assumidas, transferidas nem finalizadas.');
+  const cfg = await lerConfig(office);
+  const pedir = enviarMensagem && !a.grupo && ligado(cfg.pedir_avaliacao);
+  await q(
+    `UPDATE atendimentos SET status = 'finalizado', finalizado_em = NOW(), nao_lidas = 0,
+            avaliacao_pedida_em = CASE WHEN $2 THEN NOW() ELSE NULL END WHERE id = $1`,
+    [id, pedir]
+  );
+  const b = await avisarMudanca(office, id);
+  await gravarMensagem({ atendimento: b, autor: 'nota', autorId: usuario?.id || null, autorNome: usuario?.nome || 'Sistema', corpo: porIA ? 'Finalizado pela assistente (dúvida resolvida).' : `Finalizado por ${usuario?.nome || 'Sistema'}.` });
+  if (enviarMensagem && !b.grupo) { // grupo: sem despedida nem pedido de avaliação automáticos
+    const v = valoresMensagem(b, { atendente: primeiroNome(usuario?.nome) });
+    const despedida = porIA ? '' : preencher(cfg.msg_finalizar, v);
+    const texto = [despedida, pedir ? preencher(cfg.msg_avaliacao, v) : ''].filter(Boolean).join('\n\n');
+    await enviarAoCliente(b, texto, { autor: 'sistema' }).catch(() => {});
+  }
+  return b;
+}
+
+export async function reabrir(office, id, usuario) {
+  const a = await buscarAtendimento(office, id);
+  if (!a) throw new Error('Atendimento não encontrado.');
+  const outro = await um(`SELECT protocolo FROM atendimentos WHERE conexao_id = $1 AND telefone = $2 AND status <> 'finalizado' AND id <> $3`, [a.conexao_id, a.telefone, id]);
+  if (outro) throw new Error(`Este contato já tem o atendimento ${outro.protocolo} aberto.`);
+  if (a.grupo) await q(`UPDATE atendimentos SET status = 'fila', atendente_id = NULL, finalizado_em = NULL, avaliacao_pedida_em = NULL WHERE id = $1`, [id]);
+  else await q(`UPDATE atendimentos SET status = 'atendimento', atendente_id = $2, finalizado_em = NULL, avaliacao_pedida_em = NULL WHERE id = $1`, [id, usuario.id]);
+  const b = await avisarMudanca(office, id);
+  await gravarMensagem({ atendimento: b, autor: 'nota', autorId: usuario.id, autorNome: usuario.nome, corpo: `Reaberto por ${usuario.nome}.` });
+  return b;
+}
+
+export async function marcarLido(office, id) {
+  await q('UPDATE atendimentos SET nao_lidas = 0 WHERE office = $1 AND id = $2', [office, id]);
+  return avisarMudanca(office, id);
+}
+
+// Atendente inicia a conversa com um número (nada é enviado até ele escrever)
+export async function iniciarConversa(office, usuario, { conexaoId, numero, nome, setorId }) {
+  const conexao = await um('SELECT * FROM conexoes WHERE office = $1 AND id = $2', [office, conexaoId]);
+  if (!conexao) throw new Error('Escolha a conexão de WhatsApp.');
+  let digitos = String(numero || '').replace(/\D/g, '');
+  if (digitos.length === 10 || digitos.length === 11) digitos = `55${digitos}`;
+  if (digitos.length < 12) throw new Error('Informe o número com DDD.');
+  const contato = await garantirContato(office, digitos, nome);
+  if (nome && !contato.nome) await q('UPDATE contatos SET nome = $2 WHERE id = $1', [contato.id, nome]);
+  const aberto = await um(`SELECT id FROM atendimentos WHERE conexao_id = $1 AND telefone = $2 AND status <> 'finalizado'`, [conexao.id, digitos]);
+  if (aberto) return buscarAtendimento(office, aberto.id);
+  const a = await um(
+    `INSERT INTO atendimentos (office, protocolo, conexao_id, contato_id, telefone, setor_id, atendente_id, status, fila_em, assumido_em, origem)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'atendimento', NOW(), NOW(), 'equipe') RETURNING id`,
+    [office, await novoProtocolo(office), conexao.id, contato.id, digitos, setorId || conexao.setor_id, usuario.id]
+  );
+  return avisarMudanca(office, a.id);
+}
+
+export async function mensagensDo(office, id) {
+  return todos('SELECT * FROM mensagens WHERE office = $1 AND atendimento_id = $2 ORDER BY criado_em, id', [office, id]);
+}

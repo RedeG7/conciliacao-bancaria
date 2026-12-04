@@ -725,3 +725,19 @@ def test_ficha_do_portal_com_cliente_falso(banco):
     lic = so.criar_processo(ESC_A, "dp_admin", "alvara", "Dominio LTDA")
     with pytest.raises(ValueError):
         so.gerar_ficha(ESC_A, lic["id"], "dp_admin", "m.txt", b"x", "", cliente=cliente)
+
+
+def test_ia_configurada_mostra_o_provedor(banco, monkeypatch):
+    import admissoes_canais as canais
+    from conftest import ESC_A
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    ia = so.ia_configurada(ESC_A)
+    assert not ia["tem_claude"] and not ia["tem_openai"] and so.chave_claude(ESC_A) == ""
+    canais.salvar_config(ESC_A, canais.IA, "dp_admin", True,
+                         {"provedor": canais.OPENAI, "openai_key": "sk-teste", "openai_modelo": "gpt-5"})
+    ia = so.ia_configurada(ESC_A)
+    assert ia["provedor"] == "openai" and ia["modelo"] == "gpt-5" and ia["tem_openai"] and not ia["tem_claude"]
+    assert so.chave_claude(ESC_A) == ""  # o Assistente do Societário só usa a Claude
+    canais.salvar_config(ESC_A, canais.IA, "dp_admin", True, {"provedor": canais.OPENAI, "anthropic_key": "sk-ant"})
+    ia = so.ia_configurada(ESC_A)
+    assert ia["tem_claude"] and ia["tem_openai"] and so.chave_claude(ESC_A) == "sk-ant"

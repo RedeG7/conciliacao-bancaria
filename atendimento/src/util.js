@@ -1,0 +1,108 @@
+// Regras puras (testadas sem banco nem WhatsApp).
+
+// JID do WhatsApp -> chave guardada no banco: número só com dígitos, ou o
+// identificador "@lid" inteiro quando o WhatsApp não mostra o número
+export function chaveTelefone(jid) {
+  const s = String(jid || '');
+  if (s.endsWith('@lid')) return `${s.split('@')[0].split(':')[0]}@lid`;
+  return s.split('@')[0].split(':')[0].replace(/\D/g, '');
+}
+
+// Chave -> JID para enviar
+export function jidDaChave(chave) {
+  const s = String(chave || '');
+  return s.includes('@') ? s : `${s.replace(/\D/g, '')}@s.whatsapp.net`;
+}
+
+// DDD + 8 últimos dígitos: compara números com/sem 55 e com/sem o 9
+export function chaveComparacao(raw) {
+  let d = String(raw || '').split('@')[0].split(':')[0].replace(/\D/g, '');
+  if (d.length >= 12 && d.startsWith('55')) d = d.slice(2);
+  return d.length >= 10 ? d.slice(0, 2) + d.slice(-8) : null;
+}
+
+// Número digitado -> formas possíveis no WhatsApp (com e sem o 9 do celular)
+export function candidatosNumero(numero) {
+  let d = String(numero || '').replace(/\D/g, '');
+  if (d.length === 10 || d.length === 11) d = `55${d}`;
+  const out = [d];
+  if (/^55\d{2}9\d{8}$/.test(d)) out.push(d.slice(0, 4) + d.slice(5));
+  else if (/^55\d{2}\d{8}$/.test(d)) out.push(d.slice(0, 4) + '9' + d.slice(4));
+  return out;
+}
+
+export function formatarTelefone(chave) {
+  const s = String(chave || '');
+  if (s.includes('@')) return s.split('@')[0];
+  const d = s.replace(/\D/g, '');
+  const m = d.match(/^55(\d{2})(\d{4,5})(\d{4})$/);
+  return m ? `(${m[1]}) ${m[2]}-${m[3]}` : d;
+}
+
+// Nota do cliente depois de finalizar: "5", "nota 4", "3 estrelas", "⭐⭐⭐⭐"
+export function lerNota(texto) {
+  const t = String(texto || '').trim();
+  const m = t.match(/^(?:nota\s*)?([1-5])(?:\s*(?:estrelas?|\/\s*5|de\s*5))?\s*[!.]*$/i);
+  if (m) return Number(m[1]);
+  const estrelas = (t.match(/⭐/g) || []).length;
+  if (estrelas >= 1 && estrelas <= 5 && t.replace(/⭐|\s|️/g, '') === '') return estrelas;
+  return 0;
+}
+
+export function primeiroNome(nome) {
+  return String(nome || '').trim().split(/\s+/)[0] || '';
+}
+
+// Texto da mensagem recebida (ou rótulo do tipo de mídia)
+export function textoDaMensagem(m) {
+  if (!m) return null;
+  if (m.conversation) return m.conversation;
+  if (m.extendedTextMessage?.text) return m.extendedTextMessage.text;
+  if (m.imageMessage) return m.imageMessage.caption || '';
+  if (m.videoMessage) return `[Vídeo] ${m.videoMessage.caption || ''}`.trim();
+  if (m.documentMessage) return `[Documento] ${m.documentMessage.fileName || ''}`.trim();
+  if (m.documentWithCaptionMessage?.message?.documentMessage) {
+    const d = m.documentWithCaptionMessage.message.documentMessage;
+    return `[Documento] ${d.fileName || ''}${d.caption ? ` - ${d.caption}` : ''}`.trim();
+  }
+  if (m.audioMessage) return '';
+  if (m.stickerMessage) return '[Figurinha]';
+  if (m.contactMessage?.displayName) return `[Contato] ${m.contactMessage.displayName}`;
+  if (m.locationMessage) return '[Localização]';
+  if (m.buttonsResponseMessage?.selectedDisplayText) return m.buttonsResponseMessage.selectedDisplayText;
+  if (m.listResponseMessage?.title) return m.listResponseMessage.title;
+  return null;
+}
+
+// Mensagens que vêm "embrulhadas" (efêmeras, visualização única)
+export function desembrulhar(m) {
+  let atual = m;
+  for (let i = 0; i < 4 && atual; i++) {
+    const dentro = atual.ephemeralMessage?.message || atual.viewOnceMessage?.message
+      || atual.viewOnceMessageV2?.message || atual.documentWithCaptionMessage?.message;
+    if (!dentro || atual.documentWithCaptionMessage) break;
+    atual = dentro;
+  }
+  return atual;
+}
+
+// Minutos entre duas datas (null se faltar alguma)
+export function minutosEntre(a, b) {
+  if (!a || !b) return null;
+  const ms = new Date(b).getTime() - new Date(a).getTime();
+  return Number.isFinite(ms) && ms >= 0 ? ms / 60000 : null;
+}
+
+export function media(lista) {
+  const v = lista.filter((x) => typeof x === 'number' && Number.isFinite(x));
+  return v.length ? v.reduce((s, x) => s + x, 0) / v.length : null;
+}
+
+export function formatarDuracao(min) {
+  if (min == null) return '—';
+  if (min < 1) return `${Math.round(min * 60)}s`;
+  if (min < 60) return `${Math.round(min)} min`;
+  const h = Math.floor(min / 60);
+  const m = Math.round(min % 60);
+  return m ? `${h}h ${m}min` : `${h}h`;
+}

@@ -1,0 +1,144 @@
+// Testes das partes puras (sem banco e sem WhatsApp): node --test test/
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+
+import { verificarBilhete } from '../src/sso.js';
+import { chaveTelefone, jidDaChave, chaveComparacao, candidatosNumero, formatarTelefone, lerNota, primeiroNome } from '../src/util.js';
+import { preencher, PADROES } from '../src/config.js';
+import { formatarProtocolo, diaLocal } from '../src/db.js';
+import { completarDias, paraCSV } from '../src/relatorios.js';
+import { ferramentas, separarResumo, comportamentos, iaConversa } from '../src/bot.js';
+import { paraWhatsApp } from '../src/ia.js';
+import { VERSAO, NOVIDADES } from '../src/versao.js';
+
+function bilhete(payload, segredo) {
+  const corpo = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const assinatura = crypto.createHmac('sha256', segredo).update(corpo).digest('base64url');
+  return `${corpo}.${assinatura}`;
+}
+
+test('bilhete do Hub: aceita válido, recusa adulterado, vencido e repetido', () => {
+  const agora = 1_800_000_000;
+  const p = { sub: 'ana', name: 'Ana', admin: true, office: 'esc1', exp: agora + 60, jti: 'j1' };
+  const b = bilhete(p, 'segredo');
+  assert.equal(verificarBilhete(b, 'outro', agora), null);
+  assert.equal(verificarBilhete(b.replace(/.$/, 'x'), 'segredo', agora), null);
+  assert.equal(verificarBilhete(bilhete({ ...p, jti: 'j2', exp: agora - 1 }, 'segredo'), 'segredo', agora), null);
+  assert.equal(verificarBilhete(b, 'segredo', agora)?.sub, 'ana');
+  assert.equal(verificarBilhete(b, 'segredo', agora), null, 'o mesmo bilhete não pode ser usado duas vezes');
+  assert.equal(verificarBilhete(b, '', agora), null);
+});
+
+test('telefones: chave, JID, comparação com e sem o 9', () => {
+  assert.equal(chaveTelefone('5562999998888:12@s.whatsapp.net'), '5562999998888');
+  assert.equal(chaveTelefone('123456789:3@lid'), '123456789@lid');
+  assert.equal(jidDaChave('5562999998888'), '5562999998888@s.whatsapp.net');
+  assert.equal(jidDaChave('123@lid'), '123@lid');
+  assert.equal(chaveComparacao('5562999998888'), chaveComparacao('556299998888'));
+  assert.equal(chaveComparacao('123'), null);
+  assert.deepEqual(candidatosNumero('(62) 99999-8888'), ['5562999998888', '556299998888']);
+  assert.deepEqual(candidatosNumero('62 9999-8888'), ['556299998888', '5562999998888']);
+  assert.equal(formatarTelefone('5562999998888'), '(62) 99999-8888');
+  assert.equal(primeiroNome('  Maria  da Silva '), 'Maria');
+});
+
+test('nota da avaliação', () => {
+  for (const [t, n] of [['5', 5], ['nota 4', 4], ['3 estrelas', 3], ['2/5', 2], ['⭐⭐⭐⭐', 4], ['1!', 1]]) assert.equal(lerNota(t), n, t);
+  for (const t of ['6', 'obrigado', '5 reais', '', '10']) assert.equal(lerNota(t), 0, t);
+});
+
+test('modelos de mensagem e protocolo', () => {
+  assert.equal(preencher('Olá {cliente}, protocolo *{protocolo}*{nada}', { cliente: 'Ana', protocolo: '20261203-0001' }), 'Olá Ana, protocolo *20261203-0001*');
+  assert.equal(formatarProtocolo('20261203', 7), '20261203-0007');
+  // 02:00 UTC de 4/12 ainda é 3/12 em Brasília
+  assert.equal(diaLocal(new Date('2026-12-04T02:00:00Z')), '20261203');
+});
+
+test('comportamentos da IA: padrão liga os quatro e as ferramentas seguem o que está marcado', () => {
+  const cfg = { ...PADROES };
+  assert.deepEqual(comportamentos(cfg), { triagem: true, responder: true, protocolo: true, resumo: true });
+  const setores = [{ id: 1, nome: 'Fiscal', descricao: '' }];
+  const nomes = (c) => ferramentas(c, setores).map((f) => f.name).sort();
+  assert.deepEqual(nomes(cfg), ['consultar_protocolos', 'definir_setor', 'encerrar_atendimento', 'identificar_cliente', 'registrar_protocolo', 'transferir_para_atendente']);
+  assert.deepEqual(nomes({ ...cfg, ia_triagem: 'false', ia_protocolo: 'false', ia_responder: 'false' }), ['identificar_cliente', 'transferir_para_atendente']);
+  assert.ok(!ferramentas(cfg, []).some((f) => f.name === 'definir_setor'), 'sem setores não há triagem');
+  // só o resumo marcado: a IA não conversa com o cliente
+  assert.equal(iaConversa({ ...cfg, ia_chave_anthropic: 'x', ia_triagem: 'false', ia_protocolo: 'false', ia_responder: 'false' }), false);
+});
+
+test('resumo para o atendente', () => {
+  const r = separarResumo('RESUMO: Cliente quer a guia do DAS.\nPENDENTE: enviar a guia\nSUGESTÃO DE RESPOSTA: Oi! Já envio.');
+  assert.deepEqual(r, { resumo: 'Cliente quer a guia do DAS.', pendente: 'enviar a guia', sugestao: 'Oi! Já envio.' });
+  assert.equal(separarResumo('só texto').resumo, 'só texto');
+});
+
+test('relatórios: dias sem atendimento entram zerados; CSV com ; e BOM', () => {
+  const dias = completarDias([{ dia: '2026-12-02', total: 3, ia: 1 }], '2026-12-01', '2026-12-03');
+  assert.deepEqual(dias.map((d) => [d.dia, d.total]), [['2026-12-01', 0], ['2026-12-02', 3], ['2026-12-03', 0]]);
+  const csv = paraCSV([{ a: 'x;y', b: 1 }]);
+  assert.ok(csv.startsWith('﻿'));
+  assert.ok(csv.includes('"x;y"'));
+});
+
+test('markdown vira formatação do WhatsApp', () => {
+  assert.equal(paraWhatsApp('## Título\n**negrito**'), 'Título\n*negrito*');
+});
+
+test('versão visível bate com a primeira novidade', () => {
+  assert.equal(NOVIDADES[0].versao, VERSAO);
+});
+
+test('acesso por setor e permissões', async () => {
+  const { podeVer, condicaoSQL, permissoesEfetivas } = await import('../src/acesso.js');
+  const livre = { id: 1, papel: 'atendente', setores: [] };
+  const fiscal = { id: 2, papel: 'atendente', setores: [10] };
+  assert.equal(podeVer(livre, { setor_id: 99, atendente_id: null, status: 'fila' }), true);
+  assert.equal(podeVer(livre, { setor_id: null, atendente_id: null, status: 'ia' }), true);
+  assert.equal(podeVer(fiscal, { setor_id: 10, atendente_id: null, status: 'fila' }), true);
+  assert.equal(podeVer(fiscal, { setor_id: 11, atendente_id: null, status: 'fila' }), false);
+  assert.equal(podeVer(fiscal, { setor_id: null, atendente_id: null, status: 'ia' }), false);
+  assert.equal(podeVer(fiscal, { setor_id: 11, atendente_id: 2, status: 'atendimento' }), true);
+  // permissões
+  const semGrupo = { ...livre, permissoes: permissoesEfetivas('atendente', { grupos: false }) };
+  assert.equal(podeVer(semGrupo, { setor_id: 1, atendente_id: null, status: 'fila', grupo: true }), false);
+  const soMeus = { ...livre, permissoes: permissoesEfetivas('atendente', { ver_outros_atendentes: false, ver_fila: false }) };
+  assert.equal(podeVer(soMeus, { setor_id: 1, atendente_id: 5, status: 'atendimento' }), false);
+  assert.equal(podeVer(soMeus, { setor_id: 1, atendente_id: null, status: 'fila' }), false);
+  assert.equal(podeVer(soMeus, { setor_id: 1, atendente_id: 1, status: 'fila' }), true);
+  const todos = { ...fiscal, permissoes: permissoesEfetivas('atendente', { ver_outros_setores: true }, [10]) };
+  assert.equal(podeVer(todos, { setor_id: 11, atendente_id: null, status: 'fila' }), true);
+  // SQL com o mesmo critério
+  assert.equal(condicaoSQL(livre, ['x']), null);
+  const p = ['x'];
+  assert.equal(condicaoSQL(fiscal, p), '(a.grupo OR (a.atendente_id = $3 OR ((a.setor_id = ANY($2::int[])))))');
+  // grupo: aberto para quem tem a permissão, de qualquer setor e sem dono
+  assert.equal(podeVer(fiscal, { setor_id: 11, atendente_id: null, status: 'fila', grupo: true }), true);
+  assert.equal(condicaoSQL(semGrupo, ['x']), 'NOT a.grupo');
+  assert.deepEqual(p, ['x', [10], 2]);
+  assert.ok(condicaoSQL(soMeus, ['x']).includes("a.atendente_id IS NULL AND NOT (a.atendente_id IS NULL AND a.status IN ('ia', 'fila'))"));
+  // conexões: só as marcadas; a própria conversa e conexão desconhecida continuam visíveis
+  const soFiscalWa = { ...livre, conexoes: [7] };
+  assert.equal(podeVer(soFiscalWa, { setor_id: 1, atendente_id: null, status: 'fila', conexao_id: 7 }), true);
+  assert.equal(podeVer(soFiscalWa, { setor_id: 1, atendente_id: null, status: 'fila', conexao_id: 8 }), false);
+  assert.equal(podeVer(soFiscalWa, { setor_id: 1, atendente_id: null, status: 'fila', grupo: true, conexao_id: 8 }), false);
+  const pc = ['x'];
+  assert.equal(condicaoSQL(soFiscalWa, pc), 'a.conexao_id = ANY($2::int[])');
+  assert.deepEqual(pc, ['x', [7]]);
+  assert.equal(condicaoSQL({ ...fiscal, conexoes: [7] }, ['x']), '(a.conexao_id = ANY($4::int[]) AND (a.grupo OR (a.atendente_id = $3 OR ((a.setor_id = ANY($2::int[]))))))');
+  assert.equal(permissoesEfetivas('gestor', {}).relatorios, true);
+  assert.equal(permissoesEfetivas('atendente', {}).relatorios, false);
+});
+
+test('IA prometeu transferir: o sistema percebe e acha o setor citado', async () => {
+  const { prometeuTransferir, setorCitado } = await import('../src/bot.js');
+  for (const x of ['Entendi! Vou direcionar sua solicitação para nossa equipe do Departamento Fiscal, que poderá te ajudar.',
+    'Já estou te passando para um atendente.', 'Vou te transferir para a Dayse.', 'Estou encaminhando você ao setor Pessoal.',
+    'Desculpe, não consegui concluir. Vou chamar alguém da equipe.']) assert.equal(prometeuTransferir(x), true, x);
+  for (const x of ['Quer que eu te transfira para um atendente?', 'Posso te encaminhar para o fiscal, se preferir.', 'O valor da guia está no portal.', 'Seu protocolo é 20261204-0001.'])
+    assert.equal(prometeuTransferir(x), false, x);
+  const setores = [{ id: 1, nome: 'Fiscal' }, { id: 2, nome: 'Pessoal' }, { id: 3, nome: 'Contábil' }];
+  assert.equal(setorCitado('Vou direcionar para o Departamento Fiscal, que poderá ajudar.', setores), 1);
+  assert.equal(setorCitado('Vou passar para o setor contabil.', setores), 3);
+  assert.equal(setorCitado('Vou passar para um atendente.', setores), null);
+});

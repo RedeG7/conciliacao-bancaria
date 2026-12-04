@@ -49,6 +49,12 @@ honorarioscontrol.com.br, www.honorarioscontrol.com.br {
 	reverse_proxy rh:3000
 }
 
+# Sistema de Atendimento (servico "atendimento" do docker-compose, pasta
+# atendimento/). Precisa do registro DNS A "atendimento" apontando pro VPS.
+{$DOMINIO_ATENDIMENTO:atendimento.redeg7.com} {
+	reverse_proxy atendimento:3000
+}
+
 # WhatsApp Disparos / AutoEnvioPro (servico "whatsapp" do docker-compose,
 # pasta whatsapp/), no dominio proprio autoenviopro.com.br. Precisa dos
 # registros DNS A do dominio e do "www" apontando pro VPS; o "www" so

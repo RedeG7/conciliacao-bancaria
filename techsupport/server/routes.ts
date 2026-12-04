@@ -4,7 +4,9 @@ import { storage } from "./storage";
 import { notificationService } from "./notificationService";
 import { aiService } from "./aiService";
 import { whatsappBaileysService } from "./whatsapp-baileys";
-import { notifyTicketOpened } from "./whatsapp-ticket-notifications";
+import { notifyNewTicket, notifyTicketClosed } from "./whatsapp-ticket-notifications";
+import { AI_SECRET_KEYS, DEFAULT_MODELS } from "./aiProvider";
+import { contactIdFromClientPortalToken, deleteClientPortalSessionsOfContact } from "./client-portal-sessions";
 import { db } from "./db";
 import axios from "axios";
 import { eq, and, sql, desc, lte, gte, isNull, isNotNull, inArray, notInArray } from "drizzle-orm";
@@ -108,14 +110,11 @@ export const isClientAuthenticated = async (req: Request, res: Response, next: N
   const token = authHeader.split(' ')[1];
   
   try {
-    // Extrair o ID do contato do token (formato: client_ID)
-    if (!token.startsWith('client_')) {
-      return res.status(401).json({ success: false, message: 'Token inválido' });
-    }
-    
-    const contactId = parseInt(token.replace('client_', ''));
-    if (isNaN(contactId)) {
-      return res.status(401).json({ success: false, message: 'Token inválido' });
+    // Chave aleatória criada no login (client-portal-sessions.ts); o formato
+    // antigo "client_<id>" não é mais aceito
+    const contactId = await contactIdFromClientPortalToken(token);
+    if (!contactId) {
+      return res.status(401).json({ success: false, message: 'Sessão inválida ou expirada. Faça login novamente.' });
     }
     
     // Buscar o contato do cliente pelo ID
@@ -235,6 +234,37 @@ async function fetchCNPJData(cnpj: string): Promise<any> {
     console.error('Erro ao consultar dados do CNPJ:', error);
     throw error;
   }
+}
+
+// Documento do cliente vindo da tela: a tela manda "cnpj"/"cpf"; integrações
+// antigas mandam documentType/documentNumber. undefined = não informado.
+function clientDocuments(body: any): { cnpj?: string | null; cpf?: string | null } {
+  const pick = (direct: unknown, type: string) => {
+    const v = direct !== undefined ? direct : body.documentType === type ? body.documentNumber : undefined;
+    if (v === undefined) return undefined;
+    const t = typeof v === 'string' ? v.trim() : '';
+    return t || null;
+  };
+  return { cnpj: pick(body.cnpj, 'cnpj'), cpf: pick(body.cpf, 'cpf') };
+}
+
+// Cliente com o mesmo CNPJ/CPF (compara só os dígitos: com ou sem máscara)
+async function findClientByDocument(column: 'cnpj' | 'cpf', value: string, exceptId?: number) {
+  const digits = value.replace(/\D/g, '');
+  if (!digits) return undefined;
+  const col = column === 'cnpj' ? clients.cnpj : clients.cpf;
+  const rows = await db.select().from(clients)
+    .where(sql`regexp_replace(coalesce(${col}, ''), '\\D', '', 'g') = ${digits}`);
+  return rows.find((c) => c.id !== exceptId);
+}
+
+// Cor de categoria no formato #RRGGBB (aceita sem "#" e #RGB); inválida = null
+function normalizeCategoryColor(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  let v = value.trim();
+  if (!v.startsWith('#')) v = `#${v}`;
+  if (/^#[0-9a-fA-F]{3}$/.test(v)) v = '#' + v.slice(1).split('').map((c) => c + c).join('');
+  return /^#[0-9a-fA-F]{6}$/.test(v) ? v.toUpperCase() : null;
 }
 
 export async function registerRoutes(app: Express): Promise<Server> {
@@ -498,7 +528,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         username,
         name,
         email,
-        role
+        // Super Admin não é rebaixado por esta tela (o formulário de edição
+        // não tem essa opção e acabava trocando o perfil sem querer)
+        role: existingUser.role === 'super_admin' ? 'super_admin' : role
       };
       
       if (isActive !== undefined) userData.isActive = isActive;
@@ -671,28 +703,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
   
   app.post('/api/clients', isAuthenticated, async (req, res) => {
     try {
-      // Verificar se o CNPJ já existe (apenas para pessoa jurídica)
-      if (req.body.documentType === 'cnpj' && req.body.documentNumber) {
-        const existingClient = await storage.getClientByCNPJ(req.body.documentNumber);
-        
-        if (existingClient) {
-          return res.status(400).json({ 
-            success: false, 
-            message: 'Já existe um cliente cadastrado com este CNPJ' 
-          });
-        }
-      }
+      const docs = clientDocuments(req.body);
 
-      // Verificar se o CPF já existe (apenas para pessoa física)
-      if (req.body.documentType === 'cpf' && req.body.documentNumber) {
-        const existingClient = await storage.getClientByCPF(req.body.documentNumber);
-        
-        if (existingClient) {
-          return res.status(400).json({ 
-            success: false, 
-            message: 'Já existe um cliente cadastrado com este CPF' 
-          });
-        }
+      // Verificar se o CNPJ/CPF já existe
+      if (docs.cnpj && await findClientByDocument('cnpj', docs.cnpj)) {
+        return res.status(400).json({ 
+          success: false, 
+          message: 'Já existe um cliente cadastrado com este CNPJ' 
+        });
+      }
+      if (docs.cpf && await findClientByDocument('cpf', docs.cpf)) {
+        return res.status(400).json({ 
+          success: false, 
+          message: 'Já existe um cliente cadastrado com este CPF' 
+        });
       }
       
       // Verificar os campos obrigatórios
@@ -702,9 +726,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Se for pessoa jurídica, tentar buscar dados da Receita Federal
       let cnpjData = null;
-      if (req.body.documentType === 'cnpj' && req.body.documentNumber) {
+      if (docs.cnpj) {
         try {
-          cnpjData = await fetchCNPJData(req.body.documentNumber);
+          cnpjData = await fetchCNPJData(docs.cnpj);
         } catch (error) {
           console.error('Erro ao buscar dados do CNPJ:', error);
           // Permitir continuar mesmo sem dados da Receita
@@ -716,8 +740,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         businessName: req.body.businessName,
         businessType: req.body.businessType || 'Empresa',
         tradeName: req.body.tradeName || null,
-        cnpj: req.body.documentType === 'cnpj' ? req.body.documentNumber : null,
-        cpf: req.body.documentType === 'cpf' ? req.body.documentNumber : null,
+        cnpj: docs.cnpj || null,
+        cpf: docs.cpf || null,
         email: req.body.email || null,
         phone: req.body.phone || null,
         address: req.body.address || null,
@@ -765,36 +789,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ success: false, message: 'Cliente não encontrado' });
       }
       
-      // Verificar se o CNPJ está sendo atualizado e se já existe (apenas para pessoa jurídica)
-      if (
-        req.body.documentType === 'cnpj' && 
-        req.body.documentNumber &&
-        req.body.documentNumber !== existingClient.documentNumber
-      ) {
-        const clientWithCnpj = await storage.getClientByCNPJ(req.body.documentNumber);
-        
-        if (clientWithCnpj && clientWithCnpj.id !== clientId) {
-          return res.status(400).json({ 
-            success: false, 
-            message: 'Já existe outro cliente cadastrado com este CNPJ' 
-          });
-        }
+      const docs = clientDocuments(req.body);
+
+      // Verificar se o CNPJ/CPF novo já pertence a outro cliente
+      if (docs.cnpj && await findClientByDocument('cnpj', docs.cnpj, clientId)) {
+        return res.status(400).json({ 
+          success: false, 
+          message: 'Já existe outro cliente cadastrado com este CNPJ' 
+        });
       }
-      
-      // Verificar se o CPF está sendo atualizado e se já existe (apenas para pessoa física)
-      if (
-        req.body.documentType === 'cpf' && 
-        req.body.documentNumber &&
-        req.body.documentNumber !== existingClient.documentNumber
-      ) {
-        const clientWithCpf = await storage.getClientByCPF(req.body.documentNumber);
-        
-        if (clientWithCpf && clientWithCpf.id !== clientId) {
-          return res.status(400).json({ 
-            success: false, 
-            message: 'Já existe outro cliente cadastrado com este CPF' 
-          });
-        }
+      if (docs.cpf && await findClientByDocument('cpf', docs.cpf, clientId)) {
+        return res.status(400).json({ 
+          success: false, 
+          message: 'Já existe outro cliente cadastrado com este CPF' 
+        });
       }
       
       // Preparar dados para atualização
@@ -802,8 +810,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         businessName: req.body.businessName !== undefined ? req.body.businessName : existingClient.businessName,
         businessType: req.body.businessType || existingClient.businessType,
         tradeName: req.body.tradeName !== undefined ? req.body.tradeName : existingClient.tradeName,
-        cnpj: req.body.documentType === 'cnpj' ? req.body.documentNumber : existingClient.cnpj,
-        cpf: req.body.documentType === 'cpf' ? req.body.documentNumber : existingClient.cpf,
+        cnpj: docs.cnpj !== undefined ? docs.cnpj : existingClient.cnpj,
+        cpf: docs.cpf !== undefined ? docs.cpf : existingClient.cpf,
         email: req.body.email !== undefined ? req.body.email : existingClient.email,
         phone: req.body.phone !== undefined ? req.body.phone : existingClient.phone,
         address: req.body.address !== undefined ? req.body.address : existingClient.address
@@ -1034,6 +1042,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         name: req.body.name,
         email: req.body.email || null,
         phone: req.body.phone || null,
+        whatsapp: req.body.whatsapp || null,
         role: req.body.role || null,
         isPrimary: req.body.isPrimary || false,
         authToken: req.body.createPortalAccess ? uuidv4() : null,
@@ -1079,6 +1088,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Se estiver alterando a senha, criptografá-la
       if (req.body.password) {
         await storage.changeClientContactPassword(contactId, req.body.password);
+        // senha nova: os logins abertos desse usuário do portal caem
+        await deleteClientPortalSessionsOfContact(contactId);
       }
       
       // Preparar dados para atualização
@@ -1086,6 +1097,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         name: req.body.name !== undefined ? req.body.name : existingContact.name,
         email: req.body.email !== undefined ? req.body.email : existingContact.email,
         phone: req.body.phone !== undefined ? req.body.phone : existingContact.phone,
+        whatsapp: req.body.whatsapp !== undefined ? req.body.whatsapp : existingContact.whatsapp,
         role: req.body.role !== undefined ? req.body.role : existingContact.role,
         isPrimary: req.body.isPrimary !== undefined ? req.body.isPrimary : existingContact.isPrimary,
         username: req.body.username !== undefined ? req.body.username : existingContact.username,
@@ -1189,6 +1201,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const categoryData = {
         name: req.body.name,
         description: req.body.description || null,
+        color: normalizeCategoryColor(req.body.color) || '#3B82F6',
         createdAt: new Date(),
         updatedAt: new Date(),
         tenantId: tenantId,
@@ -1220,6 +1233,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const updateData = {
         name: req.body.name !== undefined ? req.body.name : existingCategory.name,
         description: req.body.description !== undefined ? req.body.description : existingCategory.description,
+        color: normalizeCategoryColor(req.body.color) || existingCategory.color,
         updatedAt: new Date()
       };
       
@@ -1644,10 +1658,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         console.error('Erro ao enviar notificação por WhatsApp:', whatsappError);
       }
       
-      const whatsappSent = await notifyTicketOpened(newTicket).catch((error) => {
-        console.error('Erro ao enviar mensagem para o cliente:', error);
-        return false;
-      });
+      // avisa o cliente e o técnico responsável pelo WhatsApp
+      const { client: whatsappSent } = await notifyNewTicket(newTicket);
       
       res.status(201).json({ ...newTicket, whatsappSent });
     } catch (error) {
@@ -1755,10 +1767,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         console.error('Erro ao enviar notificação por WhatsApp:', whatsappError);
       }
       
-      const whatsappSent = await notifyTicketOpened(newTicket).catch((error) => {
-        console.error('Erro ao enviar mensagem para o cliente:', error);
-        return false;
-      });
+      // avisa o cliente e o técnico responsável pelo WhatsApp
+      const { client: whatsappSent } = await notifyNewTicket(newTicket);
       
       res.status(201).json({ ...newTicket, whatsappSent });
     } catch (error) {
@@ -2150,63 +2160,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // Não interromper o fluxo se a notificação falhar
       }
       
-      // Enviar link de avaliação via WhatsApp
-      let whatsappSent = false;
-      let whatsappWarning = null;
-      try {
-        const client = ticket.clientId ? await storage.getClient(ticket.clientId) : null;
-        
-        // Tentar buscar o contato do cliente que criou o chamado
-        let contactPhone = null;
-        if (ticket.createdByContactId) {
-          const contact = await storage.getClientContact(ticket.createdByContactId);
-          if (contact) {
-            // Priorizar whatsapp, depois phone
-            contactPhone = contact.whatsapp || contact.phone || null;
-          }
-        }
-        
-        // Se não encontrou o contato, tentar o telefone do cliente
-        if (!contactPhone && client) {
-          contactPhone = client.phone || null;
-        }
-        
-        // Verificar se temos uma URL base válida (não localhost em produção)
-        const baseUrl = process.env.REPLIT_DEV_DOMAIN 
-          ? `https://${process.env.REPLIT_DEV_DOMAIN}` 
-          : process.env.APP_URL || null;
-        
-        if (!baseUrl) {
-          whatsappWarning = 'URL do sistema não configurada - link de avaliação não enviado';
-          console.warn(whatsappWarning);
-        } else if (!contactPhone) {
-          whatsappWarning = 'Contato sem telefone cadastrado - link de avaliação não enviado';
-          console.warn(whatsappWarning);
-        } else if (!whatsappBaileysService.isConnected()) {
-          whatsappWarning = 'WhatsApp não conectado - link de avaliação não enviado';
-          console.warn(whatsappWarning);
-        } else {
-          const ratingUrl = `${baseUrl}/avaliacao/${ratingToken}`;
-          
-          const ratingMessage = `✅ *Chamado Finalizado*\n\n` +
-            `Olá! Seu chamado *#${ticketId} - ${ticket.title}* foi resolvido.\n\n` +
-            `📋 *Solução:* ${req.body.resolutionNote}\n\n` +
-            `⭐ Por favor, avalie nosso atendimento clicando no link abaixo:\n` +
-            `${ratingUrl}\n\n` +
-            `Agradecemos por utilizar nosso suporte! 🙏`;
-          
-          const result = await whatsappBaileysService.sendMessage(contactPhone, ratingMessage, false);
-          if (result.success) {
-            whatsappSent = true;
-            console.log(`Link de avaliação enviado via WhatsApp para ${contactPhone}`);
-          } else {
-            whatsappWarning = 'Falha ao enviar mensagem WhatsApp';
-          }
-        }
-      } catch (whatsappError) {
-        console.error('Erro ao enviar link de avaliação via WhatsApp:', whatsappError);
-        whatsappWarning = 'Erro ao enviar link de avaliação via WhatsApp';
-      }
+      // Avisar o cliente no WhatsApp: o que foi feito + link de avaliação
+      const closedNotice = await notifyTicketClosed(ticket, req.body.resolutionNote, { ratingToken }).catch((err) => {
+        console.error('Erro ao avisar o cliente do chamado finalizado:', err);
+        return { sent: false, warning: 'Erro ao avisar o cliente no WhatsApp' };
+      });
+      const whatsappSent = closedNotice.sent;
+      const whatsappWarning = closedNotice.warning;
       
       res.json({ 
         success: true, 
@@ -2254,9 +2214,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(500).json({ success: false, message: 'Erro ao fechar ticket' });
       }
       
-      // Atualizar ticket com data de resolução e anexo
+      // Atualizar ticket com data de resolução, anexo e token de avaliação
       const resolvedAtDate = req.body.resolvedAt ? new Date(req.body.resolvedAt) : new Date();
-      const updateData: any = { resolvedAt: resolvedAtDate };
+      const ratingToken = uuidv4();
+      const updateData: any = { resolvedAt: resolvedAtDate, ratingToken, ratingRequestedAt: new Date() };
       
       if (fileInfo) {
         const existingAttachments = closedTicket.attachments || [];
@@ -2309,12 +2270,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // Não interromper o fluxo se a notificação falhar
       }
       
+      // Avisar o cliente no WhatsApp: o que foi feito, o anexo e o link de avaliação
+      const closedNotice = await notifyTicketClosed(ticket, req.body.resolutionNote, {
+        ratingToken,
+        attachmentFilename: fileInfo?.filename || null,
+      }).catch((err) => {
+        console.error('Erro ao avisar o cliente do chamado finalizado:', err);
+        return { sent: false, warning: 'Erro ao avisar o cliente no WhatsApp' };
+      });
+
       res.json({ 
         success: true, 
         message: 'Ticket fechado com sucesso', 
         ticket: closedTicket,
         activity: enrichedActivity,
-        attachment: fileInfo
+        attachment: fileInfo,
+        whatsappSent: closedNotice.sent,
+        whatsappWarning: closedNotice.warning
       });
     } catch (error) {
       console.error('Erro ao fechar ticket com anexo:', error);
@@ -2890,6 +2862,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       const result = await whatsappBaileysService.sendMessage(to, message);
+      // atendente respondeu pela tela: a conversa passa a ser dele e o G7Bot sai
+      if (result.success) {
+        whatsappBaileysService.pauseBot(String(to));
+        const user = req.user as any;
+        if (user?.id) {
+          await whatsappBaileysService
+            .claimConversation(String(to), user.id, getActiveTenantId(req))
+            .catch((err) => console.error('Erro ao assumir a conversa:', err));
+        }
+      }
       res.json(result);
     } catch (error) {
       console.error('Erro ao enviar mensagem:', error);
@@ -2961,6 +2943,123 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
   
+  // Agenda do Chat: contatos do cadastro de clientes com WhatsApp/telefone +
+  // números que mandaram mensagem e ainda não estão cadastrados ("novo")
+  app.get('/api/whatsapp/directory', isAuthenticated, async (req, res) => {
+    try {
+      const { pool } = await import('./db');
+      const tenantId = getActiveTenantId(req);
+      const term = String(req.query.search || '').trim().toLowerCase();
+      const termDigits = term.replace(/\D/g, '');
+      const contacts = await pool.query(
+        `SELECT cc.id, cc.client_id, cc.name, cc.whatsapp, cc.phone, cc.email,
+                COALESCE(c.trade_name, c.business_name) AS client_name
+           FROM client_contacts cc JOIN clients c ON c.id = cc.client_id
+          WHERE COALESCE(cc.is_active, true) AND COALESCE(c.is_active, true)
+            AND (COALESCE(cc.whatsapp, '') <> '' OR COALESCE(cc.phone, '') <> '')
+            AND ($1::int IS NULL OR c.tenant_id = $1)
+          ORDER BY client_name, cc.name`,
+        [tenantId]
+      );
+      const convs = await pool.query(
+        `SELECT DISTINCT ON (phone_number) id, phone_number, contact_name, status, client_id, last_message_at
+           FROM whatsapp_conversations ORDER BY phone_number, created_at DESC`
+      );
+      const key = (p: string | null | undefined) => whatsappBaileysService.phoneMatchKey(p);
+      const convByKey = new Map<string, any>();
+      for (const c of convs.rows) {
+        const k = key(c.phone_number);
+        if (k) convByKey.set(k, c);
+      }
+      const usedKeys = new Set<string>();
+      const items: any[] = [];
+      for (const c of contacts.rows) {
+        const phone = c.whatsapp || c.phone;
+        const k = key(phone);
+        const conv = k ? convByKey.get(k) : undefined;
+        if (k) usedKeys.add(k);
+        items.push({
+          kind: 'cadastrado', contactId: c.id, clientId: c.client_id, name: c.name, clientName: c.client_name,
+          phone, conversationId: conv?.id ?? null, conversationStatus: conv?.status ?? null,
+        });
+      }
+      for (const c of convs.rows) {
+        const k = key(c.phone_number);
+        if (k && usedKeys.has(k)) continue;
+        if (!k && !String(c.phone_number).includes('@lid')) continue;
+        items.push({
+          kind: 'novo', contactId: null, clientId: c.client_id, name: c.contact_name || c.phone_number, clientName: null,
+          phone: c.phone_number, conversationId: c.id, conversationStatus: c.status, lastMessageAt: c.last_message_at,
+        });
+      }
+      const filtered = term
+        ? items.filter((i) =>
+            String(i.name || '').toLowerCase().includes(term) ||
+            String(i.clientName || '').toLowerCase().includes(term) ||
+            (termDigits.length >= 3 && String(i.phone || '').replace(/\D/g, '').includes(termDigits)))
+        : items;
+      res.json({ success: true, items: filtered.slice(0, 300) });
+    } catch (error) {
+      console.error('Erro na agenda do WhatsApp:', error);
+      res.status(500).json({ success: false, items: [], message: 'Erro ao buscar contatos' });
+    }
+  });
+
+  // Abrir conversa com um contato/número (nada é enviado ao cliente)
+  app.post('/api/whatsapp/conversations/open', isAuthenticated, async (req, res) => {
+    try {
+      const phone = String(req.body.phone || '').trim();
+      if (!phone || (!phone.includes('@') && phone.replace(/\D/g, '').length < 10)) {
+        return res.status(400).json({ success: false, message: 'Informe o WhatsApp com DDD' });
+      }
+      let conversation: any = await whatsappBaileysService.openConversation(phone, req.body.name || null);
+      // conversa iniciada por uma pessoa pela plataforma: já começa "Em
+      // atendimento" com quem abriu, e o G7Bot fica fora (até Finalizar)
+      const user = req.user as any;
+      if (user?.id && conversation?.phone_number) {
+        whatsappBaileysService.pauseBot(conversation.phone_number);
+        await whatsappBaileysService.claimConversation(conversation.phone_number, user.id, getActiveTenantId(req));
+        const { pool } = await import('./db');
+        const fresh = await pool.query('SELECT * FROM whatsapp_conversations WHERE id = $1', [conversation.id]);
+        conversation = fresh.rows[0] || conversation;
+      }
+      res.json({ success: true, conversation });
+    } catch (error) {
+      console.error('Erro ao abrir conversa:', error);
+      res.status(500).json({ success: false, message: 'Erro ao abrir conversa' });
+    }
+  });
+
+  // Cadastrar número novo do Chat como contato de um cliente
+  app.post('/api/whatsapp/contacts/link', isAuthenticated, async (req, res) => {
+    try {
+      const { pool } = await import('./db');
+      const clientId = parseInt(req.body.clientId);
+      const name = String(req.body.name || '').trim();
+      const phone = String(req.body.phone || '').trim();
+      if (!clientId || !name || !phone) {
+        return res.status(400).json({ success: false, message: 'Cliente, nome e número são obrigatórios' });
+      }
+      const client = await storage.getClient(clientId);
+      if (!client) return res.status(404).json({ success: false, message: 'Cliente não encontrado' });
+      const tenantId = getActiveTenantId(req);
+      if (tenantId !== null && client.tenantId !== tenantId) {
+        return res.status(403).json({ success: false, message: 'Cliente de outro escritório' });
+      }
+      const contact = await storage.createClientContact({
+        clientId, name, whatsapp: phone.includes('@') ? null : phone, phone: null, isPrimary: false, isActive: true,
+      } as any);
+      await pool.query(
+        'UPDATE whatsapp_conversations SET client_id = $1, contact_name = $2 WHERE phone_number = $3',
+        [clientId, name, phone.includes('@') ? phone : phone.replace(/\D/g, '')]
+      );
+      res.json({ success: true, contact });
+    } catch (error) {
+      console.error('Erro ao cadastrar contato do Chat:', error);
+      res.status(500).json({ success: false, message: 'Erro ao cadastrar contato' });
+    }
+  });
+
   app.get('/api/whatsapp/chat/:contactId', isAuthenticated, async (req, res) => {
     try {
       const { contactId } = req.params;
@@ -2984,6 +3083,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       const result = await whatsappBaileysService.sendMessage(to, message);
+      // mensagem de uma pessoa pela plataforma: a conversa passa a ser do
+      // atendente ("Em atendimento") e o G7Bot não responde o cliente
+      if (result.success) {
+        whatsappBaileysService.pauseBot(to);
+        const user = req.user as any;
+        if (user?.id) {
+          await whatsappBaileysService
+            .claimConversation(to, user.id, getActiveTenantId(req))
+            .catch((err) => console.error('Erro ao assumir a conversa:', err));
+        }
+      }
       res.json(result);
     } catch (error) {
       console.error('Erro ao enviar mensagem:', error);
@@ -2991,6 +3101,36 @@ export async function registerRoutes(app: Express): Promise<Server> {
         success: false, 
         message: error instanceof Error ? error.message : 'Erro ao enviar mensagem' 
       });
+    }
+  });
+
+  // API WhatsApp - enviar foto, arquivo ou áudio gravado pelo Chat (até 16 MB)
+  const whatsappMediaUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 16 * 1024 * 1024 } });
+  app.post('/api/whatsapp/send-media', isAuthenticated, whatsappMediaUpload.single('file'), async (req, res) => {
+    try {
+      const to = String(req.body.to || '');
+      if (!to || !req.file) {
+        return res.status(400).json({ success: false, message: 'Destinatário e arquivo são obrigatórios' });
+      }
+      const result = await whatsappBaileysService.sendMedia(
+        to,
+        { buffer: req.file.buffer, mimetype: req.file.mimetype, fileName: req.file.originalname || 'arquivo' },
+        String(req.body.caption || '').trim()
+      );
+      // como na mensagem de texto: a conversa passa a ser do atendente e o G7Bot sai
+      if (result.success) {
+        whatsappBaileysService.pauseBot(to);
+        const user = req.user as any;
+        if (user?.id) {
+          await whatsappBaileysService
+            .claimConversation(to, user.id, getActiveTenantId(req))
+            .catch((err) => console.error('Erro ao assumir a conversa:', err));
+        }
+      }
+      res.status(result.success ? 200 : 400).json(result);
+    } catch (error) {
+      console.error('Erro ao enviar mídia:', error);
+      res.status(500).json({ success: false, message: 'Erro ao enviar arquivo' });
     }
   });
 
@@ -3061,6 +3201,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const conversationId = parseInt(req.params.id);
       const { sendFarewellMessage, clientName, rating, comment } = req.body;
+      // pedir nota de 1 a 5 ao cliente pelo WhatsApp (sem chamado vinculado)
+      const askRating = req.body.askRating !== false;
       const user = req.user as any;
       
       // Finaliza a conversa — despedida imediata só se NÃO houver ticket vinculado
@@ -3070,12 +3212,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
         [conversationId]
       );
       const conv = convRow.rows[0] || {};
-      const ticketId: number | null = conv.ticket_id || null;
+      let ticketId: number | null = conv.ticket_id || null;
+      // chamado já avaliado (de um atendimento anterior): não pede de novo a
+      // avaliação dele — este atendimento recebe o pedido de nota próprio
+      if (ticketId) {
+        const t = await pool.query('SELECT rating FROM tickets WHERE id = $1', [ticketId]);
+        if (!t.rows[0] || t.rows[0].rating) ticketId = null;
+      }
       const phoneNumber: string = conv.phone_number || '';
+      // atendimento encerrado: o G7Bot volta a responder este cliente
+      if (phoneNumber) whatsappBaileysService.resumeBot(phoneNumber);
       const contactName: string = clientName || conv.contact_name || 'Cliente';
 
       // Passa sendFarewellMessage=false para finishConversation; a despedida é controlada aqui
       const result = await whatsappBaileysService.finishConversation(conversationId, false, clientName);
+
+      // comentário interno do atendente (não vai para o cliente)
+      if (typeof comment === 'string' && comment.trim()) {
+        await pool.query('UPDATE whatsapp_conversations SET internal_note = $1 WHERE id = $2', [comment.trim(), conversationId]);
+      }
 
       if (rating && rating >= 1 && rating <= 5) {
         await whatsappBaileysService.saveRating({
@@ -3086,49 +3241,46 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
 
-      // Enviar link de avaliação ao cliente via WhatsApp se houver ticket vinculado
+      // Cada atendimento finalizado recebe o seu link de avaliação (estrelas).
+      // Com chamado aberto neste atendimento, a nota vale também para o chamado.
       let ratingLinkSent = false;
       let ratingLinkWarning: string | null = null;
       try {
-        if (ticketId && phoneNumber) {
-          // Gerar token único de avaliação para este ticket
-          const ratingToken = uuidv4();
-          // Salva token + flag de despedida pós-avaliação no ticket
-          await storage.updateTicket(ticketId, {
-            ratingToken,
-            ratingRequestedAt: new Date(),
-            sendFarewellAfterRating: sendFarewellMessage || false,
-          } as any);
-
-          const ticket = await storage.getTicket(ticketId);
-          const baseUrl = process.env.REPLIT_DEV_DOMAIN
-            ? `https://${process.env.REPLIT_DEV_DOMAIN}`
-            : process.env.APP_URL || null;
-
-          if (baseUrl && whatsappBaileysService.isConnected()) {
-            const ratingUrl = `${baseUrl}/avaliacao/${ratingToken}`;
+        const baseUrl = process.env.REPLIT_DEV_DOMAIN
+          ? `https://${process.env.REPLIT_DEV_DOMAIN}`
+          : process.env.APP_URL || null;
+        if (askRating && phoneNumber) {
+          if (!baseUrl) {
+            ratingLinkWarning = 'URL do sistema não configurada — link de avaliação não enviado';
+          } else if (!whatsappBaileysService.isConnected()) {
+            ratingLinkWarning = 'WhatsApp não conectado — link de avaliação não enviado';
+          } else {
+            const ratingToken = uuidv4();
+            await pool.query(
+              `UPDATE whatsapp_conversations
+                  SET rating_token = $1, rating_value = NULL, rating_feedback = NULL,
+                      rating_requested_at = NULL, farewell_after_rating = $2
+                WHERE id = $3`,
+              [ratingToken, !!sendFarewellMessage, conversationId]
+            );
+            const ticket = ticketId ? await storage.getTicket(ticketId) : null;
+            const about = ticket
+              ? `O atendimento do chamado *#${ticket.id} - ${ticket.title}* foi finalizado.`
+              : `Seu atendimento pelo WhatsApp foi finalizado.`;
             const ratingMessage =
               `⭐ *Avalie nosso atendimento!*\n\n` +
-              `Olá, ${contactName}! O atendimento do chamado *#${ticketId}${ticket ? ' - ' + ticket.title : ''}* foi finalizado.\n\n` +
+              `Olá, ${contactName}! ${about}\n\n` +
               `Por favor, dedique um momento para avaliar o nosso suporte clicando no link abaixo:\n` +
-              `${ratingUrl}\n\n` +
+              `${baseUrl}/avaliacao/${ratingToken}\n\n` +
               `Sua opinião é muito importante para nós! 🙏`;
-
             const sendResult = await whatsappBaileysService.sendMessage(phoneNumber, ratingMessage, false);
             ratingLinkSent = sendResult.success;
             if (!sendResult.success) ratingLinkWarning = 'Falha ao enviar link de avaliação via WhatsApp';
-          } else if (!baseUrl) {
-            ratingLinkWarning = 'URL do sistema não configurada — link de avaliação não enviado';
-          } else {
-            ratingLinkWarning = 'WhatsApp não conectado — link de avaliação não enviado';
           }
-        } else if (!ticketId) {
-          ratingLinkWarning = 'Nenhum chamado vinculado — link de avaliação não enviado';
-          // Sem ticket: envia despedida imediatamente se o atendente solicitou
-          if (sendFarewellMessage && phoneNumber && whatsappBaileysService.isConnected()) {
-            const farewellMsg = `👋🏻 Atendimento finalizado!\n${contactName}, obrigado por escolher a RedeG7 Soluções em TI 🔰🔐\nEstamos sempre à disposição 😉`;
-            await whatsappBaileysService.sendMessage(phoneNumber, farewellMsg, false);
-          }
+        } else if (sendFarewellMessage && phoneNumber && whatsappBaileysService.isConnected()) {
+          // sem pedido de avaliação: despedida na hora, se o atendente marcou
+          const farewellMsg = `👋🏻 Atendimento finalizado!\n${contactName}, obrigado por escolher a RedeG7 Soluções em TI 🔰🔐\nEstamos sempre à disposição 😉`;
+          await whatsappBaileysService.sendMessage(phoneNumber, farewellMsg, false);
         }
       } catch (ratingErr) {
         console.error('Erro ao enviar link de avaliação após finalizar conversa:', ratingErr);
@@ -3174,11 +3326,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const settings = req.body;
       
-      console.log('Configurações de integração recebidas:', settings);
-      
-      // Salvar cada configuração no banco de dados
+      // Salvar cada configuração no banco de dados. Chaves de IA: campo vazio
+      // mantém a chave já salva (a tela nunca recebe o valor de volta) e
+      // "__REMOVER__" apaga; os indicadores "...Configured" não são salvos.
       const { pool } = await import('./db');
-      for (const [key, value] of Object.entries(settings)) {
+      const canEditAI = ['admin', 'super_admin'].includes((req.user as any)?.role);
+      for (const [key, rawValue] of Object.entries(settings)) {
+        let value = rawValue;
+        if (key.endsWith('Configured') || key.endsWith('FromEnv') || key.endsWith('IsOwnNumber')) continue;
+        // IA (chaves, modelo, prompt): só administradores alteram
+        if (key.startsWith('ai') && !canEditAI) continue;
+        if ((AI_SECRET_KEYS as readonly string[]).includes(key)) {
+          if (value === undefined || value === null || String(value).trim() === '') continue;
+          value = value === '__REMOVER__' ? '' : String(value).trim();
+        }
         await pool.query(`
           INSERT INTO system_settings (key, value, updated_at) 
           VALUES ($1, $2, NOW()) 
@@ -3232,11 +3393,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
         whatsappAdminNumber: "",
         callmebotApiKey: "",
         cnpjApiEnabled: true,
-        cnpjApiKey: ""
+        cnpjApiKey: "",
+        aiProvider: "anthropic",
+        aiAnthropicModel: DEFAULT_MODELS.anthropic,
+        aiOpenaiModel: DEFAULT_MODELS.openai,
+        aiCustomPrompt: "",
+        aiWhatsappAutoReply: true,
       };
       
       // Mesclar configurações do banco com padrões
-      const finalSettings = { ...defaultSettings, ...settings };
+      const finalSettings: Record<string, any> = { ...defaultSettings, ...settings };
+      
+      // Chaves de IA nunca voltam para a tela: só se estão configuradas
+      for (const key of AI_SECRET_KEYS) {
+        finalSettings[`${key}Configured`] = Boolean(settings[key]);
+        finalSettings[key] = "";
+      }
+      finalSettings.aiAnthropicApiKeyFromEnv = !settings.aiAnthropicApiKey && Boolean(process.env.ANTHROPIC_API_KEY);
+      // aviso na tela: o número do administrador é o próprio WhatsApp do sistema
+      finalSettings.whatsappAdminIsOwnNumber = whatsappBaileysService.isOwnNumber(settings.whatsappAdminNumber);
       
       res.json(finalSettings);
     } catch (error) {
@@ -3245,6 +3420,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
         success: false, 
         message: 'Erro ao carregar configurações de integração' 
       });
+    }
+  });
+
+  // Testa a IA com a configuração salva (provedor, chave, modelo e prompt)
+  app.post('/api/settings/ai/test', isAuthenticated, async (req: Request, res: Response) => {
+    const message = typeof req.body?.message === 'string' && req.body.message.trim()
+      ? req.body.message.trim()
+      : 'Oi, bom dia! Meu computador não está ligando e preciso dele para trabalhar.';
+    try {
+      const config = await aiService.getConfig();
+      const reply = await aiService.generateResponse(message, [], 'Cliente Teste');
+      res.json({ success: true, provider: config.provider, model: config.model, message, reply });
+    } catch (error: any) {
+      console.error('Erro no teste da IA:', error?.message || error);
+      res.status(400).json({ success: false, message: error?.message || 'Erro ao chamar a IA' });
     }
   });
 
@@ -3409,6 +3599,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       const success = await storage.changeClientContactPassword(contactId, password);
+      if (success) await deleteClientPortalSessionsOfContact(contactId);
       
       if (success) {
         return res.json({ success: true, message: "Senha atualizada com sucesso" });
@@ -3789,6 +3980,56 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // atendimento do Chat WhatsApp pelo token do link de avaliação
+  async function findConversationByRatingToken(token: string): Promise<any | null> {
+    const { pool } = await import('./db');
+    const r = await pool.query(
+      `SELECT c.*, t.title AS ticket_title, t.rating AS ticket_rating, cl.business_name
+         FROM whatsapp_conversations c
+         LEFT JOIN tickets t ON t.id = c.ticket_id
+         LEFT JOIN clients cl ON cl.id = COALESCE(c.client_id, t.client_id)
+        WHERE c.rating_token = $1 LIMIT 1`,
+      [token]
+    );
+    return r.rows[0] || null;
+  }
+
+  async function saveConversationRating(conv: any, rating: number, feedback: string | null) {
+    const { pool } = await import('./db');
+    await pool.query(
+      'UPDATE whatsapp_conversations SET rating_value = $1, rating_feedback = $2 WHERE id = $3',
+      [rating, feedback, conv.id]
+    );
+    await whatsappBaileysService.saveRating({
+      conversationId: conv.id,
+      ticketId: conv.ticket_id || undefined,
+      clientId: conv.client_id || undefined,
+      attendantId: conv.attendant_id || undefined,
+      rating,
+      comment: feedback || undefined,
+    });
+    // chamado aberto neste atendimento e ainda sem nota: recebe a mesma nota
+    if (conv.ticket_id && !conv.ticket_rating) {
+      await storage.updateTicket(conv.ticket_id, { rating, feedback } as any);
+      await storage.createTicketActivity({
+        ticketId: conv.ticket_id,
+        activityType: 'rating',
+        content: `Cliente avaliou o atendimento: ${rating} estrela(s)${feedback ? ` - "${feedback}"` : ''}`,
+        userId: null,
+        clientContactId: null,
+        createdAt: new Date(),
+      } as any);
+    }
+    if (conv.farewell_after_rating && conv.phone_number) {
+      const name = conv.contact_name || 'Cliente';
+      const msg =
+        `👋🏻 Obrigado pela avaliação, ${name}! ${'⭐'.repeat(rating)}\n\n` +
+        `Ficamos muito felizes em poder ajudá-lo. Obrigado por escolher a RedeG7 Soluções em TI 🔰🔐\n` +
+        `Estamos sempre à disposição! 😉`;
+      await whatsappBaileysService.sendMessage(conv.phone_number, msg, false).catch(() => {});
+    }
+  }
+
   app.get('/api/public/ticket-rating/:token', async (req: Request, res: Response) => {
     try {
       const { token } = req.params;
@@ -3801,7 +4042,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const ticket = await storage.getTicketByRatingToken(token);
       
       if (!ticket) {
-        return res.status(404).json({ message: 'Link de avaliação inválido ou expirado' });
+        // link de um atendimento do Chat WhatsApp
+        const conv = await findConversationByRatingToken(token);
+        if (!conv) return res.status(404).json({ message: 'Link de avaliação inválido ou expirado' });
+        return res.json({
+          ticketId: conv.ticket_id || null,
+          title: conv.ticket_title || 'Atendimento pelo WhatsApp',
+          clientName: conv.business_name || conv.contact_name || 'Cliente',
+          rating: conv.rating_value,
+          feedback: conv.rating_feedback,
+          alreadyRated: !!conv.rating_value,
+        });
       }
       
       // Buscar informações do cliente
@@ -3839,7 +4090,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const ticket = await storage.getTicketByRatingToken(token);
       
       if (!ticket) {
-        return res.status(404).json({ message: 'Link de avaliação inválido ou expirado' });
+        const conv = await findConversationByRatingToken(token);
+        if (!conv) return res.status(404).json({ message: 'Link de avaliação inválido ou expirado' });
+        if (conv.rating_value) return res.json({ success: true, message: 'Avaliação já registrada' });
+        await saveConversationRating(conv, Number(rating), feedback || null);
+        return res.json({ success: true, message: 'Avaliação registrada com sucesso' });
       }
       
       // Atualizar ticket com avaliação e desativar flag de despedida pós-avaliação

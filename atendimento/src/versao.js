@@ -1,0 +1,151 @@
+// Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
+// coloque a novidade no topo de NOVIDADES (o teste confere que batem).
+export const VERSAO = '1.8.0';
+
+export const NOVIDADES = [
+  {
+    versao: '1.8.0',
+    data: '2026-12-04',
+    itens: [
+      'Equipe: conexão padrão de cada pessoa, que já vem escolhida no Nova conversa',
+      'Equipe: conexões que a pessoa pode ver (todas ou só as selecionadas); atendimentos e histórico das outras conexões ficam ocultos para ela',
+    ],
+  },
+  {
+    versao: '1.7.4',
+    data: '2026-12-04',
+    itens: [
+      'Novo som de notificação quando chega mensagem de cliente',
+    ],
+  },
+  {
+    versao: '1.7.3',
+    data: '2026-12-04',
+    itens: [
+      'Logo do menu lateral ocupa o quadro inteiro, sem a borda branca em volta',
+    ],
+  },
+  {
+    versao: '1.7.2',
+    data: '2026-12-04',
+    itens: [
+      'Identidade visual: o campo do nome mostra "Nome do escritório" quando está vazio',
+    ],
+  },
+  {
+    versao: '1.7.1',
+    data: '2026-12-04',
+    itens: [
+      'Setores: o campo Descrição virou Palavras-chave e assuntos, maior (uma por linha ou separadas por vírgula), e aparece resumido na lista de setores',
+      'Assistente de IA: regra mais firme para escolher o setor pelas palavras-chave, entendendo sinônimos e jeito informal; pergunta quando o assunto serve para mais de um setor',
+    ],
+  },
+  {
+    versao: '1.7.0',
+    data: '2026-12-04',
+    itens: [
+      'Ajustes > Identidade visual: campo Nome do escritório. O nome aparece ao lado do título de cada tela (ex.: Atendimentos Real4u, Ajustes Real4u), na cor da marca, e na aba do navegador',
+      'A assistente de IA se apresenta aos clientes com esse nome, quando preenchido',
+    ],
+  },
+  {
+    versao: '1.6.0',
+    data: '2026-12-04',
+    itens: [
+      'Grupos sempre abertos: ficam só na aba 👥 Grupos, sem dono, e não são assumidos, transferidos nem finalizados. Quem tem acesso a grupos responde direto',
+      'Grupos que tinham sido assumidos ou finalizados voltam a ficar abertos na aba Grupos',
+      'Grupos não contam mais em Em atendimento, nos indicadores do Painel nem nos Relatórios',
+      'Nova conversa: ao digitar o nome ou o número, aparecem os contatos já cadastrados para escolher (sem diferenciar acentos). Se o contato já tem conversa aberta, ela é aberta direto',
+    ],
+  },
+  {
+    versao: '1.5.0',
+    data: '2026-12-04',
+    itens: [
+      'Painel novo: situação agora (fila, em atendimento, com a IA, grupos e equipe online) e indicadores de hoje, 7 ou 30 dias',
+      'Gráficos no Painel: atendimentos por hora ou por dia, quem resolveu (equipe ou IA), pesquisa de satisfação e atendimentos por setor',
+      'Tabela da equipe no Painel: atendimentos, finalizados, nota média, tempos médios e quem está online',
+      'Indicadores de mensagens recebidas e enviadas, novos contatos e conversas iniciadas pelo cliente ou pela equipe',
+      'A lista de atendimentos lembra a aba escolhida (ex.: Grupos) ao sair e voltar; os grupos que você assumiu também aparecem em Meus',
+      'Correção: tempo de espera não mostra mais "11h 60min"',
+    ],
+  },
+  {
+    versao: '1.4.1',
+    data: '2026-12-04',
+    itens: [
+      'Correção: quando a assistente avisa o cliente que vai transferir, a conversa agora sempre vai para a fila (antes às vezes ficava parada com a IA)',
+      'A assistente não pede mais confirmação ao cliente para transferir: avisou que vai passar, já transfere',
+      'Se a assistente citar o setor na mensagem (ex.: "Departamento Fiscal"), a conversa vai para a fila desse setor',
+    ],
+  },
+  {
+    versao: '1.4.0',
+    data: '2026-12-04',
+    itens: [
+      'Conversa com mais espaço: os dados do atendimento ficam recolhidos e abrem pelo botão ⋮ ou clicando no nome do cliente',
+      'Botões Editar e Gerar resumo em destaque',
+      'Aba 👥 Grupos na lista de atendimentos: as conversas de grupos do WhatsApp ficam só nela, fora da Fila, de Em atendimento e de Com a IA, e não contam no número da fila',
+      'Ajustes > Identidade visual: logo da empresa e cor principal do sistema, com sugestão de cores tiradas da própria logo',
+      'Melhor no celular e no tablet: dados do atendimento abrem como gaveta, janelas sobem de baixo e o topo mostra a logo',
+    ],
+  },
+
+  {
+    versao: '1.3.0',
+    data: '2026-12-04',
+    itens: [
+      'Assistente de IA transfere a pedido do cliente: pediu um setor, vai para a fila do setor; pediu uma pessoa pelo nome, vai para a fila dessa pessoa (e ela recebe o aviso no WhatsApp)',
+      'Conversa na fila de uma pessoa aparece com "Para você" / "Para Fulano"',
+      'Equipe: aba Permissões em cada pessoa - ver a fila, sem setor, outros setores, outros atendentes, grupos, finalizar da fila, transferir, iniciar conversa, ações nas conexões, Painel, Contatos e Relatórios',
+      'Atendente com "Ações nas conexões" pode conectar e ler o QR Code em Ajustes > Conexões; com "Ver Relatórios", vê os relatórios',
+    ],
+  },
+  {
+    versao: '1.2.2',
+    data: '2026-12-04',
+    itens: [
+      'Equipe: o usuário do Hub não diferencia maiúsculas e minúsculas ("Dayse" e "dayse" são a mesma pessoa) e o sistema não deixa cadastrar a mesma pessoa duas vezes',
+      'Cadastro repetido aparece marcado na lista para ser excluído',
+      'O papel definido na Equipe passa a valer sempre: administrador do Hub só entra como gestor no primeiro acesso',
+      'Lista da Equipe mais clara: usuário do Hub, "Todos os setores", "Sem aviso" e coluna Situação',
+    ],
+  },
+  {
+    versao: '1.2.1',
+    data: '2026-12-03',
+    itens: [
+      'Mensagens novas aparecem sem precisar atualizar a página: a tela percebe quando a ligação em tempo real cai, reconecta sozinha e busca o que chegou nesse meio tempo',
+      'A tela também confere a fila e a conversa aberta a cada 30 segundos e ao voltar para a aba',
+    ],
+  },
+  {
+    versao: '1.2.0',
+    data: '2026-12-03',
+    itens: [
+      'Setores da equipe: quem tem setores marcados no cadastro só vê os atendimentos desses setores, na fila, na conversa, no histórico do cliente, nos avisos e nos relatórios. Vale também para gestores',
+      'Atendimento transferido para um setor que a pessoa não atende some da tela dela na hora',
+      'Conversas sem setor ficam só com quem atende todos os setores',
+    ],
+  },
+  {
+    versao: '1.1.0',
+    data: '2026-12-03',
+    itens: [
+      'Grupos do WhatsApp: opção "Receber mensagens de grupos" em cada conexão. As conversas do grupo entram na fila e podem ser respondidas pela tela, mostrando quem escreveu cada mensagem',
+      'Nos grupos a assistente de IA não participa: sem resposta automática, sem transcrição, sem resumo e sem mensagens automáticas de apresentação, encerramento ou avaliação',
+      'Equipe: botão "Nova pessoa" para cadastrar colaboradores antes do primeiro acesso, com usuário do Hub, nome, papel, setores e WhatsApp',
+    ],
+  },
+  {
+    versao: '1.0.0',
+    data: '2026-12-03',
+    itens: [
+      'Primeira versão do Sistema de Atendimento',
+      'Várias conexões de WhatsApp por escritório, cada uma com QR Code e setor padrão',
+      'Assistente de IA (Claude ou ChatGPT) com persona e comportamentos escolhidos em Configurações: triagem e setor, responder dúvidas, abrir protocolo e resumo para o atendente',
+      'Atendimentos com fila por setor, assumir, transferir, notas internas, respostas rápidas e avaliação do cliente',
+      'Relatórios: volume, tempo de espera, tempo de atendimento, resolvidos pela IA, satisfação, horários de pico e exportação',
+    ],
+  },
+];

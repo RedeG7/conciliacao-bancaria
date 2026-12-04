@@ -58,7 +58,13 @@ export default function ClientLayout({ children }: { children: React.ReactNode }
   }, []);
 
   const handleLogout = () => {
+    // invalida a chave deste login no servidor
+    const token = localStorage.getItem("client-auth-token");
+    if (token) {
+      fetch("/api/client/logout", { method: "POST", headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
+    }
     // Remover dados do localStorage
+    localStorage.removeItem("client-auth-token");
     localStorage.removeItem("client_id");
     localStorage.removeItem("client_contact_id");
     localStorage.removeItem("client_name");

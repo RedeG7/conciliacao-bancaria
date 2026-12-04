@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import {
   Card,
   CardContent,
@@ -13,6 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -26,8 +27,43 @@ import { useToast } from "@/hooks/use-toast";
 import { 
   Loader2, Search, Send, RefreshCw, QrCode, MessageCircle, 
   Plus, User, Clock, Headphones, CheckCircle, Phone,
-  Play, Square, Ticket, Star, Users, MessageSquarePlus
+  Play, Square, Ticket, Star, Users, MessageSquarePlus,
+  ArrowLeft, Paperclip, Mic, X, ChevronDown,
 } from "lucide-react";
+
+// mídia do WhatsApp: o texto traz "/uploads/whatsapp-..." - mostra a foto,
+// toca o áudio ou abre o arquivo
+const WA_MEDIA = /(\/uploads\/whatsapp-[A-Za-z0-9-]+\.([a-z0-9]{1,5}))/i;
+function renderMessageBody(body: string) {
+  const m = body.match(WA_MEDIA);
+  if (!m) return body;
+  const url = m[1];
+  const ext = m[2].toLowerCase();
+  const text = body.replace(url, "").trim();
+  if (["jpg", "jpeg", "png", "webp", "gif"].includes(ext)) {
+    return (
+      <>
+        <a href={url} target="_blank" rel="noreferrer">
+          <img src={url} alt="Imagem" className="mb-1 max-h-64 w-auto max-w-full rounded-md" />
+        </a>
+        {text.replace(/^📷 Imagem:?\s*/, "")}
+      </>
+    );
+  }
+  if (["ogg", "oga", "mp3", "m4a", "webm", "wav", "opus"].includes(ext)) {
+    return (
+      <>
+        <audio controls src={url} className="mb-1 h-10 w-60 max-w-full" />
+        {text.replace(/^🎤 Áudio:?\s*/, "")}
+      </>
+    );
+  }
+  return (
+    <a href={url} target="_blank" rel="noreferrer" className="underline break-all">
+      {text || "📎 Abrir arquivo"}
+    </a>
+  );
+}
 
 interface WhatsAppContact {
   id: string;
@@ -53,6 +89,28 @@ interface Conversation {
   finished_at: string | null;
 }
 
+// Agenda do Chat: contato do cadastro de clientes ou número novo que mandou mensagem
+// 5562984443322 -> (62) 98444-3322 (para mostrar na tela)
+function formatPhoneBR(raw: string): string {
+  let d = (raw || "").replace(/\D/g, "");
+  if ((d.length === 12 || d.length === 13) && d.startsWith("55")) d = d.slice(2);
+  if (d.length === 11) return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
+  if (d.length === 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
+  return raw;
+}
+const looksLikeNumber = (v: string) => !/[a-zA-ZÀ-ú]/.test(v || "");
+
+interface DirItem {
+  kind: "cadastrado" | "novo";
+  contactId: number | null;
+  clientId: number | null;
+  name: string;
+  clientName: string | null;
+  phone: string;
+  conversationId: number | null;
+  conversationStatus: string | null;
+}
+
 interface ChatMessage {
   id: string;
   remoteJid: string;
@@ -65,6 +123,15 @@ interface ChatMessage {
 export default function WhatsAppContacts() {
   const { toast } = useToast();
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  // rolagem das mensagens como no WhatsApp: abre já no fim; se o atendente
+  // subiu para ler, não puxa para baixo - mostra a seta (com as novas)
+  const messagesBoxRef = useRef<HTMLDivElement>(null);
+  const messagesContentRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+  const lastMsgKeyRef = useRef<string | null>(null);
+  const shownConvIdRef = useRef<number | null>(null);
+  const [showScrollDown, setShowScrollDown] = useState(false);
+  const [unseenCount, setUnseenCount] = useState(0);
   const [activeTab, setActiveTab] = useState("aguardando");
   const [status, setStatus] = useState<{ isInitialized: boolean; connectionStatus: string; hasQrCode: boolean; totalContacts?: number; totalMessages?: number }>({ 
     isInitialized: false, 
@@ -80,6 +147,8 @@ export default function WhatsAppContacts() {
   const [newMessage, setNewMessage] = useState("");
   const [loading, setLoading] = useState(true);
   const [sendingMessage, setSendingMessage] = useState(false);
+  // Finalizar: enviar ao cliente o link de avaliação (estrelas) deste atendimento
+  const [askClientRating, setAskClientRating] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [qrCode, setQrCode] = useState<string | null>(null);
   const [showQrCode, setShowQrCode] = useState(false);
@@ -93,7 +162,15 @@ export default function WhatsAppContacts() {
 
   // Aba do painel esquerdo: conversas ou contatos
   const [leftPanel, setLeftPanel] = useState<"conversas" | "contatos">("conversas");
-  const [waContacts, setWaContacts] = useState<WhatsAppContact[]>([]);
+  const [waContacts, setWaContacts] = useState<DirItem[]>([]);
+  // busca de conversa: contatos/números para iniciar conversa
+  const [convSuggestions, setConvSuggestions] = useState<DirItem[]>([]);
+  // cadastrar número novo num cliente
+  const [linkTarget, setLinkTarget] = useState<DirItem | null>(null);
+  const [linkClients, setLinkClients] = useState<{ id: number; name: string }[]>([]);
+  const [linkClientId, setLinkClientId] = useState("");
+  const [linkName, setLinkName] = useState("");
+  const [linkSaving, setLinkSaving] = useState(false);
   const [contactSearch, setContactSearch] = useState("");
   const [syncingContacts, setSyncingContacts] = useState(false);
   const [startingFromContact, setStartingFromContact] = useState<string | null>(null);
@@ -118,13 +195,62 @@ export default function WhatsAppContacts() {
     filterConversations();
   }, [searchTerm, conversations, activeTab]);
 
-  useEffect(() => {
-    scrollToBottom();
-  }, [chatMessages]);
-
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  const scrollToBottom = (smooth = false) => {
+    const box = messagesBoxRef.current;
+    if (!box) return;
+    box.scrollTo({ top: box.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+    stickToBottomRef.current = true;
+    setShowScrollDown(false);
+    setUnseenCount(0);
   };
+
+  const handleMessagesScroll = () => {
+    const box = messagesBoxRef.current;
+    if (!box) return;
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    stickToBottomRef.current = atBottom;
+    setShowScrollDown(!atBottom);
+    if (atBottom) setUnseenCount(0);
+  };
+
+  // antes de pintar: conversa aberta agora vai direto ao fim (sem animação);
+  // mensagem nova só desce sozinha se o atendente já estava no fim ou foi ele
+  // quem enviou - senão conta na seta
+  useLayoutEffect(() => {
+    const convId = selectedConversation?.id ?? null;
+    const last = chatMessages[chatMessages.length - 1];
+    const lastKey = last ? `${last.id}` : null;
+    if (convId !== shownConvIdRef.current) {
+      if (loadingMessages || !convId) return;
+      shownConvIdRef.current = convId;
+      lastMsgKeyRef.current = lastKey;
+      scrollToBottom(false);
+      return;
+    }
+    if (lastKey === lastMsgKeyRef.current) return;
+    const prevKey = lastMsgKeyRef.current;
+    lastMsgKeyRef.current = lastKey;
+    if (stickToBottomRef.current || last?.fromMe) {
+      scrollToBottom(true);
+    } else if (prevKey !== null) {
+      const prevIdx = chatMessages.findIndex((m) => `${m.id}` === prevKey);
+      setUnseenCount((n) => n + (prevIdx >= 0 ? chatMessages.length - 1 - prevIdx : 1));
+    }
+  }, [chatMessages, selectedConversation?.id, loadingMessages]);
+
+  // fotos carregam depois e aumentam a altura: se estava no fim, continua no fim
+  useEffect(() => {
+    const content = messagesContentRef.current;
+    if (!content || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (stickToBottomRef.current) {
+        const box = messagesBoxRef.current;
+        if (box) box.scrollTop = box.scrollHeight;
+      }
+    });
+    ro.observe(content);
+    return () => ro.disconnect();
+  }, [selectedConversation?.id, loadingMessages]);
 
   const fetchStatus = async () => {
     try {
@@ -190,10 +316,10 @@ export default function WhatsAppContacts() {
   const fetchWaContacts = async (showSpinner = false) => {
     if (showSpinner) setSyncingContacts(true);
     try {
-      const response = await apiRequest("GET", "/api/whatsapp/contacts");
+      const response = await apiRequest("GET", "/api/whatsapp/directory");
       if (response.ok) {
         const data = await response.json();
-        setWaContacts(data.contacts || []);
+        setWaContacts(data.items || []);
       }
     } catch (error) {
       console.error("Erro ao buscar contatos:", error);
@@ -202,42 +328,96 @@ export default function WhatsAppContacts() {
     }
   };
 
-  const startChatFromContact = async (contact: WhatsAppContact) => {
-    // Se já tem conversa, abre diretamente
-    if (contact.conversationId) {
-      const conv = conversations.find(c => c.id === contact.conversationId);
-      if (conv) {
-        setLeftPanel("conversas");
-        selectConversation(conv);
-        return;
-      }
-    }
-    setStartingFromContact(contact.id);
+  // Abre (ou cria) a conversa com o número - nada é enviado ao cliente; o
+  // atendente escreve a primeira mensagem
+  const openConversationFor = async (phone: string, name?: string | null) => {
+    setStartingFromContact(phone);
     try {
-      const response = await apiRequest("POST", "/api/whatsapp/message", {
-        to: contact.number,
-        message: "Olá! Como posso ajudar?"
-      });
-      if (response.ok) {
-        toast({ title: "Conversa iniciada", description: `Nova conversa com ${contact.name}` });
-        setLeftPanel("conversas");
-        setTimeout(() => fetchConversations(), 1200);
-        setTimeout(() => fetchWaContacts(), 1200);
-      } else {
-        const err = await response.json();
-        toast({ title: "Erro", description: err.message || "Não foi possível iniciar a conversa", variant: "destructive" });
-      }
-    } catch (error) {
-      toast({ title: "Erro", description: "Não foi possível iniciar a conversa", variant: "destructive" });
+      const response = await apiRequest("POST", "/api/whatsapp/conversations/open", { phone, name: name || null });
+      const data = await response.json();
+      if (!data.success) throw new Error(data.message);
+      setLeftPanel("conversas");
+      setActiveTab("todos");
+      setSearchTerm("");
+      await fetchConversations();
+      await selectConversation(data.conversation);
+    } catch (error: any) {
+      toast({ title: "Erro", description: error?.message || "Não foi possível abrir a conversa", variant: "destructive" });
     } finally {
       setStartingFromContact(null);
     }
   };
 
+  const startChatFromContact = async (item: DirItem) => {
+    const conv = item.conversationId ? conversations.find(c => c.id === item.conversationId) : null;
+    if (conv) {
+      setLeftPanel("conversas");
+      await selectConversation(conv);
+      return;
+    }
+    await openConversationFor(item.phone, item.name);
+  };
+
+  // Cadastrar número novo como contato de um cliente
+  const openLinkDialog = async (item: DirItem) => {
+    setLinkTarget(item);
+    setLinkName(item.name && !looksLikeNumber(item.name) ? item.name : "");
+    setLinkClientId("");
+    try {
+      const r = await apiRequest("GET", "/api/clients");
+      const list = await r.json();
+      setLinkClients((list || []).map((c: any) => ({ id: c.id, name: c.tradeName || c.businessName })));
+    } catch {
+      setLinkClients([]);
+    }
+  };
+
+  const saveLink = async () => {
+    if (!linkTarget || !linkClientId || !linkName.trim()) return;
+    setLinkSaving(true);
+    try {
+      const r = await apiRequest("POST", "/api/whatsapp/contacts/link", { phone: linkTarget.phone, name: linkName.trim(), clientId: Number(linkClientId) });
+      const data = await r.json();
+      if (!data.success) throw new Error(data.message);
+      toast({ title: "Contato cadastrado", description: `${linkName.trim()} agora é contato do cliente.` });
+      setLinkTarget(null);
+      fetchWaContacts();
+      fetchConversations();
+    } catch (error: any) {
+      toast({ title: "Erro", description: error?.message || "Não foi possível cadastrar", variant: "destructive" });
+    } finally {
+      setLinkSaving(false);
+    }
+  };
+
+  // Busca de conversa: também mostra contatos/números para iniciar conversa
+  useEffect(() => {
+    const term = searchTerm.trim();
+    if (leftPanel !== "conversas" || term.length < 2) {
+      setConvSuggestions([]);
+      return;
+    }
+    const t = setTimeout(async () => {
+      try {
+        const r = await apiRequest("GET", `/api/whatsapp/directory?search=${encodeURIComponent(term)}`);
+        const data = await r.json();
+        setConvSuggestions(data.items || []);
+      } catch {
+        setConvSuggestions([]);
+      }
+    }, 300);
+    return () => clearTimeout(t);
+  }, [searchTerm, leftPanel]);
+
   const filteredWaContacts = waContacts.filter(c => {
     if (!contactSearch) return true;
     const term = contactSearch.toLowerCase();
-    return c.name.toLowerCase().includes(term) || c.number.includes(term);
+    const digits = term.replace(/\D/g, "");
+    return (
+      c.name.toLowerCase().includes(term) ||
+      (c.clientName || "").toLowerCase().includes(term) ||
+      (digits.length >= 3 && c.phone.replace(/\D/g, "").includes(digits))
+    );
   });
 
   const fetchConversations = async () => {
@@ -296,34 +476,9 @@ export default function WhatsAppContacts() {
 
   const startNewChat = async () => {
     if (!newContactNumber.trim()) return;
-    
-    const cleanNumber = newContactNumber.replace(/\D/g, '');
-    
-    try {
-      const response = await apiRequest("POST", "/api/whatsapp/message", {
-        to: cleanNumber,
-        message: "Olá! Como posso ajudar?"
-      });
-      
-      if (response.ok) {
-        toast({
-          title: "Sucesso",
-          description: "Nova conversa iniciada",
-        });
-        setNewContactNumber("");
-        setShowNewContact(false);
-        setTimeout(() => {
-          fetchConversations();
-        }, 1000);
-      }
-    } catch (error) {
-      console.error("Erro ao iniciar conversa:", error);
-      toast({
-        title: "Erro",
-        description: "Não foi possível iniciar a conversa",
-        variant: "destructive",
-      });
-    }
+    await openConversationFor(newContactNumber.trim());
+    setNewContactNumber("");
+    setShowNewContact(false);
   };
 
   const startAttending = async () => {
@@ -355,6 +510,7 @@ export default function WhatsAppContacts() {
     setFinishRating(0);
     setFinishComment("");
     setSendFarewellMessage(true);
+    setAskClientRating(true);
     setShowFinishDialog(true);
   };
 
@@ -366,21 +522,18 @@ export default function WhatsAppContacts() {
     try {
       const response = await apiRequest("POST", `/api/whatsapp/conversations/${selectedConversation.id}/finish`, {
         sendFarewellMessage,
+        askRating: askClientRating,
         clientName: selectedConversation.contact_name,
-        rating: finishRating > 0 ? finishRating : undefined,
         comment: finishComment || undefined
       });
       const data = await response.json();
       
       if (data.success) {
-        const hasLinkedTicket = !!selectedConversation.ticket_id;
         let description = "Atendimento finalizado com sucesso.";
-        if (hasLinkedTicket) {
-          description += data.ratingLinkSent
-            ? " ⭐ Link de avaliação enviado ao cliente pelo WhatsApp."
-            : data.ratingLinkWarning
-            ? ` Aviso: ${data.ratingLinkWarning}`
-            : "";
+        if (data.ratingLinkSent) {
+          description += " ⭐ Link de avaliação enviado ao cliente pelo WhatsApp.";
+        } else if (data.ratingLinkWarning && askClientRating) {
+          description += ` Aviso: ${data.ratingLinkWarning}`;
         }
         toast({ title: "Atendimento finalizado", description });
         fetchConversations();
@@ -399,7 +552,110 @@ export default function WhatsAppContacts() {
     }
   };
 
+  // Anexo (arquivo, foto colada com Ctrl+V ou áudio gravado) a enviar
+  const [pendingFile, setPendingFile] = useState<{ file: File; previewUrl: string | null } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [recording, setRecording] = useState<{ recorder: MediaRecorder; startedAt: number } | null>(null);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const recordChunks = useRef<Blob[]>([]);
+  const cancelRecording = useRef(false);
+
+  useEffect(() => {
+    if (!recording) return;
+    const t = setInterval(() => setRecordSeconds(Math.floor((Date.now() - recording.startedAt) / 1000)), 500);
+    return () => clearInterval(t);
+  }, [recording]);
+
+  const choosePendingFile = (file: File) => {
+    if (file.size > 16 * 1024 * 1024) {
+      toast({ title: "Arquivo muito grande", description: "O limite é 16 MB.", variant: "destructive" });
+      return;
+    }
+    setPendingFile({ file, previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : null });
+  };
+
+  const clearPendingFile = () => {
+    if (pendingFile?.previewUrl) URL.revokeObjectURL(pendingFile.previewUrl);
+    setPendingFile(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
+  // Ctrl+V com imagem (print, foto copiada): vira anexo
+  const handlePaste = (e: React.ClipboardEvent) => {
+    const item = Array.from(e.clipboardData.items).find((i) => i.kind === "file" && i.type.startsWith("image/"));
+    const file = item?.getAsFile();
+    if (!file) return;
+    e.preventDefault();
+    const ext = file.type.split("/")[1] || "png";
+    choosePendingFile(new File([file], file.name && file.name !== "image.png" ? file.name : `imagem-colada.${ext}`, { type: file.type }));
+  };
+
+  const sendFile = async (file: File, caption: string) => {
+    if (!selectedConversation) return false;
+    const form = new FormData();
+    form.append("to", selectedConversation.phone_number);
+    form.append("caption", caption);
+    form.append("file", file);
+    const response = await fetch("/api/whatsapp/send-media", { method: "POST", body: form, credentials: "include" });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.success) {
+      toast({ title: "Erro", description: data.message || "Não foi possível enviar o arquivo", variant: "destructive" });
+      return false;
+    }
+    setSelectedConversation(prev => (prev && prev.status === "aguardando" ? { ...prev, status: "atendendo" } : prev));
+    loadConversationMessages(selectedConversation.id);
+    setTimeout(() => fetchConversations(), 1000);
+    return true;
+  };
+
+  // Gravar áudio: clica para começar, clica de novo para enviar (X cancela)
+  const toggleRecording = async () => {
+    if (recording) {
+      cancelRecording.current = false;
+      recording.recorder.stop();
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mime = ["audio/ogg;codecs=opus", "audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((t) => MediaRecorder.isTypeSupported(t)) || "";
+      const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+      recordChunks.current = [];
+      recorder.ondataavailable = (ev) => ev.data.size && recordChunks.current.push(ev.data);
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        setRecording(null);
+        setRecordSeconds(0);
+        if (cancelRecording.current || recordChunks.current.length === 0) return;
+        const type = recorder.mimeType || "audio/webm";
+        const ext = type.includes("ogg") ? "ogg" : type.includes("mp4") ? "m4a" : "webm";
+        setSendingMessage(true);
+        await sendFile(new File(recordChunks.current, `audio.${ext}`, { type: type.split(";")[0] }), "");
+        setSendingMessage(false);
+      };
+      recorder.start();
+      setRecording({ recorder, startedAt: Date.now() });
+    } catch {
+      toast({ title: "Microfone", description: "Não foi possível usar o microfone. Libere o acesso no navegador.", variant: "destructive" });
+    }
+  };
+
+  const discardRecording = () => {
+    if (!recording) return;
+    cancelRecording.current = true;
+    recording.recorder.stop();
+  };
+
   const sendMessage = async () => {
+    if (pendingFile && selectedConversation) {
+      setSendingMessage(true);
+      const ok = await sendFile(pendingFile.file, newMessage.trim());
+      setSendingMessage(false);
+      if (ok) {
+        clearPendingFile();
+        setNewMessage("");
+      }
+      return;
+    }
     if (!selectedConversation || !newMessage.trim()) return;
     
     setSendingMessage(true);
@@ -413,7 +669,9 @@ export default function WhatsAppContacts() {
       if (response.ok) {
         const newMsg: ChatMessage = {
           id: `local-${Date.now()}`,
-          remoteJid: `${selectedConversation.phone_number}@s.whatsapp.net`,
+          remoteJid: selectedConversation.phone_number.includes('@')
+            ? selectedConversation.phone_number
+            : `${selectedConversation.phone_number}@s.whatsapp.net`,
           body: newMessage.trim(),
           fromMe: true,
           timestamp: Date.now(),
@@ -422,6 +680,10 @@ export default function WhatsAppContacts() {
         
         setChatMessages(prev => [...prev, newMsg]);
         setNewMessage("");
+        // respondeu uma conversa "aguardando": ela passa a ser sua (Em atendimento)
+        setSelectedConversation(prev =>
+          prev && prev.status === 'aguardando' ? { ...prev, status: 'atendendo' } : prev
+        );
         
         toast({
           title: "Sucesso",
@@ -500,9 +762,10 @@ export default function WhatsAppContacts() {
   const tabCounts = getTabCounts();
 
   return (
-    <div className="p-6 h-[calc(100vh-80px)]">
-      <div className="flex justify-between items-center mb-4">
-        <div>
+    <div className="p-0 md:p-6 md:h-[calc(100vh-80px)]">
+      {/* no celular: título em cima e botões embaixo */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:justify-between sm:items-center mb-4">
+        <div className="min-w-0">
           <h2 className="text-2xl font-semibold text-neutral-700">Chat WhatsApp</h2>
           <p className="text-sm text-muted-foreground">
             {status.connectionStatus === 'connected'
@@ -510,7 +773,7 @@ export default function WhatsAppContacts() {
               : 'Conecte-se ao WhatsApp para começar'}
           </p>
         </div>
-        <div className="flex space-x-2">
+        <div className="flex flex-wrap gap-2">
           <Button
             variant="outline"
             size="sm"
@@ -549,8 +812,9 @@ export default function WhatsAppContacts() {
         </Card>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 h-[calc(100%-100px)]">
-        <Card className="md:col-span-1 flex flex-col">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 md:h-[calc(100%-100px)]">
+        {/* celular: lista OU conversa (a conversa tem o botão "Conversas" para voltar) */}
+        <Card className={`md:col-span-1 flex flex-col ${selectedConversation ? 'hidden md:flex' : ''}`}>
           <CardHeader className="pb-2 space-y-3">
             {/* Toggle Conversas / Contatos */}
             <div className="flex items-center gap-1 bg-muted rounded-lg p-1">
@@ -595,7 +859,7 @@ export default function WhatsAppContacts() {
                   <div className="relative flex-1">
                     <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
                     <Input
-                      placeholder="Buscar conversa..."
+                      placeholder="Buscar conversa, cliente ou número..."
                       value={searchTerm}
                       onChange={(e) => setSearchTerm(e.target.value)}
                       className="pl-8 text-sm h-8"
@@ -609,7 +873,7 @@ export default function WhatsAppContacts() {
                 {showNewContact && (
                   <div className="flex gap-2">
                     <Input
-                      placeholder="Ex: 5511999999999"
+                      placeholder="WhatsApp com DDD, ex: 62 99999-9999"
                       value={newContactNumber}
                       onChange={(e) => setNewContactNumber(e.target.value)}
                       className="text-sm h-8"
@@ -665,7 +929,7 @@ export default function WhatsAppContacts() {
                   variant="outline"
                   className="h-8 w-8 p-0"
                   onClick={() => fetchWaContacts(true)}
-                  title="Sincronizar contatos"
+                  title="Atualizar contatos"
                   disabled={syncingContacts}
                 >
                   <RefreshCw className={`h-4 w-4 ${syncingContacts ? 'animate-spin' : ''}`} />
@@ -730,7 +994,47 @@ export default function WhatsAppContacts() {
                 )
               )}
 
-              {/* Lista de Contatos */}
+              {/* Busca: contatos do cadastro / número digitado para iniciar conversa */}
+              {leftPanel === "conversas" && searchTerm.trim().length >= 2 && (() => {
+                const shownIds = new Set(filteredConversations.map((c) => c.id));
+                const options = convSuggestions.filter((i) => !i.conversationId || !shownIds.has(i.conversationId)).slice(0, 8);
+                const digits = searchTerm.replace(/\D/g, "");
+                const typedNumber = digits.length >= 10 && !convSuggestions.some((i) => i.phone.replace(/\D/g, "").endsWith(digits.slice(-8)));
+                if (!options.length && !typedNumber) return null;
+                return (
+                  <div className="border-t">
+                    <p className="px-3 pt-3 pb-1 text-xs font-medium text-muted-foreground">Iniciar conversa com</p>
+                    {typedNumber && (
+                      <button
+                        type="button"
+                        className="w-full p-3 flex items-center gap-3 text-left hover:bg-muted"
+                        onClick={() => openConversationFor(digits)}
+                      >
+                        <MessageSquarePlus className="h-4 w-4 text-primary" />
+                        <span className="text-sm">Número {formatPhoneBR(digits)}</span>
+                      </button>
+                    )}
+                    {options.map((item) => (
+                      <button
+                        key={`s-${item.kind}-${item.contactId ?? item.phone}`}
+                        type="button"
+                        className="w-full p-3 flex items-center gap-3 text-left hover:bg-muted"
+                        onClick={() => startChatFromContact(item)}
+                      >
+                        <MessageSquarePlus className="h-4 w-4 shrink-0 text-primary" />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-medium">{looksLikeNumber(item.name) ? formatPhoneBR(item.name) : item.name}</span>
+                          <span className="block truncate text-xs text-muted-foreground">
+                            {item.clientName ? `${item.clientName} · ` : ""}{formatPhoneBR(item.phone)}
+                          </span>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
+
+              {/* Lista de Contatos: cadastro de clientes + números novos */}
               {leftPanel === "contatos" && (
                 syncingContacts && waContacts.length === 0 ? (
                   <div className="flex justify-center items-center h-40">
@@ -740,55 +1044,60 @@ export default function WhatsAppContacts() {
                   <div className="text-center py-10 px-4 text-muted-foreground">
                     <Users className="h-12 w-12 mx-auto mb-3 opacity-20" />
                     <p className="text-sm font-medium mb-1">
-                      {contactSearch ? "Nenhum contato encontrado" : "Nenhum contato sincronizado"}
+                      {contactSearch ? "Nenhum contato encontrado" : "Nenhum contato ainda"}
                     </p>
                     <p className="text-xs">
-                      {status.connectionStatus === 'connected'
-                        ? "Os contatos aparecerão aqui conforme forem trocando mensagens"
-                        : "Conecte ao WhatsApp para sincronizar contatos"}
+                      Aparecem aqui os contatos do cadastro de clientes com WhatsApp e os números que mandarem mensagem.
                     </p>
                   </div>
                 ) : (
                   <div className="divide-y">
-                    {filteredWaContacts.map((contact) => (
-                      <div
-                        key={contact.id}
-                        className="p-3 flex items-center space-x-3 hover:bg-muted transition group"
-                      >
+                    {filteredWaContacts.map((item) => (
+                      <div key={`${item.kind}-${item.contactId ?? item.phone}`} className="p-3 flex items-center gap-3 hover:bg-muted transition">
                         <Avatar className="h-10 w-10 flex-shrink-0">
-                          {contact.profilePictureUrl ? (
-                            <AvatarImage src={contact.profilePictureUrl} alt={contact.name} />
-                          ) : null}
                           <AvatarFallback className="bg-primary/10 text-primary text-sm font-semibold">
-                            {contact.name.charAt(0).toUpperCase()}
+                            {looksLikeNumber(item.name) ? "#" : item.name.charAt(0).toUpperCase()}
                           </AvatarFallback>
                         </Avatar>
                         <div className="flex-1 min-w-0">
-                          <p className="font-medium text-sm truncate">{contact.name}</p>
+                          <p className="font-medium text-sm truncate">{looksLikeNumber(item.name) ? formatPhoneBR(item.name) : item.name}</p>
                           <p className="text-xs text-muted-foreground truncate flex items-center gap-1">
                             <Phone className="h-3 w-3 flex-shrink-0" />
-                            +{contact.number}
+                            {formatPhoneBR(item.phone)}
                           </p>
-                          {contact.conversationId && (
-                            <Badge variant="outline" className="text-[10px] mt-0.5 py-0 h-4 px-1.5 text-blue-600 border-blue-200 bg-blue-50">
-                              Conversa ativa
+                          {item.kind === "cadastrado" ? (
+                            <Badge variant="outline" className="text-[10px] mt-0.5 py-0 h-4 px-1.5 max-w-full truncate text-blue-700 border-blue-200 bg-blue-50">
+                              {item.clientName}
+                            </Badge>
+                          ) : (
+                            <Badge variant="outline" className="text-[10px] mt-0.5 py-0 h-4 px-1.5 text-amber-700 border-amber-200 bg-amber-50">
+                              Não cadastrado
                             </Badge>
                           )}
                         </div>
-                        <Button
-                          size="sm"
-                          variant={contact.conversationId ? "outline" : "default"}
-                          className="h-8 px-2 opacity-0 group-hover:opacity-100 transition-opacity"
-                          onClick={() => startChatFromContact(contact)}
-                          disabled={startingFromContact === contact.id}
-                          title={contact.conversationId ? "Abrir conversa" : "Iniciar conversa"}
-                        >
-                          {startingFromContact === contact.id ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <MessageSquarePlus className="h-3.5 w-3.5" />
+                        <div className="flex shrink-0 flex-col gap-1 sm:flex-row">
+                          {item.kind === "novo" && (
+                            <Button size="sm" variant="outline" className="h-8 px-2 text-xs" onClick={() => openLinkDialog(item)} title="Cadastrar no cliente">
+                              <Plus className="h-3.5 w-3.5 mr-1" /> Cadastrar
+                            </Button>
                           )}
-                        </Button>
+                          <Button
+                            size="sm"
+                            variant={item.conversationId ? "outline" : "default"}
+                            className="h-8 px-2 text-xs"
+                            onClick={() => startChatFromContact(item)}
+                            disabled={startingFromContact === item.phone}
+                            title={item.conversationId ? "Abrir conversa" : "Iniciar conversa"}
+                          >
+                            {startingFromContact === item.phone ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <>
+                                <MessageSquarePlus className="h-3.5 w-3.5 mr-1" /> Conversar
+                              </>
+                            )}
+                          </Button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -799,33 +1108,43 @@ export default function WhatsAppContacts() {
           </CardContent>
         </Card>
 
-        <Card className="md:col-span-2 flex flex-col">
+        <Card className={`md:col-span-2 flex flex-col min-w-0 ${selectedConversation ? '' : 'hidden md:flex'}`}>
           {selectedConversation ? (
             <>
-              <CardHeader className="pb-2 border-b flex-shrink-0">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center space-x-3">
-                    <Avatar className="h-10 w-10">
+              <CardHeader className="pb-2 border-b flex-shrink-0 px-3 sm:px-6">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="md:hidden -ml-2 mb-1 h-8 w-fit px-2 text-primary"
+                  onClick={() => setSelectedConversation(null)}
+                >
+                  <ArrowLeft className="h-4 w-4 mr-1" />
+                  Conversas
+                </Button>
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex min-w-0 items-center space-x-3">
+                    <Avatar className="h-10 w-10 shrink-0">
                       <AvatarFallback className="bg-primary/10 text-primary">
                         <User className="h-5 w-5" />
                       </AvatarFallback>
                     </Avatar>
-                    <div>
-                      <p className="font-medium">{selectedConversation.contact_name || selectedConversation.phone_number}</p>
-                      <div className="flex items-center gap-2">
-                        <p className="text-sm text-muted-foreground">{selectedConversation.phone_number}</p>
+                    <div className="min-w-0">
+                      <p className="font-medium truncate">{selectedConversation.contact_name || selectedConversation.phone_number}</p>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <p className="text-sm text-muted-foreground truncate">{selectedConversation.phone_number}</p>
                         {getStatusBadge(selectedConversation.status)}
                       </div>
                     </div>
                   </div>
-                  <div className="flex items-center space-x-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {selectedConversation.status === 'aguardando' && (
                       <Button size="sm" variant="default" onClick={startAttending}>
                         <Play className="h-4 w-4 mr-1" />
                         Iniciar Atendimento
                       </Button>
                     )}
-                    {selectedConversation.status === 'atendendo' && (
+                    {/* Finalizar: em atendimento ou direto do "aguardando" (ex.: o G7Bot já resolveu) */}
+                    {(selectedConversation.status === 'atendendo' || selectedConversation.status === 'aguardando') && (
                       <Button size="sm" variant="outline" onClick={openFinishDialog}>
                         <Square className="h-4 w-4 mr-1" />
                         Finalizar
@@ -836,10 +1155,19 @@ export default function WhatsAppContacts() {
                     </Button>
                   </div>
                 </div>
+                {/* quem responde esta conversa: G7Bot (IA) ou uma pessoa */}
+                <div className={`mt-2 rounded-md px-3 py-1.5 text-xs ${selectedConversation.status === 'atendendo' ? 'bg-amber-50 text-amber-800' : 'bg-primary/5 text-primary'}`}>
+                  {selectedConversation.status === 'atendendo'
+                    ? "👤 Atendimento humano: o G7Bot não responde esta conversa até você clicar em Finalizar."
+                    : "🤖 O G7Bot (IA) responde esta conversa e abre o chamado sozinho. Clique em Iniciar Atendimento (ou responda) para assumir."}
+                  {(selectedConversation as any).ticket_id ? ` · Chamado #${(selectedConversation as any).ticket_id}` : ""}
+                </div>
               </CardHeader>
               
               <CardContent className="flex-1 overflow-hidden p-0" style={{ minHeight: "400px", maxHeight: "calc(100vh - 320px)" }}>
-                <ScrollArea className="h-full p-4" style={{ height: "100%" }}>
+                <div className="relative h-full">
+                <div ref={messagesBoxRef} onScroll={handleMessagesScroll} className="h-full overflow-y-auto p-4">
+                  <div ref={messagesContentRef}>
                   {loadingMessages ? (
                     <div className="flex justify-center items-center h-40">
                       <Loader2 className="h-6 w-6 animate-spin text-primary" />
@@ -863,7 +1191,7 @@ export default function WhatsAppContacts() {
                             }`}
                           >
                             <p className="whitespace-pre-wrap break-words text-sm">
-                              {message.body}
+                              {renderMessageBody(message.body)}
                             </p>
                             <p
                               className={`text-xs mt-1 text-right ${
@@ -880,15 +1208,81 @@ export default function WhatsAppContacts() {
                       <div ref={messagesEndRef} />
                     </div>
                   )}
-                </ScrollArea>
+                  </div>
+                </div>
+                {showScrollDown && (
+                  <button
+                    type="button"
+                    onClick={() => scrollToBottom(true)}
+                    className="absolute bottom-3 right-3 flex h-10 w-10 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-md hover:bg-muted"
+                    title="Ir para as mensagens mais recentes"
+                    aria-label="Ir para as mensagens mais recentes"
+                  >
+                    <ChevronDown className="h-5 w-5" />
+                    {unseenCount > 0 && (
+                      <span className="absolute -top-2 -right-1 min-w-5 rounded-full bg-green-600 px-1.5 text-center text-[11px] font-semibold leading-5 text-white">
+                        {unseenCount}
+                      </span>
+                    )}
+                  </button>
+                )}
+                </div>
               </CardContent>
               
               <div className="p-3 border-t flex-shrink-0">
+                {pendingFile && (
+                  <div className="mb-2 flex items-center gap-3 rounded-md border bg-muted/40 p-2">
+                    {pendingFile.previewUrl ? (
+                      <img src={pendingFile.previewUrl} alt="" className="h-14 w-14 rounded object-cover" />
+                    ) : (
+                      <Paperclip className="h-5 w-5 shrink-0 text-muted-foreground" />
+                    )}
+                    <div className="min-w-0 flex-1 text-sm">
+                      <p className="truncate font-medium">{pendingFile.file.name}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {Math.max(1, Math.round(pendingFile.file.size / 1024))} KB · a mensagem digitada vai como legenda
+                      </p>
+                    </div>
+                    <Button size="icon" variant="ghost" className="h-8 w-8 shrink-0" onClick={clearPendingFile} title="Remover anexo">
+                      <X className="h-4 w-4" />
+                    </Button>
+                  </div>
+                )}
+                {recording && (
+                  <div className="mb-2 flex items-center gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                    <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-600" />
+                    Gravando {Math.floor(recordSeconds / 60)}:{String(recordSeconds % 60).padStart(2, "0")} · clique no microfone para enviar
+                    <Button size="sm" variant="ghost" className="ml-auto h-7 px-2 text-red-700" onClick={discardRecording}>
+                      Cancelar
+                    </Button>
+                  </div>
+                )}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  className="hidden"
+                  accept="image/*,audio/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip,.rar,.xml,.ofx"
+                  onChange={(e) => { const f = e.target.files?.[0]; if (f) choosePendingFile(f); }}
+                />
                 <div className="flex space-x-2">
+                  <div className="flex flex-col justify-end gap-1">
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      className="h-9 w-9"
+                      title="Anexar arquivo ou foto"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={!!recording || status.connectionStatus !== 'connected'}
+                    >
+                      <Paperclip className="h-4 w-4" />
+                    </Button>
+                  </div>
                   <Textarea
-                    placeholder="Digite sua mensagem..."
+                    placeholder={pendingFile ? "Legenda (opcional)..." : "Digite sua mensagem... (Ctrl+V cola imagem)"}
                     value={newMessage}
                     onChange={(e) => setNewMessage(e.target.value)}
+                    onPaste={handlePaste}
                     className="min-h-[44px] max-h-[120px] resize-none text-sm"
                     rows={1}
                     onKeyDown={(e) => {
@@ -899,9 +1293,20 @@ export default function WhatsAppContacts() {
                     }}
                   />
                   <Button
+                    type="button"
+                    size="icon"
+                    variant={recording ? "destructive" : "ghost"}
+                    className="self-end h-10 w-10"
+                    title={recording ? "Parar e enviar o áudio" : "Gravar áudio"}
+                    onClick={toggleRecording}
+                    disabled={!!pendingFile || sendingMessage || status.connectionStatus !== 'connected'}
+                  >
+                    <Mic className="h-4 w-4" />
+                  </Button>
+                  <Button
                     className="self-end"
                     onClick={sendMessage}
-                    disabled={!newMessage.trim() || sendingMessage || status.connectionStatus !== 'connected'}
+                    disabled={(!newMessage.trim() && !pendingFile) || !!recording || sendingMessage || status.connectionStatus !== 'connected'}
                   >
                     {sendingMessage ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
@@ -922,66 +1327,70 @@ export default function WhatsAppContacts() {
         </Card>
       </div>
 
+      <Dialog open={!!linkTarget} onOpenChange={(open) => !open && setLinkTarget(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Cadastrar contato no cliente</DialogTitle>
+            <DialogDescription>
+              O número {formatPhoneBR(linkTarget?.phone || "")} passa a ser contato do cliente escolhido (o G7Bot reconhece a empresa nas próximas mensagens).
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="space-y-2">
+              <Label htmlFor="linkName">Nome do contato</Label>
+              <Input id="linkName" value={linkName} onChange={(e) => setLinkName(e.target.value)} placeholder="Ex.: Maria da Silva" />
+            </div>
+            <div className="space-y-2">
+              <Label>Cliente (empresa)</Label>
+              <Select value={linkClientId} onValueChange={setLinkClientId}>
+                <SelectTrigger><SelectValue placeholder="Selecione o cliente" /></SelectTrigger>
+                <SelectContent className="max-h-72">
+                  {linkClients.map((c) => (
+                    <SelectItem key={c.id} value={String(c.id)}>{c.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <DialogFooter className="flex gap-2">
+            <Button variant="outline" onClick={() => setLinkTarget(null)}>Cancelar</Button>
+            <Button onClick={saveLink} disabled={linkSaving || !linkClientId || !linkName.trim()}>
+              {linkSaving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Plus className="h-4 w-4 mr-2" />}
+              Cadastrar
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={showFinishDialog} onOpenChange={setShowFinishDialog}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Finalizar Atendimento</DialogTitle>
             <DialogDescription>
-              Finalize o atendimento e opcionalmente avalie ou envie mensagem de despedida.
+              O cliente avalia o atendimento. Aqui você deixa um comentário interno e escolhe a mensagem de despedida.
             </DialogDescription>
           </DialogHeader>
           
           <div className="space-y-4 py-4">
-            {/* Aviso de link de avaliação para cliente */}
-            {selectedConversation?.ticket_id ? (
-              <div className="flex items-start gap-3 bg-amber-50 border border-amber-200 rounded-lg p-3">
-                <Star className="h-4 w-4 text-amber-500 mt-0.5 shrink-0 fill-amber-500" />
-                <div className="text-sm">
-                  <p className="font-medium text-amber-800">Link de avaliação será enviado ao cliente</p>
-                  <p className="text-amber-700 mt-0.5">
-                    O cliente receberá uma mensagem no WhatsApp com o link para avaliar o atendimento do chamado <span className="font-semibold">#{selectedConversation.ticket_id}</span>.
-                    {sendFarewellMessage && <span className="block mt-1 font-medium">Após a avaliação, a mensagem de despedida será enviada automaticamente.</span>}
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <div className="flex items-start gap-3 bg-muted rounded-lg p-3">
-                <Star className="h-4 w-4 text-muted-foreground mt-0.5 shrink-0" />
-                <div className="text-sm text-muted-foreground">
-                  <p className="font-medium">Nenhum chamado vinculado</p>
-                  <p className="mt-0.5">Para enviar link de avaliação ao cliente, vincule um chamado antes de finalizar.</p>
-                </div>
-              </div>
-            )}
-
-            <div className="space-y-2">
-              <Label>Avaliação interna do atendimento (opcional)</Label>
-              <p className="text-xs text-muted-foreground">Nota interna do atendente — não é enviada ao cliente.</p>
-              <div className="flex items-center gap-1">
-                {[1, 2, 3, 4, 5].map((star) => (
-                  <button
-                    key={star}
-                    type="button"
-                    onClick={() => setFinishRating(star)}
-                    className={`p-1 transition-colors ${
-                      star <= finishRating
-                        ? "text-yellow-400"
-                        : "text-gray-300 hover:text-yellow-200"
-                    }`}
-                  >
-                    <Star className={`h-8 w-8 ${star <= finishRating ? "fill-current" : ""}`} />
-                  </button>
-                ))}
-                {finishRating > 0 && (
-                  <span className="ml-2 text-sm text-muted-foreground">
-                    {finishRating} de 5
-                  </span>
-                )}
-              </div>
+            {/* Avaliação: feita pelo CLIENTE, num link com estrelas a cada atendimento */}
+            <div className="flex items-start space-x-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
+              <Checkbox
+                id="askClientRating"
+                checked={askClientRating}
+                onCheckedChange={(checked) => setAskClientRating(checked as boolean)}
+              />
+              <Label htmlFor="askClientRating" className="cursor-pointer text-sm font-normal text-amber-900">
+                <span className="font-medium">Enviar link de avaliação ao cliente</span>
+                <span className="block text-amber-700">
+                  Ele recebe no WhatsApp o link para dar de 1 a 5 estrelas a este atendimento
+                  {selectedConversation?.ticket_id ? <> (chamado <span className="font-semibold">#{selectedConversation.ticket_id}</span>)</> : null}.
+                </span>
+              </Label>
             </div>
 
             <div className="space-y-2">
               <Label htmlFor="finishComment">Comentário interno (opcional)</Label>
+              <p className="text-xs text-muted-foreground">Fica só no sistema - não é enviado ao cliente.</p>
               <Textarea
                 id="finishComment"
                 placeholder="Adicione um comentário sobre o atendimento..."
@@ -998,7 +1407,7 @@ export default function WhatsAppContacts() {
                 onCheckedChange={(checked) => setSendFarewellMessage(checked as boolean)}
               />
               <Label htmlFor="sendFarewell" className="text-sm font-normal cursor-pointer">
-                {selectedConversation?.ticket_id
+                {selectedConversation?.ticket_id || askClientRating
                   ? "Enviar mensagem de despedida após a avaliação do cliente"
                   : "Enviar mensagem automática de despedida"}
               </Label>
@@ -1007,7 +1416,7 @@ export default function WhatsAppContacts() {
             {sendFarewellMessage && (
               <div className="bg-muted p-3 rounded-lg text-sm text-muted-foreground">
                 <p className="font-medium mb-1 flex items-center gap-1">
-                  {selectedConversation?.ticket_id ? "Prévia da mensagem de despedida (enviada após avaliação):" : "Prévia da mensagem de despedida:"}
+                  {selectedConversation?.ticket_id || askClientRating ? "Prévia da mensagem de despedida (enviada após a avaliação):" : "Prévia da mensagem de despedida:"}
                 </p>
                 <p className="whitespace-pre-line">
                   {selectedConversation?.ticket_id ? (
