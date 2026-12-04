@@ -1637,7 +1637,7 @@ function cfgMarca() {
       <h3 style="margin:0 0 4px">Nome do escritório</h3>
       <p style="margin:0 0 14px;color:var(--text-2);font-size:13px">Aparece ao lado do título de cada tela (ex.: <b>Atendimentos Real4u</b>, <b>Ajustes Real4u</b>), na aba do navegador e na apresentação da assistente de IA aos clientes. Deixe em branco para usar só o título.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-        <input class="entrada" id="m-nome" maxlength="40" value="${h(m.nome || '')}" placeholder="Ex.: Real4u" style="flex:1;min-width:200px;max-width:360px" aria-label="Nome do escritório">
+        <input class="entrada" id="m-nome" maxlength="40" value="${h(m.nome || '')}" placeholder="Nome do escritório" style="flex:1;min-width:200px;max-width:360px" aria-label="Nome do escritório">
         <button class="btn primario" id="m-salvar-nome">Salvar nome</button>
       </div>
       <div class="previa-nome"><span>Prévia</span><b id="m-previa-nome"></b></div>
