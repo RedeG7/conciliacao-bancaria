@@ -90,11 +90,11 @@ function valoresMensagem(a, extra = {}) {
 }
 
 // Envia um texto ao cliente pela conexão do atendimento e grava no histórico
-export async function enviarAoCliente(a, texto, { autor = 'sistema', autorId = null, autorNome = null } = {}) {
+export async function enviarAoCliente(a, texto, { autor = 'sistema', autorId = null, autorNome = null, noWhatsApp = null } = {}) {
   if (!String(texto || '').trim()) return null;
   let waId = null;
   try {
-    waId = await whatsapp.enviarTexto(a.conexao_id, a.telefone, texto);
+    waId = await whatsapp.enviarTexto(a.conexao_id, a.telefone, noWhatsApp || texto);
   } catch (err) {
     console.error(`[atend] não enviou para ${a.telefone}:`, err.message);
     throw err;
@@ -340,12 +340,20 @@ export async function assumir(office, id, usuario, { cumprimentar = true } = {})
   return b;
 }
 
+// "*Priscila:*" antes do texto que vai para o WhatsApp (o sistema já mostra o nome)
+async function assinatura(office, usuario) {
+  if (!ligado((await lerConfig(office)).assinar_mensagens)) return '';
+  const nome = String(usuario?.nome || '').replace(/[*_~]/g, '').trim();
+  return nome ? `*${nome}:*` : '';
+}
+
 export async function responder(office, id, usuario, texto) {
   let a = await buscarAtendimento(office, id);
   if (!a) throw new Error('Atendimento não encontrado.');
   // responder já assume (sem a mensagem de apresentação); grupo continua sem dono
   if (!a.grupo && (a.status !== 'atendimento' || !a.atendente_id)) a = await assumir(office, id, usuario, { cumprimentar: false });
-  const m = await enviarAoCliente(a, texto, { autor: 'atendente', autorId: usuario.id, autorNome: usuario.nome });
+  const assinado = await assinatura(office, usuario);
+  const m = await enviarAoCliente(a, texto, { autor: 'atendente', autorId: usuario.id, autorNome: usuario.nome, noWhatsApp: assinado ? `${assinado}\n${texto}` : null });
   await q('UPDATE atendimentos SET primeira_resposta_em = COALESCE(primeira_resposta_em, NOW()), nao_lidas = 0 WHERE id = $1', [id]);
   await avisarMudanca(office, id);
   return m;
@@ -355,7 +363,8 @@ export async function responderMidia(office, id, usuario, arquivo, legenda) {
   let a = await buscarAtendimento(office, id);
   if (!a) throw new Error('Atendimento não encontrado.');
   if (!a.grupo && (a.status !== 'atendimento' || !a.atendente_id)) a = await assumir(office, id, usuario, { cumprimentar: false });
-  const r = await whatsapp.enviarMidia(a.conexao_id, a.telefone, arquivo, legenda);
+  const assinado = await assinatura(office, usuario);
+  const r = await whatsapp.enviarMidia(a.conexao_id, a.telefone, arquivo, assinado ? (legenda ? `${assinado}\n${legenda}` : assinado.replace(/:\*$/, '*')) : legenda);
   const m = await gravarMensagem({
     atendimento: a, autor: 'atendente', autorId: usuario.id, autorNome: usuario.nome,
     corpo: legenda || (r.tipo === 'documento' ? arquivo.nome : ''), waId: r.waId, midia: { tipo: r.tipo, arquivo: r.arquivo },

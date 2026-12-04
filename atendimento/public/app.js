@@ -1573,6 +1573,7 @@ async function cfgMensagens() {
   el.innerHTML = `<div class="ajuda" style="margin-bottom:14px">Campos que você pode usar: <code>{cliente}</code> primeiro nome, <code>{atendente}</code>, <code>{protocolo}</code>, <code>{setor}</code>. Negrito do WhatsApp: <code>*texto*</code>.</div>
     <div class="cartao"><div class="corpo" style="display:flex;flex-direction:column;gap:16px">
       ${campos.map(([k, t, d]) => `<label class="campo"><span>${t}</span><textarea class="entrada" id="${k}" rows="3">${h(c[k])}</textarea><small>${d}</small></label>`).join('')}
+      <label class="linha-chave"><span class="chave"><input type="checkbox" id="assinar_mensagens" ${c.assinar_mensagens === 'true' ? 'checked' : ''}><span></span></span><span class="txt"><b>Mostrar ao cliente o nome de quem responde</b><p>As mensagens da equipe chegam no WhatsApp com o nome em negrito na primeira linha, por exemplo: <b>*Priscila:*</b> e a mensagem embaixo.</p></span></label>
       <label class="linha-chave"><span class="chave"><input type="checkbox" id="pedir_avaliacao" ${c.pedir_avaliacao === 'true' ? 'checked' : ''}><span></span></span><span class="txt"><b>Pedir avaliação ao finalizar</b></span></label>
       <label class="linha-chave"><span class="chave"><input type="checkbox" id="avisar_equipe" ${c.avisar_equipe === 'true' ? 'checked' : ''}><span></span></span><span class="txt"><b>Avisar a equipe no WhatsApp</b><p>Quando um cliente entra na fila, avisa quem atende o setor (WhatsApp cadastrado em Equipe).</p></span></label>
       <div><button class="btn primario" id="m-salvar">Salvar</button></div>
@@ -1581,6 +1582,7 @@ async function cfgMensagens() {
     const body = {};
     for (const [k] of campos) body[k] = $(`#${k}`).value;
     body.pedir_avaliacao = $('#pedir_avaliacao').checked;
+    body.assinar_mensagens = $('#assinar_mensagens').checked;
     body.avisar_equipe = $('#avisar_equipe').checked;
     try { await api('/config', { method: 'PUT', body }); toast('Mensagens salvas.'); } catch (e) { falhou(e); }
   };

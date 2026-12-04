@@ -1,8 +1,15 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.8.0';
+export const VERSAO = '1.8.1';
 
 export const NOVIDADES = [
+  {
+    versao: '1.8.1',
+    data: '2026-12-04',
+    itens: [
+      'O cliente vê no WhatsApp o nome de quem respondeu (ex.: *Priscila:* na primeira linha). Liga e desliga em Ajustes › Mensagens',
+    ],
+  },
   {
     versao: '1.8.0',
     data: '2026-12-04',

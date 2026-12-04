@@ -27,6 +27,8 @@ export const PADROES = {
   msg_agradece_avaliacao: 'Obrigado pela avaliação, {cliente}! {estrelas}',
   pedir_avaliacao: 'true',
   avisar_equipe: 'true',
+  // o cliente vê no WhatsApp quem respondeu: "*Nome:*" antes da mensagem
+  assinar_mensagens: 'true',
   // identidade visual (Ajustes > Identidade visual)
   marca_cor: '',
   marca_nome: '',
