@@ -1,8 +1,17 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.4.0';
+export const VERSAO = '1.4.1';
 
 export const NOVIDADES = [
+  {
+    versao: '1.4.1',
+    data: '2026-12-04',
+    itens: [
+      'Correção: quando a assistente avisa o cliente que vai transferir, a conversa agora sempre vai para a fila (antes às vezes ficava parada com a IA)',
+      'A assistente não pede mais confirmação ao cliente para transferir: avisou que vai passar, já transfere',
+      'Se a assistente citar o setor na mensagem (ex.: "Departamento Fiscal"), a conversa vai para a fila desse setor',
+    ],
+  },
   {
     versao: '1.4.0',
     data: '2026-12-04',

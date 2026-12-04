@@ -275,10 +275,11 @@ async function rodarAssistente(a, cfg, { textoIA, imagens }) {
       [a.id, resumo, comportamentos(cfg).resumo || !b.resumo, acoes.transferir?.motivo || '', pessoa?.id || null, setorPessoa]
     );
     b = await avisarMudanca(office, a.id);
+    const quem = acoes.transferir?.automatico ? 'Transferido pelo sistema (a assistente avisou o cliente mas não concluiu a transferência)' : 'Transferido pela assistente';
     const destino = pessoa ? `para a fila de ${pessoa.nome}, a pedido do cliente` : b.setor_nome ? `para a fila do setor ${b.setor_nome}` : 'para a fila';
     await gravarMensagem({
       atendimento: b, autor: 'nota', autorNome: cfg.ia_nome || 'Assistente',
-      corpo: `Transferido pela assistente ${destino}.${acoes.transferir?.motivo ? `\nMotivo: ${acoes.transferir.motivo}` : ''}${resumo && comportamentos(cfg).resumo ? `\nResumo: ${resumo}` : ''}`,
+      corpo: `${quem} ${destino}.${acoes.transferir?.motivo ? `\nMotivo: ${acoes.transferir.motivo}` : ''}${resumo && comportamentos(cfg).resumo ? `\nResumo: ${resumo}` : ''}`,
     });
     if (pessoa) await avisarEquipe(b, cfg, 'Cliente pediu para falar com você', pessoa.id).catch(() => {});
     else await avisarEquipe(b, cfg, 'Cliente aguardando atendente').catch(() => {});

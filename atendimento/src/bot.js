@@ -43,7 +43,7 @@ export function ferramentas(cfg, setores, equipe = []) {
     },
     {
       name: 'transferir_para_atendente',
-      description: 'Passa a conversa para uma pessoa da equipe. Chame SEMPRE que o cliente pedir para falar com uma pessoa, quando você não souber responder com segurança ou quando a solicitação precisar de alguém da equipe.',
+      description: 'Passa a conversa para uma pessoa da equipe. Chame SEMPRE que o cliente pedir para falar com uma pessoa, quando você não souber responder com segurança ou quando a solicitação precisar de alguém da equipe. Sem esta chamada a conversa NÃO é transferida: se a sua resposta diz que vai direcionar, encaminhar ou passar o cliente, esta ferramenta tem que ser chamada na mesma resposta, sem pedir confirmação ao cliente.',
       parameters: {
         type: 'object',
         properties: {
@@ -148,7 +148,9 @@ export function montarSistema({ cfg, setores, equipe = [], contato, atendimento,
   if (equipe.length) pedidos.push('Cliente pediu uma PESSOA pelo nome (ex.: "quero falar com a Dayse"): use transferir_para_atendente com o atendente_id dessa pessoa da EQUIPE. A conversa vai para a fila dela. Se houver mais de uma pessoa com nome parecido, pergunte qual antes. Se o nome não estiver na EQUIPE, diga que vai encaminhar ao setor responsável e use o setor_id.');
   pedidos.push('Cliente pediu "um atendente", "uma pessoa" ou "humano" sem dizer quem: transfira para o setor do assunto (setor_id), ou sem setor se ainda não souber.');
   pedidos.push('Quando o cliente pedir a transferência, faça logo: não insista na triagem. No máximo pergunte o nome dele, se ainda não souber, e avise em uma frase para quem está passando.');
-  partes.push('TRANSFERÊNCIA A PEDIDO DO CLIENTE:\n' + pedidos.map((t) => `- ${t}`).join('\n'));
+  pedidos.push('REGRA OBRIGATÓRIA: decidiu transferir (a pedido do cliente ou porque o assunto precisa da equipe), chame transferir_para_atendente NESSA MESMA resposta. Nunca escreva "vou direcionar", "vou encaminhar", "vou transferir", "vou passar" ou "um momento" sem ter chamado a ferramenta. Chame a ferramenta primeiro e só depois escreva o aviso.');
+  pedidos.push('Não peça confirmação ao cliente para transferir (nada de "posso te transferir?" ou "deseja falar com um atendente?"): transfira direto e avise em uma frase.');
+  partes.push('TRANSFERÊNCIA:\n' + pedidos.map((t) => `- ${t}`).join('\n'));
 
   if (c.responder) {
     const base = setores.filter((s) => String(s.conhecimento || '').trim())
@@ -227,8 +229,35 @@ export async function responderCliente({ cfg, setores, equipe = [], contato, ate
     esforco: 'low',
   });
   const texto = paraWhatsApp(resposta);
+  // rede de segurança: a IA avisou que ia transferir mas não chamou a ferramenta
+  if (!acoes.transferir && !acoes.encerrar && prometeuTransferir(texto)) {
+    acoes.transferir = { motivo: 'A assistente avisou o cliente que ia transferir', resumo: '', automatico: true };
+    const s = setorCitado(texto, setores);
+    if (s) acoes.setorId = s;
+  }
   const novoHistorico = [...historico, { role: 'user', content: mensagem }, { role: 'assistant', content: texto }].slice(-20);
   return { resposta: texto, acoes, contexto: { ...ctx, historico: novoHistorico } };
+}
+
+const semAcento = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+// "Vou direcionar sua solicitação...", "Já estou te passando...", "Vou chamar alguém da equipe"
+export function prometeuTransferir(texto) {
+  const t = semAcento(texto);
+  return /\b(vou|irei|vamos|iremos|ja vou)\s+(te\s+|lhe\s+|o\s+senhor\s+|a\s+senhora\s+)?(direcionar|encaminhar|transferir|passar|repassar|chamar)\b/.test(t)
+    || /\b(estou|ja estou|estamos)\s+(te\s+|lhe\s+)?(direcionando|encaminhando|transferindo|passando|repassando)\b/.test(t);
+}
+
+// setor citado na resposta ("...para o Departamento Fiscal") quando só um aparece
+export function setorCitado(texto, setores) {
+  const t = semAcento(texto);
+  const achados = setores.filter((s) => {
+    const nome = semAcento(s.nome).trim();
+    if (!nome) return false;
+    const re = new RegExp(`\\b${nome.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`);
+    return re.test(t);
+  });
+  return achados.length === 1 ? Number(achados[0].id) : null;
 }
 
 function limpar(obj, campos) {

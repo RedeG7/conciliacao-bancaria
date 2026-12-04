@@ -117,3 +117,16 @@ test('acesso por setor e permissões', async () => {
   assert.equal(permissoesEfetivas('gestor', {}).relatorios, true);
   assert.equal(permissoesEfetivas('atendente', {}).relatorios, false);
 });
+
+test('IA prometeu transferir: o sistema percebe e acha o setor citado', async () => {
+  const { prometeuTransferir, setorCitado } = await import('../src/bot.js');
+  for (const x of ['Entendi! Vou direcionar sua solicitação para nossa equipe do Departamento Fiscal, que poderá te ajudar.',
+    'Já estou te passando para um atendente.', 'Vou te transferir para a Dayse.', 'Estou encaminhando você ao setor Pessoal.',
+    'Desculpe, não consegui concluir. Vou chamar alguém da equipe.']) assert.equal(prometeuTransferir(x), true, x);
+  for (const x of ['Quer que eu te transfira para um atendente?', 'Posso te encaminhar para o fiscal, se preferir.', 'O valor da guia está no portal.', 'Seu protocolo é 20261204-0001.'])
+    assert.equal(prometeuTransferir(x), false, x);
+  const setores = [{ id: 1, nome: 'Fiscal' }, { id: 2, nome: 'Pessoal' }, { id: 3, nome: 'Contábil' }];
+  assert.equal(setorCitado('Vou direcionar para o Departamento Fiscal, que poderá ajudar.', setores), 1);
+  assert.equal(setorCitado('Vou passar para o setor contabil.', setores), 3);
+  assert.equal(setorCitado('Vou passar para um atendente.', setores), null);
+});
