@@ -388,3 +388,19 @@ def test_regime_gravado_e_preenchido_nas_notas_antigas(banco_nfse, monkeypatch):
         conn.commit()
     banco.garantir_schema()
     assert banco.notas("esc-a", "10/2026")[0]["reg_ap_ibscbs"] == "3"
+
+
+def test_escritorio_bloqueado_nao_sincroniza_sozinho(banco_nfse, monkeypatch):
+    import auth
+    import financeiro
+    from rpa import core as rpa_core
+    banco = banco_nfse
+    financeiro.garantir_schema()
+    monkeypatch.setattr(rpa_core, "tem_credencial", lambda esc, sis: True)
+    with auth.conectar() as conn:
+        conn.execute("INSERT INTO nfse_sync (escritorio_id, status, iniciado_em, atualizado_em) "
+                     "VALUES ('esc-a', 'CONCLUIDO', now() - interval '1 hour', now() - interval '1 hour')")
+        conn.commit()
+    assert banco.escritorios_para_sincronizar() == ["esc-a"]
+    financeiro.definir_bloqueio("esc-a", True)
+    assert banco.escritorios_para_sincronizar() == []

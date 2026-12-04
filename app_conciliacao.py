@@ -39,6 +39,8 @@ import gerador_danfse
 import obrigacoes
 import tela_obrigacoes
 import tela_nfse_adn
+import financeiro
+import tela_financeiro
 from rpa.nfse_adn import banco as nfse_banco
 import soc_acompanhamento
 import societario
@@ -120,6 +122,7 @@ def _garantir_schema_extra() -> bool:
     societario.garantir_schema()
     soc_acompanhamento.garantir_schema()
     nfse_banco.garantir_schema()
+    financeiro.garantir_schema()
     return True
 
 
@@ -3040,6 +3043,15 @@ def _sidebar_hub(papel_usuario: str) -> None:
                     ativo=tela == "gerenciar_escritorios"):
                 st.session_state["tela"] = "gerenciar_escritorios"
                 st.rerun()
+            if papel_usuario == auth.PAPEL_SUPER_GLOBAL and _nav(
+                    "Financeiro e Bloqueios", "financeiro_admin", ":material/payments:",
+                    ativo=tela == "financeiro_admin"):
+                st.session_state["tela"] = "financeiro_admin"
+                st.rerun()
+            if papel_usuario == auth.PAPEL_ADMIN_ESCRITORIO and _nav(
+                    "Financeiro", "financeiro", ":material/receipt_long:", ativo=tela == "financeiro"):
+                st.session_state["tela"] = "financeiro"
+                st.rerun()
             if _nav("Gerenciar Usuários", "usuarios", ":material/group:", ativo=tela == "gerenciar_usuarios"):
                 st.session_state["tela"] = "gerenciar_usuarios"
                 st.rerun()
@@ -4048,6 +4060,16 @@ if "usuario_logado" not in st.session_state:
     _tela_login()
     st.stop()
 
+# Escritório bloqueado pelo super admin (Financeiro e Bloqueios): os
+# usuários dele só veem o aviso com o WhatsApp de contato e os boletos -
+# conferido a cada interação, então o bloqueio vale na hora.
+if st.session_state.get("papel_usuario") != auth.PAPEL_SUPER_GLOBAL and \
+        financeiro.esta_bloqueado(st.session_state.get("escritorio_id")):
+    _estilo_home()
+    tela_financeiro.render_bloqueado(st.session_state.get("escritorio_id"), st.session_state.get("escritorio_nome", ""),
+                                     st.session_state.get("nome_usuario", ""), _fazer_logout)
+    st.stop()
+
 if st.session_state.get("deve_trocar_senha"):
     _tela_trocar_senha(obrigatoria=True)
     st.stop()
@@ -4059,7 +4081,7 @@ if st.session_state.get("mostrar_trocar_senha"):
 # tela atual também na URL (?tela=...): F5 ou uma sessão nova do Streamlit
 # (reconexão, Hub reiniciado no deploy) voltava sempre pra tela inicial
 _TELAS_URL = {"home", "obrigacoes", "societario", "rpa_fiscal", "rpa_hub", "rpa_nfgo", "calculadora_rtc", "calculadora_rtc_sn", "gerador_danfse", "nfse_adn", "rpa_folha", "admissoes", "conciliacao", "historico", "gerenciar_clientes",
-              "gerenciar_escritorios", "gerenciar_usuarios", "logs_acesso", "integracoes"}
+              "gerenciar_escritorios", "gerenciar_usuarios", "logs_acesso", "integracoes", "financeiro", "financeiro_admin"}
 if "tela" not in st.session_state:
     _tela_url = st.query_params.get("tela", "home")
     st.session_state["tela"] = _tela_url if _tela_url in _TELAS_URL else "home"
@@ -4094,6 +4116,21 @@ if st.session_state.get("tela") == "gerenciar_escritorios":
         st.session_state["tela"] = "home"
     else:
         _tela_gerenciar_escritorios()
+        st.stop()
+
+if st.session_state.get("tela") == "financeiro_admin":
+    if st.session_state.get("papel_usuario") != auth.PAPEL_SUPER_GLOBAL:
+        st.session_state["tela"] = "home"
+    else:
+        tela_financeiro.render_admin(_cabecalho_app, st.session_state.get("usuario_logado"))
+        st.stop()
+
+if st.session_state.get("tela") == "financeiro":
+    if st.session_state.get("papel_usuario") not in (auth.PAPEL_SUPER_GLOBAL, auth.PAPEL_ADMIN_ESCRITORIO):
+        st.session_state["tela"] = "home"
+    else:
+        tela_financeiro.render_financeiro(_cabecalho_app, st.session_state.get("escritorio_id"),
+                                          st.session_state.get("escritorio_nome", ""))
         st.stop()
 
 if st.session_state.get("tela") == "gerenciar_usuarios":
