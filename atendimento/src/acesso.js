@@ -60,7 +60,8 @@ export function podeVer(u, a) {
   if (!a) return false;
   if (a.atendente_id != null && Number(a.atendente_id) === Number(u?.id)) return true;
   const p = perms(u);
-  if (a.grupo && !p.grupos) return false;
+  // grupo fica aberto para toda a equipe: basta a permissão de grupos
+  if (a.grupo) return !!p.grupos;
   if (a.setor_id == null) {
     if (!p.ver_sem_setor) return false;
   } else if (restrito(u) && !p.ver_outros_setores && !u.setores.map(Number).includes(Number(a.setor_id))) {
@@ -78,7 +79,6 @@ export function condicaoSQL(u, params, alias = 'a') {
   const p = perms(u);
   const t = alias;
   const conds = [];
-  if (!p.grupos) conds.push(`NOT ${t}.grupo`);
   const semSetor = !!p.ver_sem_setor;
   const todosSetores = !restrito(u) || !!p.ver_outros_setores;
   if (!(semSetor && todosSetores)) {
@@ -93,7 +93,8 @@ export function condicaoSQL(u, params, alias = 'a') {
   }
   if (!p.ver_outros_atendentes) conds.push(`${t}.atendente_id IS NULL`);
   if (!p.ver_fila) conds.push(`NOT (${t}.atendente_id IS NULL AND ${t}.status IN ('ia', 'fila'))`);
-  if (!conds.length) return null;
+  if (!conds.length) return p.grupos ? null : `NOT ${t}.grupo`;
   params.push(Number(u.id));
-  return `(${t}.atendente_id = $${params.length} OR (${conds.join(' AND ')}))`;
+  const individual = `(${t}.atendente_id = $${params.length} OR (${conds.join(' AND ')}))`;
+  return p.grupos ? `(${t}.grupo OR ${individual})` : `(NOT ${t}.grupo AND ${individual})`;
 }

@@ -24,6 +24,7 @@ export function filtros(office, f = {}, usuario = null) {
   const params = [office, de, ate];
   const cond = [
     'a.office = $1',
+    'NOT a.grupo',
     `a.criado_em >= ($2::date)::timestamp AT TIME ZONE ${TZ_SQL}`,
     `a.criado_em < ($3::date + 1)::timestamp AT TIME ZONE ${TZ_SQL}`,
   ];
@@ -135,12 +136,12 @@ export async function agora(office, usuario = null) {
   const params = [office];
   const soMeusSetores = condicaoSQL(usuario, params, 'atendimentos');
   return um(
-    `SELECT COUNT(*) FILTER (WHERE status = 'ia')::int AS com_ia,
+    `SELECT COUNT(*) FILTER (WHERE status = 'ia' AND NOT grupo)::int AS com_ia,
             COUNT(*) FILTER (WHERE status = 'fila' AND NOT grupo)::int AS na_fila,
-            COUNT(*) FILTER (WHERE status = 'atendimento')::int AS em_atendimento,
+            COUNT(*) FILTER (WHERE status = 'atendimento' AND NOT grupo)::int AS em_atendimento,
             MAX(${min('fila_em', 'NOW()')}) FILTER (WHERE status = 'fila' AND NOT grupo) AS maior_espera,
             COUNT(*) FILTER (WHERE grupo AND status <> 'finalizado')::int AS grupos_abertos,
-            COUNT(*) FILTER (WHERE status = 'finalizado' AND finalizado_em >= date_trunc('day', NOW() AT TIME ZONE ${TZ_SQL}) AT TIME ZONE ${TZ_SQL})::int AS finalizados_hoje
+            COUNT(*) FILTER (WHERE status = 'finalizado' AND NOT grupo AND finalizado_em >= date_trunc('day', NOW() AT TIME ZONE ${TZ_SQL}) AT TIME ZONE ${TZ_SQL})::int AS finalizados_hoje
        FROM atendimentos WHERE office = $1${soMeusSetores ? ` AND ${soMeusSetores}` : ''}`,
     params
   );
@@ -188,7 +189,7 @@ export async function painel(office, periodo = 'hoje', usuario = null, online = 
               AVG(${min('a.assumido_em', 'a.finalizado_em')}) FILTER (WHERE a.finalizado_em >= a.assumido_em) AS tma,
               AVG(a.avaliacao)::float AS csat,
               COUNT(a.avaliacao)::int AS avaliados,
-              (SELECT COUNT(*)::int FROM atendimentos x WHERE x.office = $1 AND x.atendente_id = u.id AND x.status = 'atendimento') AS agora
+              (SELECT COUNT(*)::int FROM atendimentos x WHERE x.office = $1 AND x.atendente_id = u.id AND x.status = 'atendimento' AND NOT x.grupo) AS agora
          FROM usuarios u
          LEFT JOIN atendimentos a ON a.atendente_id = u.id AND ${where}
         WHERE u.office = $1 AND u.ativo
@@ -204,7 +205,7 @@ export async function painel(office, periodo = 'hoje', usuario = null, online = 
                 COUNT(*) FILTER (WHERE m.autor IN ('atendente', 'ia'))::int AS enviadas,
                 COUNT(*) FILTER (WHERE m.autor = 'ia')::int AS pela_ia
            FROM mensagens m JOIN atendimentos a ON a.id = m.atendimento_id
-          WHERE m.office = $1
+          WHERE m.office = $1 AND NOT a.grupo
             AND m.criado_em >= ($2::date)::timestamp AT TIME ZONE ${TZ_SQL}
             AND m.criado_em < ($3::date + 1)::timestamp AT TIME ZONE ${TZ_SQL}${cond ? ` AND ${cond}` : ''}`,
         p

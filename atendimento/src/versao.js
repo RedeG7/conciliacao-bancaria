@@ -1,8 +1,18 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.5.0';
+export const VERSAO = '1.6.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.6.0',
+    data: '2026-12-04',
+    itens: [
+      'Grupos sempre abertos: ficam só na aba 👥 Grupos, sem dono, e não são assumidos, transferidos nem finalizados. Quem tem acesso a grupos responde direto',
+      'Grupos que tinham sido assumidos ou finalizados voltam a ficar abertos na aba Grupos',
+      'Grupos não contam mais em Em atendimento, nos indicadores do Painel nem nos Relatórios',
+      'Nova conversa: ao digitar o nome ou o número, aparecem os contatos já cadastrados para escolher (sem diferenciar acentos). Se o contato já tem conversa aberta, ela é aberta direto',
+    ],
+  },
   {
     versao: '1.5.0',
     data: '2026-12-04',

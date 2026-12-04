@@ -477,7 +477,7 @@ function filtrar(lista) {
   if (E.filtro === 'finalizado') return lista.filter((a) => a.status === 'finalizado');
   if (E.filtro === 'grupos') return lista.filter((a) => a.grupo && a.status !== 'finalizado');
   const individuais = lista.filter((a) => !a.grupo);
-  if (E.filtro === 'meus') return lista.filter((a) => a.atendente_id === meu && a.status !== 'finalizado');
+  if (E.filtro === 'meus') return individuais.filter((a) => a.atendente_id === meu && a.status !== 'finalizado');
   return individuais.filter((a) => a.status === E.filtro);
 }
 
@@ -490,7 +490,7 @@ function desenharLista() {
   const conta = {
     grupos: grupos.length,
     fila: abertos.filter((a) => a.status === 'fila').length,
-    meus: E.lista.filter((a) => a.status !== 'finalizado' && a.atendente_id === E.eu.usuario.id).length,
+    meus: abertos.filter((a) => a.atendente_id === E.eu.usuario.id).length,
     atendimento: abertos.filter((a) => a.status === 'atendimento').length,
     ia: abertos.filter((a) => a.status === 'ia').length,
   };
@@ -509,7 +509,7 @@ function desenharLista() {
     return;
   }
   el.innerHTML = itens.map((a) => {
-    const espera = a.status === 'fila' ? minutosDesde(a.fila_em || a.criado_em) : null;
+    const espera = a.status === 'fila' && !a.grupo ? minutosDesde(a.fila_em || a.criado_em) : null;
     const previa = a.ultima_midia && !a.ultima_mensagem ? `[${a.ultima_midia}]` : (a.ultima_mensagem || '');
     return `<div class="item ${a.id === E.atualId ? 'ativo' : ''}" data-id="${a.id}">
       ${avatar(nomeContato(a))}
@@ -573,9 +573,9 @@ function desenharCabecalhoChat() {
     <div class="info" data-abrir-detalhe role="button" tabindex="0" title="Ver dados do contato e do atendimento"><b>${h(nomeContato(a))}${a.contato_empresa ? ` · <span style="font-weight:500;color:var(--text-2)">${h(a.contato_empresa)}</span>` : ''}</b>
       <small>${a.grupo ? 'Grupo do WhatsApp' : h(telefoneBonito(a.telefone))} · Protocolo ${h(a.protocolo)}${a.conexao_nome ? ` · ${h(a.conexao_nome)}` : ''}</small></div>
     <div class="acoes">
-      ${aberto && a.status !== 'atendimento' ? `<button class="btn primario" data-assumir title="Assumir">${ic('contatos')}<span class="txt">Assumir</span></button>` : ''}
-      ${aberto && pode('transferir') ? `<button class="btn" data-transferir>${ic('transferir')}<span class="txt">Transferir</span></button>` : ''}
-      ${aberto ? (podeFinalizar(a) ? `<button class="btn ok" data-finalizar>${ic('check')}<span class="txt">Finalizar</span></button>` : '') : `<button class="btn" data-reabrir>Reabrir</button>`}
+      ${aberto && !a.grupo && a.status !== 'atendimento' ? `<button class="btn primario" data-assumir title="Assumir">${ic('contatos')}<span class="txt">Assumir</span></button>` : ''}
+      ${aberto && !a.grupo && pode('transferir') ? `<button class="btn" data-transferir>${ic('transferir')}<span class="txt">Transferir</span></button>` : ''}
+      ${aberto ? (!a.grupo && podeFinalizar(a) ? `<button class="btn ok" data-finalizar>${ic('check')}<span class="txt">Finalizar</span></button>` : '') : `<button class="btn" data-reabrir>Reabrir</button>`}
       <button class="btn fantasma icone" data-info title="Dados do atendimento" aria-label="Dados do atendimento">${ic('pontos')}</button>
     </div>`;
   $('[data-voltar]', el).onclick = () => { location.hash = '#/atendimentos'; };
@@ -596,7 +596,7 @@ function desenharFaixa() {
   const el = $('#faixa');
   if (!el || !a) return;
   if (a.status === 'ia') el.innerHTML = `<div class="faixa ia">${ic('ia', 'width="18" height="18"')} A assistente de IA está conversando com o cliente. Se você responder, assume o atendimento.<button class="btn p" data-faixa-assumir>Assumir agora</button></div>`;
-  else if (a.status === 'fila' && a.grupo) el.innerHTML = `<div class="faixa fila">👥 Conversa de grupo · a IA não participa e nada é enviado automaticamente. Aguardando há ${duracao(minutosDesde(a.fila_em || a.criado_em))}<button class="btn p primario" data-faixa-assumir>Assumir</button></div>`;
+  else if (a.grupo && a.status !== 'finalizado') el.innerHTML = '<div class="faixa grupo-aberto">👥 Conversa de grupo · fica sempre aberta para toda a equipe, sem dono. Qualquer pessoa com acesso a grupos pode responder; a IA não participa.</div>';
   else if (a.status === 'fila' && a.atendente_id) el.innerHTML = `<div class="faixa fila">⏱ O cliente pediu para falar com ${a.atendente_id === E.eu.usuario.id ? '<b>você</b>' : `<b>${h(a.atendente_nome || 'um atendente')}</b>`} · aguardando há ${duracao(minutosDesde(a.fila_em || a.criado_em))}${a.assunto ? ` · ${h(a.assunto)}` : ''}<button class="btn p primario" data-faixa-assumir>Assumir</button></div>`;
   else if (a.status === 'fila') el.innerHTML = `<div class="faixa fila">⏱ Aguardando atendente há ${duracao(minutosDesde(a.fila_em || a.criado_em))}${a.assunto ? ` · ${h(a.assunto)}` : ''}<button class="btn p primario" data-faixa-assumir>Assumir</button></div>`;
   else if (a.status === 'finalizado') el.innerHTML = `<div class="faixa fim">${ic('check', 'width="18" height="18"')} Finalizado ${a.finalizado_em ? `em ${new Date(a.finalizado_em).toLocaleString('pt-BR')}` : ''}${a.avaliacao ? ` · Nota do cliente: ${'★'.repeat(a.avaliacao)}` : ''}${a.resolvido_por_ia ? ' · resolvido pela IA' : ''}</div>`;
@@ -880,12 +880,14 @@ function novaConversa(numero = '', nome = '') {
   if (!E.conexoes.length) return toast('Cadastre uma conexão de WhatsApp em Ajustes › Conexões.', true);
   modal({
     titulo: 'Nova conversa',
-    corpo: `<label class="campo"><span>WhatsApp do cliente (com DDD)</span><input class="entrada" id="n-num" value="${h(typeof numero === 'string' ? numero : '')}" placeholder="(62) 99999-9999"></label>
-      <label class="campo"><span>Nome</span><input class="entrada" id="n-nome" value="${h(typeof nome === 'string' ? nome : '')}"></label>
+    corpo: `<div class="ajuda" style="margin:0">Comece a digitar o número ou o nome: os contatos já cadastrados aparecem para escolher.</div>
+      <label class="campo"><span>WhatsApp do cliente (com DDD)</span><input class="entrada" id="n-num" value="${h(typeof numero === 'string' ? numero : '')}" placeholder="(62) 99999-9999"></label>
+      <label class="campo"><span>Nome</span><input class="entrada" id="n-nome" placeholder="Digite o nome ou o número para buscar nos contatos" value="${h(typeof nome === 'string' ? nome : '')}"></label>
       <label class="campo"><span>Enviar pela conexão</span><select class="entrada" id="n-con">${E.conexoes.map((c) => `<option value="${c.id}" ${c.status !== 'conectado' ? 'disabled' : ''}>${h(c.nome)}${c.status !== 'conectado' ? ' (desconectada)' : ''}</option>`).join('')}</select></label>
       ${!conectadas.length ? '<div class="ajuda">Nenhuma conexão está conectada agora.</div>' : ''}`,
     pe: '<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="n-ok">Abrir conversa</button>',
     aoAbrir: (el, fechar) => {
+      sugerirContatos(el, fechar);
       $('#n-ok', el).onclick = async () => {
         try {
           const a = await api('/conversas', { method: 'POST', body: { numero: $('#n-num', el).value, nome: $('#n-nome', el).value, conexaoId: $('#n-con', el).value } });
@@ -894,6 +896,70 @@ function novaConversa(numero = '', nome = '') {
       };
     },
   });
+}
+
+// Ao digitar nome ou número no "Nova conversa", mostra os contatos já
+// cadastrados; escolher um preenche o número e o nome.
+function sugerirContatos(el, fechar) {
+  const num = $('#n-num', el); const nome = $('#n-nome', el);
+  const lista = document.createElement('div');
+  lista.className = 'sug-contatos'; lista.hidden = true; lista.setAttribute('role', 'listbox');
+  let itens = []; let atual = -1; let espera = null; let pedido = 0; let campo = null;
+
+  const esconder = () => { lista.hidden = true; itens = []; atual = -1; };
+  const marcar = (i) => {
+    atual = i;
+    $$('.sug', lista).forEach((b, j) => b.classList.toggle('ativa', j === i));
+    $$('.sug', lista)[i]?.scrollIntoView({ block: 'nearest' });
+  };
+  const escolher = (c) => {
+    if (c.aberto) { fechar(); location.hash = `#/atendimentos/${c.aberto}`; return; }
+    num.value = telefoneBonito(c.telefone);
+    nome.value = c.nome || '';
+    esconder();
+    $('#n-ok', el)?.focus();
+  };
+  const desenhar = () => {
+    if (!itens.length) { esconder(); return; }
+    lista.innerHTML = itens.map((c, i) => `<button type="button" class="sug" data-i="${i}" role="option">
+        ${avatar(c.nome || c.telefone, 'p')}
+        <span class="txt"><b>${h(c.nome || 'Sem nome')}</b><small>${h(telefoneBonito(c.telefone))}${c.empresa ? ` · ${h(c.empresa)}` : ''}</small></span>
+        ${c.aberto ? '<span class="etiqueta fila">conversa aberta</span>' : ''}</button>`).join('');
+    lista.hidden = false;
+    campo.closest('.campo').after(lista);
+    $$('.sug', lista).forEach((b) => {
+      b.onmousedown = (e) => e.preventDefault(); // não tira o foco do campo antes do clique
+      b.onclick = () => escolher(itens[Number(b.dataset.i)]);
+    });
+    marcar(-1);
+  };
+  const buscar = (alvo) => {
+    campo = alvo;
+    clearTimeout(espera);
+    const texto = alvo.value.trim();
+    if (texto.length < 2) { esconder(); return; }
+    espera = setTimeout(async () => {
+      const meu = ++pedido;
+      try {
+        const r = await api(`/contatos/sugestoes?q=${encodeURIComponent(texto)}`);
+        if (meu !== pedido) return; // chegou uma busca mais nova
+        itens = r; desenhar();
+      } catch { esconder(); }
+    }, 220);
+  };
+  for (const alvo of [num, nome]) {
+    alvo.setAttribute('autocomplete', 'off');
+    alvo.addEventListener('input', () => buscar(alvo));
+    alvo.addEventListener('focus', () => { if (alvo.value.trim().length >= 2 && campo !== alvo) buscar(alvo); });
+    alvo.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== num && document.activeElement !== nome) esconder(); }, 150));
+    alvo.addEventListener('keydown', (e) => {
+      if (lista.hidden || !itens.length) return;
+      if (e.key === 'ArrowDown') { e.preventDefault(); marcar((atual + 1) % itens.length); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); marcar((atual - 1 + itens.length) % itens.length); }
+      else if (e.key === 'Enter' && atual >= 0) { e.preventDefault(); escolher(itens[atual]); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); esconder(); }
+    });
+  }
 }
 
 // ------------------------------------------------------------------ painel

@@ -192,6 +192,13 @@ ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS permissoes JSONB NOT NULL DEFAULT 
 -- iniciadas pela equipe nasceram já assumidas, no mesmo instante da abertura.
 ALTER TABLE atendimentos ADD COLUMN IF NOT EXISTS origem TEXT NOT NULL DEFAULT 'cliente';
 UPDATE atendimentos SET origem = 'equipe' WHERE origem = 'cliente' AND assumido_em = criado_em AND fila_em = criado_em;
+
+-- 1.6.0: grupo fica sempre aberto e sem dono (só na aba Grupos)
+UPDATE atendimentos SET status = 'fila', atendente_id = NULL, assumido_em = NULL WHERE grupo AND status IN ('atendimento', 'ia');
+UPDATE atendimentos a SET status = 'fila', atendente_id = NULL, assumido_em = NULL, finalizado_em = NULL
+  WHERE a.grupo AND a.status = 'finalizado'
+    AND a.id = (SELECT MAX(b.id) FROM atendimentos b WHERE b.conexao_id = a.conexao_id AND b.telefone = a.telefone)
+    AND NOT EXISTS (SELECT 1 FROM atendimentos c WHERE c.conexao_id = a.conexao_id AND c.telefone = a.telefone AND c.status <> 'finalizado');
 `;
 
 export async function migrar() {

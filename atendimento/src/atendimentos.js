@@ -315,6 +315,7 @@ async function avisarEquipe(a, cfg, titulo, soPessoaId = null) {
 export async function assumir(office, id, usuario, { cumprimentar = true } = {}) {
   const a = await buscarAtendimento(office, id);
   if (!a) throw new Error('Atendimento não encontrado.');
+  if (a.grupo) throw new Error('Conversas de grupo ficam sempre abertas para toda a equipe: não são assumidas, transferidas nem finalizadas.');
   if (a.status === 'finalizado') throw new Error('Este atendimento já foi finalizado. Use Reabrir.');
   await q(
     `UPDATE atendimentos SET status = 'atendimento', atendente_id = $2, assumido_em = COALESCE(assumido_em, NOW()),
@@ -337,8 +338,8 @@ export async function assumir(office, id, usuario, { cumprimentar = true } = {})
 export async function responder(office, id, usuario, texto) {
   let a = await buscarAtendimento(office, id);
   if (!a) throw new Error('Atendimento não encontrado.');
-  // responder já assume (sem a mensagem de apresentação)
-  if (a.status !== 'atendimento' || !a.atendente_id) a = await assumir(office, id, usuario, { cumprimentar: false });
+  // responder já assume (sem a mensagem de apresentação); grupo continua sem dono
+  if (!a.grupo && (a.status !== 'atendimento' || !a.atendente_id)) a = await assumir(office, id, usuario, { cumprimentar: false });
   const m = await enviarAoCliente(a, texto, { autor: 'atendente', autorId: usuario.id, autorNome: usuario.nome });
   await q('UPDATE atendimentos SET primeira_resposta_em = COALESCE(primeira_resposta_em, NOW()), nao_lidas = 0 WHERE id = $1', [id]);
   await avisarMudanca(office, id);
@@ -348,7 +349,7 @@ export async function responder(office, id, usuario, texto) {
 export async function responderMidia(office, id, usuario, arquivo, legenda) {
   let a = await buscarAtendimento(office, id);
   if (!a) throw new Error('Atendimento não encontrado.');
-  if (a.status !== 'atendimento' || !a.atendente_id) a = await assumir(office, id, usuario, { cumprimentar: false });
+  if (!a.grupo && (a.status !== 'atendimento' || !a.atendente_id)) a = await assumir(office, id, usuario, { cumprimentar: false });
   const r = await whatsapp.enviarMidia(a.conexao_id, a.telefone, arquivo, legenda);
   const m = await gravarMensagem({
     atendimento: a, autor: 'atendente', autorId: usuario.id, autorNome: usuario.nome,
@@ -368,6 +369,7 @@ export async function nota(office, id, usuario, texto) {
 export async function transferir(office, id, usuario, { setorId = null, atendenteId = null, motivo = '' }) {
   const a = await buscarAtendimento(office, id);
   if (!a) throw new Error('Atendimento não encontrado.');
+  if (a.grupo) throw new Error('Conversas de grupo ficam sempre abertas para toda a equipe: não são assumidas, transferidas nem finalizadas.');
   if (setorId) {
     const s = await um('SELECT id FROM setores WHERE office = $1 AND id = $2', [office, setorId]);
     if (!s) throw new Error('Setor não encontrado.');
@@ -394,6 +396,7 @@ export async function finalizar(office, id, { usuario = null, porIA = false, env
   const a = await buscarAtendimento(office, id);
   if (!a) throw new Error('Atendimento não encontrado.');
   if (a.status === 'finalizado') return a;
+  if (a.grupo) throw new Error('Conversas de grupo ficam sempre abertas para toda a equipe: não são assumidas, transferidas nem finalizadas.');
   const cfg = await lerConfig(office);
   const pedir = enviarMensagem && !a.grupo && ligado(cfg.pedir_avaliacao);
   await q(
@@ -417,7 +420,8 @@ export async function reabrir(office, id, usuario) {
   if (!a) throw new Error('Atendimento não encontrado.');
   const outro = await um(`SELECT protocolo FROM atendimentos WHERE conexao_id = $1 AND telefone = $2 AND status <> 'finalizado' AND id <> $3`, [a.conexao_id, a.telefone, id]);
   if (outro) throw new Error(`Este contato já tem o atendimento ${outro.protocolo} aberto.`);
-  await q(`UPDATE atendimentos SET status = 'atendimento', atendente_id = $2, finalizado_em = NULL, avaliacao_pedida_em = NULL WHERE id = $1`, [id, usuario.id]);
+  if (a.grupo) await q(`UPDATE atendimentos SET status = 'fila', atendente_id = NULL, finalizado_em = NULL, avaliacao_pedida_em = NULL WHERE id = $1`, [id]);
+  else await q(`UPDATE atendimentos SET status = 'atendimento', atendente_id = $2, finalizado_em = NULL, avaliacao_pedida_em = NULL WHERE id = $1`, [id, usuario.id]);
   const b = await avisarMudanca(office, id);
   await gravarMensagem({ atendimento: b, autor: 'nota', autorId: usuario.id, autorNome: usuario.nome, corpo: `Reaberto por ${usuario.nome}.` });
   return b;

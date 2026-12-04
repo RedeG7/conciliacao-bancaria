@@ -221,6 +221,24 @@ api.post('/conversas', exigirPermissao('iniciar'), r(async (req, res) => {
 }));
 
 // ------------------------------------------------ contatos
+// sugestões no "Nova conversa": busca por nome, empresa ou número (sem grupos)
+api.get('/contatos/sugestoes', exigirPermissao('iniciar'), r(async (req, res) => {
+  const texto = String(req.query.q || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const digitos = texto.replace(/\D/g, '');
+  if (texto.length < 2) return res.json([]);
+  res.json(await todos(
+    `SELECT c.id, c.nome, c.empresa, c.telefone,
+            (SELECT a.id FROM atendimentos a WHERE a.contato_id = c.id AND a.status <> 'finalizado' LIMIT 1) AS aberto
+       FROM contatos c
+      WHERE c.office = $1 AND c.telefone !~ '@'
+        AND (translate(lower(COALESCE(c.nome, '')), 'áàâãäéèêëíìîïóòôõöúùûüç', 'aaaaaeeeeiiiiooooouuuuc') LIKE $2 OR translate(lower(COALESCE(c.empresa, '')), 'áàâãäéèêëíìîïóòôõöúùûüç', 'aaaaaeeeeiiiiooooouuuuc') LIKE $2
+             OR ($3 <> '' AND c.telefone LIKE '%' || $3 || '%'))
+      ORDER BY (translate(lower(COALESCE(c.nome, '')), 'áàâãäéèêëíìîïóòôõöúùûüç', 'aaaaaeeeeiiiiooooouuuuc') LIKE $4) DESC,
+               (SELECT MAX(criado_em) FROM atendimentos a WHERE a.contato_id = c.id) DESC NULLS LAST, c.nome
+      LIMIT 8`,
+    [req.office, `%${texto}%`, digitos.length >= 3 ? digitos : '', `${texto}%`]
+  ));
+}));
 api.get('/contatos', exigirPermissao('contatos'), r(async (req, res) => {
   const busca = `%${String(req.query.busca || '').toLowerCase()}%`;
   res.json(await todos(

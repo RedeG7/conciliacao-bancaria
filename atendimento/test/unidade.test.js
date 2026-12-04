@@ -111,7 +111,10 @@ test('acesso por setor e permissões', async () => {
   // SQL com o mesmo critério
   assert.equal(condicaoSQL(livre, ['x']), null);
   const p = ['x'];
-  assert.equal(condicaoSQL(fiscal, p), '(a.atendente_id = $3 OR ((a.setor_id = ANY($2::int[]))))');
+  assert.equal(condicaoSQL(fiscal, p), '(a.grupo OR (a.atendente_id = $3 OR ((a.setor_id = ANY($2::int[])))))');
+  // grupo: aberto para quem tem a permissão, de qualquer setor e sem dono
+  assert.equal(podeVer(fiscal, { setor_id: 11, atendente_id: null, status: 'fila', grupo: true }), true);
+  assert.equal(condicaoSQL(semGrupo, ['x']), 'NOT a.grupo');
   assert.deepEqual(p, ['x', [10], 2]);
   assert.ok(condicaoSQL(soMeus, ['x']).includes("a.atendente_id IS NULL AND NOT (a.atendente_id IS NULL AND a.status IN ('ia', 'fila'))"));
   assert.equal(permissoesEfetivas('gestor', {}).relatorios, true);

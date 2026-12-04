@@ -460,3 +460,16 @@ h2.secao small { font-size: 12.5px; font-weight: 500; color: var(--text-3); marg
   .kpi-i .val { font-size: 21px; }
   .rosca svg { width: 130px; height: 130px; }
 }
+
+/* ---------- sugestões de contato no Nova conversa (1.5.1) ---------- */
+.sug-contatos { flex: none; margin-top: -8px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); max-height: 260px; overflow: auto; padding: 4px; display: flex; flex-direction: column; gap: 2px; }
+.sug-contatos[hidden] { display: none; }
+.sug-contatos .sug { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: 9px; background: transparent; color: var(--text); text-align: left; cursor: pointer; font: inherit; }
+.sug-contatos .sug:hover, .sug-contatos .sug.ativa { background: var(--accent-soft, var(--surface-3)); }
+.sug-contatos .sug .txt { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.sug-contatos .sug .txt b { font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sug-contatos .sug .txt small { font-size: 12px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sug-contatos .etiqueta { flex: none; }
+
+/* 1.6.0: faixa do grupo sempre aberto */
+.faixa.grupo-aberto { background: color-mix(in srgb, #0891b2 12%, var(--surface)); color: var(--text-2); }
