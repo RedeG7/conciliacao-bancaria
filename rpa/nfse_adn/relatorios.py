@@ -86,11 +86,12 @@ def montar_excel(notas: list[dict], empresas: dict, competencia: str) -> bytes:
     aba(wb.active, "Notas",
         ["Código", "Empresa", "CNPJ", "Tipo", "Número", "Emissão", "Competência", "Prestador", "CNPJ/CPF prestador",
          "Tomador", "CNPJ/CPF tomador", "cTribNac", "Serviço (lista nacional)", "NBS", "Descrição do serviço",
-         "Valor do serviço", "ISS", "Regime do prestador", "Município", "Situação", "Eventos", "Alerta NBS", "Chave de acesso"],
+         "Valor do serviço", "ISS", "IR retido", "INSS retido", "Regime do prestador", "Município", "Situação", "Eventos", "Alerta NBS", "Chave de acesso"],
         [[*nome_emp(n["cnpj_empresa"]), n["cnpj_empresa"], PAPEL_PASTA.get(n["papel"], n["papel"]).title(),
           n["numero"], (n["dh_emissao"] or "")[:10], competencia, n["prestador_nome"], n["prestador_doc"],
           n["tomador_nome"], n["tomador_doc"], n["ctribnac"], leitura.descricao_ctribnac(n["ctribnac"]), n["nbs"],
-          n["descricao"], float(n["valor_servico"] or 0), float(n["valor_iss"] or 0), leitura.regime(n),
+          n["descricao"], float(n["valor_servico"] or 0), float(n["valor_iss"] or 0),
+          float(n.get("valor_ir") or 0), float(n.get("valor_inss") or 0), leitura.regime(n),
           n["municipio"], SITUACAO_ROTULO.get(n["situacao"], n["situacao"]), n["eventos"] or None,
           leitura.alerta_nbs(n) or None, n["chave"]] for n in notas])
 

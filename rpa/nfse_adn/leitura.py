@@ -124,6 +124,10 @@ def ler_nfse(xml: bytes, cnpj_empresa: str = "") -> dict:
         "descricao": _texto(cserv, "xDescServ"),
         "valor_servico": _numero(_texto(dps, "valores", "vServPrest", "vServ")) or _numero(_texto(inf, "valores", "vLiq")),
         "valor_iss": _numero(_texto(inf, "valores", "vISSQN")),
+        # retenções federais da DPS (valores/trib/tribFed): IRRF e CP (INSS).
+        # Sem a tag = sem retenção (0, não None: None marca nota antiga a reler)
+        "valor_ir": _numero(_texto(dps, "valores", "trib", "tribFed", "vRetIRRF")) or 0.0,
+        "valor_inss": _numero(_texto(dps, "valores", "trib", "tribFed", "vRetCP")) or 0.0,
         "op_simples": _texto(prest, "regTrib", "opSimpNac"),
         "reg_ap_ibscbs": _texto(prest, "regTrib", "regApIBSCBSSN"),
         "reg_especial": _texto(prest, "regTrib", "regEspTrib"),

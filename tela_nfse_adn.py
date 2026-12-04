@@ -15,6 +15,21 @@ import streamlit as st
 from rpa import core as rpa_core
 from rpa.nfse_adn import banco, leitura, relatorios
 
+# Versão do app, mostrada na tela. A cada atualização: suba VERSAO e
+# acrescente a entrada no topo de NOVIDADES (o teste confere que batem).
+VERSAO = "1.1"
+NOVIDADES = [
+    ("1.1", "04/12/2026", [
+        "Colunas IR e INSS na lista de notas e no Excel: valor retido de IRRF e de INSS (contribuição "
+        "previdenciária) da nota, ao lado do ISS. As notas já baixadas também mostram.",
+        "Número da versão e novidades na tela do app.",
+    ]),
+    ("1.0", "01/12/2026", [
+        "Download das NFS-e emitidas e recebidas no ADN com o certificado A1 do escritório, sincronização "
+        "automática a cada 15 minutos, ZIP (XML + PDF) e Excel de totais.",
+    ]),
+]
+
 SITUACAO_ICONE = {"NORMAL": "", "CANCELADA": "❌ Cancelada", "SUBSTITUIDA": "🔁 Substituída"}
 
 
@@ -233,6 +248,7 @@ def _bloco_notas(escritorio_id: str, empresas: list[dict]) -> None:
         "Prestador": n["prestador_nome"], "Regime (prestador)": leitura.regime(n), "Tomador": n["tomador_nome"],
         "cTribNac": n["ctribnac"], "NBS": n["nbs"],
         "Valor": _moeda(n["valor_servico"]), "ISS": _moeda(n["valor_iss"]),
+        "IR": _moeda(n["valor_ir"]), "INSS": _moeda(n["valor_inss"]),
         "Situação": SITUACAO_ICONE.get(n["situacao"], n["situacao"]) or "Normal",
         "Alerta NBS": leitura.alerta_nbs(n), "PDF": "✅" if n["tem_pdf"] else "—",
     } for n in lista], use_container_width=True, hide_index=True)
@@ -242,6 +258,9 @@ def render(cabecalho: Callable, pai: tuple, escritorio_id: str, usuario: str) ->
     cabecalho("🧾", "NFS-e Nacional (ADN)",
               "Notas de serviço emitidas e recebidas das empresas, baixadas do Ambiente de Dados Nacional.",
               pai=pai)
+    with st.expander(f"Versão {VERSAO} — novidades"):
+        for versao, data, itens in NOVIDADES:
+            st.markdown(f"**{versao}** · {data}\n" + "\n".join(f"- {i}" for i in itens))
     banco.garantir_schema()
     tem_cert = _bloco_certificado(escritorio_id, usuario)
     st.divider()

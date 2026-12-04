@@ -110,23 +110,31 @@ def garantir_schema() -> None:
         # regApIBSCBSSN do prestador (SN Normal x SN Híbrido); NULL = nota
         # gravada antes da coluna existir, preenchida a partir do XML abaixo
         conn.execute("ALTER TABLE nfse_docs ADD COLUMN IF NOT EXISTS reg_ap_ibscbs TEXT")
+        # IR (vRetIRRF) e INSS (vRetCP) retidos; NULL = nota gravada antes
+        # das colunas existirem, preenchida a partir do XML abaixo
+        conn.execute("ALTER TABLE nfse_docs ADD COLUMN IF NOT EXISTS valor_ir NUMERIC")
+        conn.execute("ALTER TABLE nfse_docs ADD COLUMN IF NOT EXISTS valor_inss NUMERIC")
         conn.commit()
-    _preencher_regime_antigas()
+    _preencher_antigas()
 
 
-def _preencher_regime_antigas(lote: int = 2000) -> None:
-    """Notas baixadas antes da coluna reg_ap_ibscbs: lê do XML guardado."""
+def _preencher_antigas(lote: int = 2000) -> None:
+    """Notas baixadas antes das colunas reg_ap_ibscbs, valor_ir e
+    valor_inss: lê do XML guardado."""
     with auth.conectar() as conn:
         linhas = conn.execute(
-            "SELECT escritorio_id, cnpj_empresa, chave, xml FROM nfse_docs WHERE reg_ap_ibscbs IS NULL LIMIT %s",
+            "SELECT escritorio_id, cnpj_empresa, chave, xml FROM nfse_docs "
+            "WHERE reg_ap_ibscbs IS NULL OR valor_ir IS NULL OR valor_inss IS NULL LIMIT %s",
             (lote,)).fetchall()
         for l in linhas:
             try:
-                valor = leitura.ler_nfse(bytes(l["xml"]), l["cnpj_empresa"])["reg_ap_ibscbs"]
+                n = leitura.ler_nfse(bytes(l["xml"]), l["cnpj_empresa"])
             except Exception:
-                valor = ""
-            conn.execute("UPDATE nfse_docs SET reg_ap_ibscbs = %s WHERE escritorio_id = %s AND cnpj_empresa = %s "
-                         "AND chave = %s", (valor, l["escritorio_id"], l["cnpj_empresa"], l["chave"]))
+                n = {"reg_ap_ibscbs": "", "valor_ir": 0, "valor_inss": 0}
+            conn.execute("UPDATE nfse_docs SET reg_ap_ibscbs = %s, valor_ir = %s, valor_inss = %s "
+                         "WHERE escritorio_id = %s AND cnpj_empresa = %s AND chave = %s",
+                         (n["reg_ap_ibscbs"], n["valor_ir"], n["valor_inss"],
+                          l["escritorio_id"], l["cnpj_empresa"], l["chave"]))
         conn.commit()
 
 
@@ -210,8 +218,8 @@ def _gravar_nota(conn, escritorio_id: str, cnpj: str, nsu: int, xml: bytes) -> s
     conn.execute("""
         INSERT INTO nfse_docs (escritorio_id, cnpj_empresa, chave, nsu, papel, competencia, dh_emissao, numero,
             prestador_doc, prestador_nome, tomador_doc, tomador_nome, ctribnac, nbs, descricao,
-            valor_servico, valor_iss, op_simples, reg_especial, municipio, xml, reg_ap_ibscbs)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            valor_servico, valor_iss, op_simples, reg_especial, municipio, xml, reg_ap_ibscbs, valor_ir, valor_inss)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (escritorio_id, cnpj_empresa, chave) DO UPDATE SET
             nsu = EXCLUDED.nsu, papel = EXCLUDED.papel, competencia = EXCLUDED.competencia,
             dh_emissao = EXCLUDED.dh_emissao, numero = EXCLUDED.numero,
@@ -220,12 +228,12 @@ def _gravar_nota(conn, escritorio_id: str, cnpj: str, nsu: int, xml: bytes) -> s
             ctribnac = EXCLUDED.ctribnac, nbs = EXCLUDED.nbs, descricao = EXCLUDED.descricao,
             valor_servico = EXCLUDED.valor_servico, valor_iss = EXCLUDED.valor_iss,
             op_simples = EXCLUDED.op_simples, reg_especial = EXCLUDED.reg_especial,
-            reg_ap_ibscbs = EXCLUDED.reg_ap_ibscbs,
+            reg_ap_ibscbs = EXCLUDED.reg_ap_ibscbs, valor_ir = EXCLUDED.valor_ir, valor_inss = EXCLUDED.valor_inss,
             municipio = EXCLUDED.municipio, xml = EXCLUDED.xml, pdf = NULL, atualizado_em = now()
     """, (escritorio_id, cnpj, n["chave"], nsu, n["papel"], n["competencia"], n["dh_emissao"], n["numero"],
           n["prestador_doc"], n["prestador_nome"], n["tomador_doc"], n["tomador_nome"], n["ctribnac"],
           n["nbs"], n["descricao"], n["valor_servico"], n["valor_iss"], n["op_simples"], n["reg_especial"],
-          n["municipio"], xml, n["reg_ap_ibscbs"]))
+          n["municipio"], xml, n["reg_ap_ibscbs"], n["valor_ir"], n["valor_inss"]))
     return n["chave"]
 
 
@@ -447,7 +455,8 @@ def iniciar_sincronizacao(escritorio_id: str, usuario: str, cnpjs: Optional[list
 # ---------------------------------------------------------------------------
 
 _COLUNAS = ("cnpj_empresa, chave, nsu, papel, competencia, dh_emissao, numero, prestador_doc, prestador_nome, "
-            "tomador_doc, tomador_nome, ctribnac, nbs, descricao, valor_servico, valor_iss, op_simples, "
+            "tomador_doc, tomador_nome, ctribnac, nbs, descricao, valor_servico, valor_iss, "
+            "COALESCE(valor_ir, 0) AS valor_ir, COALESCE(valor_inss, 0) AS valor_inss, op_simples, "
             "reg_especial, COALESCE(reg_ap_ibscbs, '') AS reg_ap_ibscbs, municipio, situacao, eventos, "
             "(pdf IS NOT NULL) AS tem_pdf")
 

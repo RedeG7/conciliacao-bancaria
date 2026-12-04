@@ -404,3 +404,51 @@ def test_escritorio_bloqueado_nao_sincroniza_sozinho(banco_nfse, monkeypatch):
     assert banco.escritorios_para_sincronizar() == ["esc-a"]
     financeiro.definir_bloqueio("esc-a", True)
     assert banco.escritorios_para_sincronizar() == []
+
+
+# ---------------------------------------------------------------------------
+# IR e INSS retidos (1.1)
+# ---------------------------------------------------------------------------
+
+_TRIB_FED = (b"<valores><vServPrest><vServ>1500.00</vServ></vServPrest>"
+             b"<trib><tribFed><vRetCP>165.00</vRetCP><vRetIRRF>22.50</vRetIRRF></tribFed></trib></valores>")
+
+
+def _nfse_com_retencao() -> bytes:
+    return _nfse(CH1, "1", EMPRESA, OUTRA).replace(
+        b"<valores><vServPrest><vServ>1500.00</vServ></vServPrest></valores>", _TRIB_FED)
+
+
+def test_ler_ir_e_inss_retidos():
+    n = leitura.ler_nfse(_nfse_com_retencao(), EMPRESA)
+    assert n["valor_ir"] == 22.5 and n["valor_inss"] == 165.0
+    sem = leitura.ler_nfse(_nfse(CH2, "2", EMPRESA, OUTRA), EMPRESA)
+    assert sem["valor_ir"] == 0.0 and sem["valor_inss"] == 0.0
+
+
+def test_versao_e_novidades_batem():
+    import tela_nfse_adn as t
+    assert t.NOVIDADES[0][0] == t.VERSAO
+    versoes = [tuple(int(x) for x in v.split(".")) for v, _, _ in t.NOVIDADES]
+    assert versoes == sorted(versoes, reverse=True)
+
+
+def test_ir_e_inss_gravados_e_preenchidos_nas_notas_antigas(banco_nfse, monkeypatch):
+    import auth
+    banco = banco_nfse
+    cli, _ = _cliente_fake(monkeypatch, {1: (200, {"LoteDFe": [_item(1, CH1, "NFSE", _nfse_com_retencao())]})})
+    banco.salvar_empresas("esc-a", [{"cnpj": EMPRESA, "codigo": "21"}])
+    banco.sincronizar_empresa(cli, "esc-a", EMPRESA, lambda _: None)
+    n = banco.notas("esc-a", "10/2026")[0]
+    assert float(n["valor_ir"]) == 22.5 and float(n["valor_inss"]) == 165.0
+    with auth.conectar() as conn:  # nota gravada antes das colunas existirem
+        conn.execute("UPDATE nfse_docs SET valor_ir = NULL, valor_inss = NULL")
+        conn.commit()
+    banco.garantir_schema()
+    n = banco.notas("esc-a", "10/2026")[0]
+    assert float(n["valor_ir"]) == 22.5 and float(n["valor_inss"]) == 165.0
+    from openpyxl import load_workbook
+    ws = load_workbook(io.BytesIO(relatorios.montar_excel([n], {EMPRESA: {"codigo": "21"}}, "10/2026"))).active
+    cab = [c.value for c in ws[1]]
+    assert ws.cell(2, cab.index("IR retido") + 1).value == 22.5
+    assert ws.cell(2, cab.index("INSS retido") + 1).value == 165.0
