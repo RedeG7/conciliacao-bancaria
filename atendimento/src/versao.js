@@ -1,8 +1,15 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.7.3';
+export const VERSAO = '1.7.4';
 
 export const NOVIDADES = [
+  {
+    versao: '1.7.4',
+    data: '2026-12-04',
+    itens: [
+      'Novo som de notificação quando chega mensagem de cliente',
+    ],
+  },
   {
     versao: '1.7.3',
     data: '2026-12-04',

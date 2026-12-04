@@ -390,16 +390,29 @@ function aoChegarMensagem(m) {
   if (m.autor === 'cliente') avisarNova(m);
 }
 
-function avisarNova(m) {
-  const a = E.lista.find((x) => x.id === m.atendimento_id);
-  if (a && a.atendente_id && a.atendente_id !== E.eu.usuario.id) return; // de outro atendente
-  if (document.hasFocus() && E.detalhe?.atendimento?.id === m.atendimento_id) return;
+// som de mensagem nova (public/sons/notificacao.mp3); se o navegador bloquear, um bipe curto
+let somAviso = null;
+function tocarAviso() {
+  try {
+    if (!somAviso) { somAviso = new Audio('/sons/notificacao.mp3'); somAviso.volume = 0.7; }
+    somAviso.currentTime = 0;
+    somAviso.play().catch(bipe);
+  } catch { bipe(); }
+}
+function bipe() {
   try {
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
     const o = ctx.createOscillator(); const g = ctx.createGain();
     o.connect(g); g.connect(ctx.destination); o.frequency.value = 880; g.gain.value = 0.05;
     o.start(); o.stop(ctx.currentTime + 0.12);
   } catch { /* sem som */ }
+}
+
+function avisarNova(m) {
+  const a = E.lista.find((x) => x.id === m.atendimento_id);
+  if (a && a.atendente_id && a.atendente_id !== E.eu.usuario.id) return; // de outro atendente
+  if (document.hasFocus() && E.detalhe?.atendimento?.id === m.atendimento_id) return;
+  tocarAviso();
   if ('Notification' in window && Notification.permission === 'granted' && !document.hasFocus()) {
     const n = new Notification(a ? nomeContato(a) : 'Nova mensagem', { body: m.corpo || 'Arquivo', tag: `at-${m.atendimento_id}` });
     n.onclick = () => { window.focus(); location.hash = `#/atendimentos/${m.atendimento_id}`; };
