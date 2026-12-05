@@ -1,8 +1,15 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.8.1';
+export const VERSAO = '1.8.2';
 
 export const NOVIDADES = [
+  {
+    versao: '1.8.2',
+    data: '2026-12-04',
+    itens: [
+      'Quando alguém está atendendo um cliente, as outras pessoas não entram na conversa: não assumem, não respondem e não abrem outra conversa com ele. Para entrar, o atendimento precisa ser transferido',
+    ],
+  },
   {
     versao: '1.8.1',
     data: '2026-12-04',

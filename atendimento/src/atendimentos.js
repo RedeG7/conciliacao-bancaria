@@ -317,9 +317,15 @@ async function avisarEquipe(a, cfg, titulo, soPessoaId = null) {
 // ---------------------------------------------------------------------------
 // Ações do atendente
 // ---------------------------------------------------------------------------
+// conversa em andamento com outra pessoa: ninguém mais entra, só por transferência
+export const comOutro = (a, usuario) => !!a && !a.grupo && a.status === 'atendimento' && a.atendente_id != null && a.atendente_id !== usuario?.id;
+const avisoComOutro = (a) => `${a.atendente_nome || 'Outra pessoa'} está atendendo este cliente. Para entrar na conversa, peça que transfira o atendimento para você (ou use Transferir, se tiver permissão).`;
+function travar(a, usuario) { if (comOutro(a, usuario)) throw new Error(avisoComOutro(a)); }
+
 export async function assumir(office, id, usuario, { cumprimentar = true } = {}) {
   const a = await buscarAtendimento(office, id);
   if (!a) throw new Error('Atendimento não encontrado.');
+  travar(a, usuario);
   if (a.grupo) throw new Error('Conversas de grupo ficam sempre abertas para toda a equipe: não são assumidas, transferidas nem finalizadas.');
   if (a.status === 'finalizado') throw new Error('Este atendimento já foi finalizado. Use Reabrir.');
   await q(
@@ -350,6 +356,7 @@ async function assinatura(office, usuario) {
 export async function responder(office, id, usuario, texto) {
   let a = await buscarAtendimento(office, id);
   if (!a) throw new Error('Atendimento não encontrado.');
+  travar(a, usuario);
   // responder já assume (sem a mensagem de apresentação); grupo continua sem dono
   if (!a.grupo && (a.status !== 'atendimento' || !a.atendente_id)) a = await assumir(office, id, usuario, { cumprimentar: false });
   const assinado = await assinatura(office, usuario);
@@ -362,6 +369,7 @@ export async function responder(office, id, usuario, texto) {
 export async function responderMidia(office, id, usuario, arquivo, legenda) {
   let a = await buscarAtendimento(office, id);
   if (!a) throw new Error('Atendimento não encontrado.');
+  travar(a, usuario);
   if (!a.grupo && (a.status !== 'atendimento' || !a.atendente_id)) a = await assumir(office, id, usuario, { cumprimentar: false });
   const assinado = await assinatura(office, usuario);
   const r = await whatsapp.enviarMidia(a.conexao_id, a.telefone, arquivo, assinado ? (legenda ? `${assinado}\n${legenda}` : assinado.replace(/:\*$/, '*')) : legenda);
@@ -455,6 +463,13 @@ export async function iniciarConversa(office, usuario, { conexaoId, numero, nome
   if (digitos.length < 12) throw new Error('Informe o número com DDD.');
   const contato = await garantirContato(office, digitos, nome);
   if (nome && !contato.nome) await q('UPDATE contatos SET nome = $2 WHERE id = $1', [contato.id, nome]);
+  // o cliente já está conversando com outra pessoa (em qualquer conexão): não abre outra conversa por cima
+  const ocupado = await um(
+    `SELECT a.atendente_id, a.status, a.grupo, u.nome AS atendente_nome FROM atendimentos a LEFT JOIN usuarios u ON u.id = a.atendente_id
+      WHERE a.office = $1 AND a.telefone = $2 AND a.status = 'atendimento' AND NOT a.grupo AND a.atendente_id IS NOT NULL AND a.atendente_id <> $3 LIMIT 1`,
+    [office, digitos, usuario.id]
+  );
+  if (ocupado) throw new Error(avisoComOutro(ocupado));
   const aberto = await um(`SELECT id FROM atendimentos WHERE conexao_id = $1 AND telefone = $2 AND status <> 'finalizado'`, [conexao.id, digitos]);
   if (aberto) return buscarAtendimento(office, aberto.id);
   const a = await um(

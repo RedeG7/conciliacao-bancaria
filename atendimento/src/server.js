@@ -229,7 +229,9 @@ api.get('/contatos/sugestoes', exigirPermissao('iniciar'), r(async (req, res) =>
   if (texto.length < 2) return res.json([]);
   res.json(await todos(
     `SELECT c.id, c.nome, c.empresa, c.telefone,
-            (SELECT a.id FROM atendimentos a WHERE a.contato_id = c.id AND a.status <> 'finalizado' LIMIT 1) AS aberto
+            (SELECT a.id FROM atendimentos a WHERE a.contato_id = c.id AND a.status <> 'finalizado' LIMIT 1) AS aberto,
+            (SELECT u.nome FROM atendimentos a JOIN usuarios u ON u.id = a.atendente_id
+              WHERE a.contato_id = c.id AND a.status = 'atendimento' AND NOT a.grupo AND a.atendente_id <> $5 LIMIT 1) AS com_outro
        FROM contatos c
       WHERE c.office = $1 AND c.telefone !~ '@'
         AND (translate(lower(COALESCE(c.nome, '')), 'áàâãäéèêëíìîïóòôõöúùûüç', 'aaaaaeeeeiiiiooooouuuuc') LIKE $2 OR translate(lower(COALESCE(c.empresa, '')), 'áàâãäéèêëíìîïóòôõöúùûüç', 'aaaaaeeeeiiiiooooouuuuc') LIKE $2
@@ -237,7 +239,7 @@ api.get('/contatos/sugestoes', exigirPermissao('iniciar'), r(async (req, res) =>
       ORDER BY (translate(lower(COALESCE(c.nome, '')), 'áàâãäéèêëíìîïóòôõöúùûüç', 'aaaaaeeeeiiiiooooouuuuc') LIKE $4) DESC,
                (SELECT MAX(criado_em) FROM atendimentos a WHERE a.contato_id = c.id) DESC NULLS LAST, c.nome
       LIMIT 8`,
-    [req.office, `%${texto}%`, digitos.length >= 3 ? digitos : '', `${texto}%`]
+    [req.office, `%${texto}%`, digitos.length >= 3 ? digitos : '', `${texto}%`, req.usuario.id]
   ));
 }));
 api.get('/contatos', exigirPermissao('contatos'), r(async (req, res) => {

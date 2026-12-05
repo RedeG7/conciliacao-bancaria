@@ -614,10 +614,17 @@ function desenharFaixa() {
   else if (a.grupo && a.status !== 'finalizado') el.innerHTML = '<div class="faixa grupo-aberto">👥 Conversa de grupo · fica sempre aberta para toda a equipe, sem dono. Qualquer pessoa com acesso a grupos pode responder; a IA não participa.</div>';
   else if (a.status === 'fila' && a.atendente_id) el.innerHTML = `<div class="faixa fila">⏱ O cliente pediu para falar com ${a.atendente_id === E.eu.usuario.id ? '<b>você</b>' : `<b>${h(a.atendente_nome || 'um atendente')}</b>`} · aguardando há ${duracao(minutosDesde(a.fila_em || a.criado_em))}${a.assunto ? ` · ${h(a.assunto)}` : ''}<button class="btn p primario" data-faixa-assumir>Assumir</button></div>`;
   else if (a.status === 'fila') el.innerHTML = `<div class="faixa fila">⏱ Aguardando atendente há ${duracao(minutosDesde(a.fila_em || a.criado_em))}${a.assunto ? ` · ${h(a.assunto)}` : ''}<button class="btn p primario" data-faixa-assumir>Assumir</button></div>`;
+  else if (comOutro(a)) el.innerHTML = `<div class="faixa fila">🔒 <span><b>${h(a.atendente_nome || 'Outra pessoa')}</b> está atendendo este cliente. Você pode ler e deixar nota interna; para conversar com o cliente, peça que transfira o atendimento para você.</span>${pode('transferir') ? '<button class="btn p" data-faixa-transferir>Transferir para mim</button>' : ''}</div>`;
   else if (a.status === 'finalizado') el.innerHTML = `<div class="faixa fim">${ic('check', 'width="18" height="18"')} Finalizado ${a.finalizado_em ? `em ${new Date(a.finalizado_em).toLocaleString('pt-BR')}` : ''}${a.avaliacao ? ` · Nota do cliente: ${'★'.repeat(a.avaliacao)}` : ''}${a.resolvido_por_ia ? ' · resolvido pela IA' : ''}</div>`;
   else el.innerHTML = '';
   $('[data-faixa-assumir]', el)?.addEventListener('click', () => acao('assumir'));
+  $('[data-faixa-transferir]', el)?.addEventListener('click', async () => { await acao('transferir', { atendenteId: E.eu.usuario.id, motivo: '' }); toast('O atendimento agora é seu.'); });
+  // a conversa travou ou destravou (transferência, alguém assumiu): refaz o campo de mensagem
+  if (!!E.compositorTravado !== comOutro(a)) desenharCompositor();
 }
+
+// conversa em andamento com outra pessoa: só leitura e nota interna
+const comOutro = (a) => !!a && !a.grupo && a.status === 'atendimento' && a.atendente_id != null && a.atendente_id !== E.eu.usuario.id;
 
 function corpoMensagem(m) {
   let midia = '';
@@ -656,10 +663,13 @@ function desenharMensagens(rolar = false) {
 function desenharCompositor() {
   const el = $('#compositor');
   if (!el) return;
+  const travado = comOutro(E.detalhe?.atendimento);
+  E.compositorTravado = travado;
+  if (travado) { E.modoCompositor = 'nota'; E.notaPorTrava = true; } else if (E.notaPorTrava) { E.modoCompositor = 'msg'; E.notaPorTrava = false; }
   const nota = E.modoCompositor === 'nota';
   el.className = `compositor${nota ? ' nota' : ''}`;
   el.innerHTML = `
-    <div class="modo"><button class="${!nota ? 'ativo' : ''}" data-modo="msg">Mensagem ao cliente</button><button class="${nota ? 'ativo nota' : ''}" data-modo="nota">Nota interna</button>
+    <div class="modo"><button class="${!nota ? 'ativo' : ''}" data-modo="msg" ${travado ? 'disabled title="Outra pessoa está atendendo este cliente"' : ''}>Mensagem ao cliente</button><button class="${nota ? 'ativo nota' : ''}" data-modo="nota">Nota interna</button>
       <span style="margin-left:auto;font-size:12px;color:var(--text-3);align-self:center">${nota ? 'Só a equipe vê' : 'Digite / para respostas rápidas · Enter envia'}</span></div>
     <div class="linha">
       ${!nota ? `<label class="btn fantasma icone" title="Enviar arquivo">${ic('clipe')}<input type="file" id="arquivo" hidden></label>
@@ -767,7 +777,7 @@ function transferirModal() {
   modal({
     titulo: 'Transferir atendimento',
     corpo: `<label class="campo"><span>Setor</span><select class="entrada" id="t-setor"><option value="">Manter (${h(a.setor_nome || 'sem setor')})</option>${E.setores.filter((s) => s.ativo).map((s) => `<option value="${s.id}">${h(s.nome)}</option>`).join('')}</select></label>
-      <label class="campo"><span>Atendente</span><select class="entrada" id="t-atendente"><option value="">Ninguém - volta para a fila do setor</option>${E.equipe.filter((u) => u.ativo && u.id !== E.eu.usuario.id).map((u) => `<option value="${u.id}">${h(u.nome)}</option>`).join('')}</select></label>
+      <label class="campo"><span>Atendente</span><select class="entrada" id="t-atendente"><option value="">Ninguém - volta para a fila do setor</option>${E.equipe.filter((u) => u.ativo && u.id !== a.atendente_id && (u.id !== E.eu.usuario.id || comOutro(a))).map((u) => `<option value="${u.id}">${h(u.nome)}${u.id === E.eu.usuario.id ? ' (eu)' : ''}</option>`).join('')}</select></label>
       <label class="campo"><span>Motivo (nota interna)</span><textarea class="entrada" id="t-motivo" rows="2"></textarea></label>`,
     pe: '<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="t-ok">Transferir</button>',
     aoAbrir: (el, fechar) => {
@@ -949,7 +959,7 @@ function sugerirContatos(el, fechar) {
     lista.innerHTML = itens.map((c, i) => `<button type="button" class="sug" data-i="${i}" role="option">
         ${avatar(c.nome || c.telefone, 'p')}
         <span class="txt"><b>${h(c.nome || 'Sem nome')}</b><small>${h(telefoneBonito(c.telefone))}${c.empresa ? ` · ${h(c.empresa)}` : ''}</small></span>
-        ${c.aberto ? '<span class="etiqueta fila">conversa aberta</span>' : ''}</button>`).join('');
+        ${c.com_outro ? `<span class="etiqueta fila">🔒 com ${h(c.com_outro)}</span>` : c.aberto ? '<span class="etiqueta fila">conversa aberta</span>' : ''}</button>`).join('');
     lista.hidden = false;
     campo.closest('.campo').after(lista);
     $$('.sug', lista).forEach((b) => {
