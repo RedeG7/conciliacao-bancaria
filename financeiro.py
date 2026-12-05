@@ -349,3 +349,40 @@ def avaliar_bloqueios() -> dict:
             auth.registrar_acesso(POR_AUTOMATICO, eid, "Financeiro: desbloqueio automático (pagamento confirmado)")
             res["desbloqueados"].append(eid)
     return res
+
+
+# ---------------------------------------------------------------------------
+# Competência (mês de referência). A cobrança de um mês sai no mês seguinte:
+# a competência "atual" é a do mês anterior.
+# ---------------------------------------------------------------------------
+
+def competencia_atual(hoje: Optional[dt.date] = None) -> str:
+    hoje = hoje or dt.date.today()
+    return (hoje.replace(day=1) - dt.timedelta(days=1)).strftime("%Y-%m")
+
+
+def _mes_anterior(d: dt.date) -> str:
+    return (d.replace(day=1) - dt.timedelta(days=1)).strftime("%Y-%m")
+
+
+def competencia_cobranca(c: dict) -> str:
+    """Competência (AAAA-MM) de uma cobrança do Honorários; sem ela, o mês
+    anterior ao vencimento."""
+    comp = str(c.get("competencia") or "")[:7]
+    if re.match(r"^\d{4}-\d{2}$", comp):
+        return comp
+    return _mes_anterior(c["vencimento"]) if c.get("vencimento") else ""
+
+
+def competencia_boleto(b: dict) -> str:
+    """Competência de um boleto publicado no Hub: mês anterior ao vencimento."""
+    return _mes_anterior(b["vencimento"]) if b.get("vencimento") else ""
+
+
+def competencias_recentes(n: int = 12, hoje: Optional[dt.date] = None) -> list[str]:
+    atual = dt.date.fromisoformat(competencia_atual(hoje) + "-01")
+    saida = []
+    for _ in range(n):
+        saida.append(atual.strftime("%Y-%m"))
+        atual = (atual - dt.timedelta(days=1)).replace(day=1)
+    return saida

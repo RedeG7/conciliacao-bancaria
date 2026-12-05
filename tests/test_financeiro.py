@@ -138,3 +138,12 @@ def test_avaliar_bloqueios_com_honorarios(cli, monkeypatch):
     assert r["erro"] and financeiro.esta_bloqueado(ESC_A)
     financeiro.vincular_cliente(ESC_A, None)
     financeiro.definir_regra_bloqueio(ESC_A, financeiro.MANUAL, 10)
+
+
+def test_competencias():
+    hoje = dt.date(2026, 12, 5)
+    assert financeiro.competencia_atual(hoje) == "2026-11"
+    assert financeiro.competencias_recentes(3, hoje) == ["2026-11", "2026-10", "2026-09"]
+    assert financeiro.competencia_cobranca({"competencia": "2026-10", "vencimento": dt.date(2026, 12, 25)}) == "2026-10"
+    assert financeiro.competencia_cobranca({"vencimento": dt.date(2026, 1, 10)}) == "2025-12"
+    assert financeiro.competencia_boleto({"vencimento": dt.date(2026, 12, 10)}) == "2026-11"
