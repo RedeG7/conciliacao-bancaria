@@ -27,6 +27,7 @@ os.environ["ADMISSOES_SINC_INTERVALO_S"] = "0"
 os.environ["OBRIGACOES_SINC_INTERVALO_S"] = "0"
 os.environ["NFSE_ADN_AUTO_VERIFICA_S"] = "0"
 os.environ["SOC_ACOMP_INTERVALO_S"] = "0"
+os.environ["FINANCEIRO_AVALIA_S"] = "0"
 if not os.environ.get("RPA_ENC_KEY"):
     from cryptography.fernet import Fernet
     os.environ["RPA_ENC_KEY"] = Fernet.generate_key().decode()

@@ -9,8 +9,14 @@ logins únicos). O super admin nunca é bloqueado."""
 from __future__ import annotations
 
 import datetime as dt
+import json
+import os
 import re
+import threading
+import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from typing import Optional
 
 import auth
@@ -45,6 +51,17 @@ def garantir_schema() -> None:
             )
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS financeiro_boletos_esc ON financeiro_boletos (escritorio_id, vencimento)")
+        # vínculo com o cliente no Honorários Control e regra de bloqueio
+        conn.execute("ALTER TABLE escritorios ADD COLUMN IF NOT EXISTS honorarios_cliente_id INTEGER")
+        conn.execute("ALTER TABLE escritorios ADD COLUMN IF NOT EXISTS honorarios_cliente_nome TEXT NOT NULL DEFAULT ''")
+        conn.execute("ALTER TABLE escritorios ADD COLUMN IF NOT EXISTS bloqueio_modo TEXT NOT NULL DEFAULT 'manual'")
+        conn.execute("ALTER TABLE escritorios ADD COLUMN IF NOT EXISTS bloqueio_dias INTEGER NOT NULL DEFAULT 10")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS financeiro_config (
+                chave TEXT PRIMARY KEY,
+                valor TEXT NOT NULL DEFAULT ''
+            )
+        """)
         conn.commit()
 
 
@@ -170,3 +187,165 @@ def resumo_por_escritorio() -> dict:
             FROM financeiro_boletos WHERE status = 'ABERTO' GROUP BY escritorio_id
         """).fetchall()
     return {l["escritorio_id"]: l for l in linhas}
+
+
+# ---------------------------------------------------------------------------
+# Integração com o Honorários Control
+# ---------------------------------------------------------------------------
+# As cobranças dos escritórios vêm da conta do Hub no Honorários (padrão
+# "danielribeiro"). O Hub fala com o app pela rede interna do Docker
+# (honorarios-app:5000) com o segredo compartilhado HONORARIOS_SSO_SECRET.
+
+MANUAL, AUTOMATICO = "manual", "automatico"
+POR_AUTOMATICO = "automático"
+CONTA_PADRAO = "danielribeiro"
+
+
+class IntegracaoErro(Exception):
+    pass
+
+
+def _api_url() -> str:
+    return (os.environ.get("HONORARIOS_API_URL") or "http://honorarios-app:5000").rstrip("/")
+
+
+def config(chave: str, padrao: str = "") -> str:
+    with auth.conectar() as conn:
+        r = conn.execute("SELECT valor FROM financeiro_config WHERE chave = %s", (chave,)).fetchone()
+    return (r["valor"] if r else "") or padrao
+
+
+def definir_config(chave: str, valor: str) -> None:
+    with auth.conectar() as conn:
+        conn.execute("""INSERT INTO financeiro_config (chave, valor) VALUES (%s, %s)
+                        ON CONFLICT (chave) DO UPDATE SET valor = EXCLUDED.valor""", (chave, (valor or "").strip()))
+        conn.commit()
+    _cache.clear()
+
+
+def conta_honorarios() -> str:
+    return config("honorarios_conta", os.environ.get("HONORARIOS_CONTA_HUB") or CONTA_PADRAO)
+
+
+_cache: dict = {}
+_cache_lock = threading.Lock()
+
+
+def _get(caminho: str, params: dict, ttl: int = 120):
+    chave = (caminho, tuple(sorted(params.items())))
+    with _cache_lock:
+        c = _cache.get(chave)
+        if c and time.time() - c[0] < ttl:
+            return c[1]
+    segredo = os.environ.get("HONORARIOS_SSO_SECRET", "")
+    if not segredo:
+        raise IntegracaoErro("Integração com o Honorários não configurada (HONORARIOS_SSO_SECRET).")
+    url = f"{_api_url()}{caminho}?{urllib.parse.urlencode(params)}"
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {segredo}", "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            dados = json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        try:
+            msg = json.loads(e.read().decode("utf-8")).get("message", "")
+        except Exception:  # noqa: BLE001
+            msg = ""
+        raise IntegracaoErro(f"Honorários respondeu {e.code}{': ' + msg if msg else ''}") from None
+    except Exception as e:  # noqa: BLE001
+        raise IntegracaoErro(f"Honorários fora do ar ({type(e).__name__}).") from None
+    with _cache_lock:
+        _cache[chave] = (time.time(), dados)
+    return dados
+
+
+def limpar_cache() -> None:
+    with _cache_lock:
+        _cache.clear()
+
+
+def clientes_honorarios() -> list[dict]:
+    """[{'id', 'nome', 'documento', 'ativo'}] da conta do Hub no Honorários."""
+    return _get("/api/integracao-hub/clientes", {"conta": conta_honorarios()}, ttl=300)
+
+
+def cobrancas_honorarios(cliente_ids: list[int]) -> list[dict]:
+    """Cobranças (honorários e serviços avulsos) dos clientes: em aberto e dos últimos 12 meses."""
+    ids = sorted({int(i) for i in cliente_ids if i})
+    if not ids:
+        return []
+    lista = _get("/api/integracao-hub/cobrancas", {"conta": conta_honorarios(), "clientes": ",".join(map(str, ids))})
+    for c in lista:
+        c["vencimento"] = dt.date.fromisoformat(str(c["vencimento"])[:10]) if c.get("vencimento") else None
+    return lista
+
+
+def vinculos() -> dict:
+    """{escritorio_id: {'cliente_id', 'cliente_nome', 'modo', 'dias'}}."""
+    with auth.conectar() as conn:
+        linhas = conn.execute("""SELECT id, honorarios_cliente_id, honorarios_cliente_nome, bloqueio_modo, bloqueio_dias
+                                 FROM escritorios""").fetchall()
+    return {l["id"]: {"cliente_id": l["honorarios_cliente_id"], "cliente_nome": l["honorarios_cliente_nome"] or "",
+                      "modo": l["bloqueio_modo"] or MANUAL, "dias": int(l["bloqueio_dias"] or 10)} for l in linhas}
+
+
+def vincular_cliente(escritorio_id: str, cliente_id: Optional[int], cliente_nome: str = "") -> None:
+    with auth.conectar() as conn:
+        conn.execute("UPDATE escritorios SET honorarios_cliente_id = %s, honorarios_cliente_nome = %s WHERE id = %s",
+                     (cliente_id, (cliente_nome or "") if cliente_id else "", escritorio_id))
+        conn.commit()
+
+
+def definir_regra_bloqueio(escritorio_id: str, modo: str, dias: int) -> None:
+    modo = AUTOMATICO if modo == AUTOMATICO else MANUAL
+    with auth.conectar() as conn:
+        conn.execute("UPDATE escritorios SET bloqueio_modo = %s, bloqueio_dias = %s WHERE id = %s",
+                     (modo, max(1, min(int(dias or 10), 365)), escritorio_id))
+        conn.commit()
+
+
+def maior_atraso(cobrancas: list[dict], hoje: Optional[dt.date] = None) -> int:
+    """Dias de atraso da cobrança vencida mais antiga (0 se nada vencido)."""
+    hoje = hoje or dt.date.today()
+    dias = [(hoje - c["vencimento"]).days for c in cobrancas
+            if c.get("situacao") == "vencido" and c.get("vencimento") and c["vencimento"] < hoje]
+    return max(dias, default=0)
+
+
+def decidir_bloqueio(modo: str, dias_limite: int, atraso: int, bloqueado: bool, bloqueado_por: str) -> Optional[bool]:
+    """True = bloquear, False = desbloquear, None = nada a fazer. Só o modo
+    automático age; o desbloqueio automático só desfaz bloqueio automático."""
+    if modo != AUTOMATICO:
+        return None
+    if atraso >= dias_limite and not bloqueado:
+        return True
+    if bloqueado and bloqueado_por == POR_AUTOMATICO and atraso < dias_limite:
+        return False
+    return None
+
+
+def avaliar_bloqueios() -> dict:
+    """Aplica a regra automática a todos os escritórios vinculados.
+    Retorna {'bloqueados': [...], 'desbloqueados': [...], 'erro': str}."""
+    res = {"bloqueados": [], "desbloqueados": [], "erro": ""}
+    vinc = {e: v for e, v in vinculos().items() if v["cliente_id"] and v["modo"] == AUTOMATICO}
+    if not vinc:
+        return res
+    limpar_cache()
+    try:
+        cobr = cobrancas_honorarios([v["cliente_id"] for v in vinc.values()])
+    except IntegracaoErro as e:
+        res["erro"] = str(e)  # sem dados não bloqueia nem desbloqueia ninguém
+        return res
+    for eid, v in vinc.items():
+        atraso = maior_atraso([c for c in cobr if c.get("clienteId") == v["cliente_id"]])
+        sit = situacao_bloqueio(eid)
+        acao = decidir_bloqueio(v["modo"], v["dias"], atraso, sit["bloqueado"], sit["por"])
+        if acao is True:
+            definir_bloqueio(eid, True, f"Cobrança vencida há {atraso} dias", por=POR_AUTOMATICO)
+            auth.registrar_acesso(POR_AUTOMATICO, eid, f"Financeiro: bloqueio automático ({atraso} dias de atraso)")
+            res["bloqueados"].append(eid)
+        elif acao is False:
+            definir_bloqueio(eid, False)
+            auth.registrar_acesso(POR_AUTOMATICO, eid, "Financeiro: desbloqueio automático (pagamento confirmado)")
+            res["desbloqueados"].append(eid)
+    return res
