@@ -105,6 +105,29 @@ def render_financeiro(cabecalho: Callable, escritorio_id: str, escritorio_nome: 
     _botao_whatsapp(escritorio_nome)
 
 
+def _tabela_fixa(linhas: list[dict]) -> None:
+    """Tabela só de leitura em HTML. O st.dataframe abre, no duplo clique, uma caixa
+    flutuante com o valor da célula que fica parada na tela quando a página rola."""
+    if not linhas:
+        st.caption("Nenhum escritório cadastrado.")
+        return
+    cols = list(linhas[0])
+    num = {"Boletos em aberto", "Vencidos", "Valor em aberto"}
+    th = "".join(f'<th style="text-align:{"right" if c in num else "left"}">{html.escape(c)}</th>' for c in cols)
+    trs = "".join(
+        "<tr>" + "".join(f'<td style="text-align:{"right" if c in num else "left"}">{html.escape(str(l[c]))}</td>'
+                         for c in cols) + "</tr>"
+        for l in linhas
+    )
+    st.markdown(
+        '<style>.fin-tab{width:100%;border-collapse:collapse;font-size:14px;margin-bottom:12px}'
+        '.fin-tab th,.fin-tab td{padding:8px 12px;border-bottom:1px solid rgba(128,128,128,.25)}'
+        '.fin-tab th{font-weight:600;opacity:.75}.fin-tab tr:hover td{background:rgba(128,128,128,.08)}</style>'
+        f'<table class="fin-tab"><thead><tr>{th}</tr></thead><tbody>{trs}</tbody></table>',
+        unsafe_allow_html=True,
+    )
+
+
 def render_admin(cabecalho: Callable, usuario: str) -> None:
     """Super admin: bloquear/desbloquear escritórios e publicar boletos."""
     cabecalho("💰", "Financeiro e Bloqueios", "Boletos dos escritórios clientes e bloqueio de acesso ao Hub.")
@@ -119,7 +142,7 @@ def render_admin(cabecalho: Callable, usuario: str) -> None:
             "Boletos em aberto": r.get("abertos", 0), "Vencidos": r.get("vencidos", 0),
             "Valor em aberto": _moeda(r.get("valor_aberto", 0)),
         })
-    st.dataframe(linhas, use_container_width=True, hide_index=True)
+    _tabela_fixa(linhas)
 
     ids = sorted(escritorios, key=lambda i: escritorios[i]["nome"].lower())
     eid = st.selectbox("Escritório", ids, format_func=lambda i: f"{escritorios[i]['nome']} ({i})", key="fin_esc")

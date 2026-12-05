@@ -61,8 +61,12 @@ log = logging.getLogger(__name__)
 
 # Versão do app, mostrada na tela. A cada atualização: suba VERSAO e
 # acrescente a entrada no topo de NOVIDADES (o teste confere que batem).
-VERSAO = "1.12"
+VERSAO = "1.13"
 NOVIDADES = [
+    ("1.13", "05/12/2026", [
+        "Correção: em Financeiro e Bloqueios, dar dois cliques na tabela de escritórios abria uma caixa "
+        "que ficava parada na tela ao rolar a página. A tabela agora é fixa, sem essa caixa.",
+    ]),
     ("1.12", "25/11/2026", [
         "Permissões do Hub em três níveis: Usuário faz todas as atividades, sem ver a Administração; "
         "Admin do escritório faz as atividades e gerencia o escritório; Super admin tem acesso a tudo.",
