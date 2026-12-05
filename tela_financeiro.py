@@ -182,7 +182,6 @@ def render_admin(cabecalho: Callable, usuario: str) -> None:
     """Super admin: bloquear/desbloquear escritórios e publicar boletos."""
     cabecalho("💰", "Financeiro e Bloqueios", "Boletos dos escritórios clientes e bloqueio de acesso ao Hub.")
     escritorios = auth.carregar_escritorios()
-    resumo = financeiro.resumo_por_escritorio()
     vinc = financeiro.vinculos()
 
     with st.expander(f"⚙️ Integração com o Honorários Control (conta: {financeiro.conta_honorarios()})"):
@@ -211,12 +210,20 @@ def render_admin(cabecalho: Callable, usuario: str) -> None:
     if erro_int:
         st.warning(f"Honorários Control: {erro_int}")
 
+    # filtro de competência dos totais em aberto (padrão: a atual = mês anterior)
+    comps = financeiro.competencias_recentes(12)
+    rot_comp = lambda c: "Todas as competências" if c == "todas" else (
+        f"{c[5:7]}/{c[:4]}" + (" (atual)" if c == comps[0] else ""))
+    comp_sel = st.selectbox("Competência dos valores em aberto", comps + ["todas"], format_func=rot_comp, key="fin_comp")
+    na_comp = lambda comp: comp_sel == "todas" or comp == comp_sel
+    boletos_hub = [b for b in financeiro.listar_boletos() if b["status"] == financeiro.ABERTO]
+
     linhas = []
     for eid, e in sorted(escritorios.items(), key=lambda x: x[1]["nome"].lower()):
-        r = resumo.get(eid, {})
         v = vinc.get(eid) or {}
         cob = [c for c in cobr_todas if v.get("cliente_id") and c.get("clienteId") == v["cliente_id"]]
-        ab = [c for c in cob if c.get("situacao") in ("aberto", "vencido")]
+        ab = [c for c in cob if c.get("situacao") in ("aberto", "vencido") and na_comp(financeiro.competencia_cobranca(c))]
+        bh = [b for b in boletos_hub if b["escritorio_id"] == eid and na_comp(financeiro.competencia_boleto(b))]
         atraso = financeiro.maior_atraso(cob)
         bloq = financeiro.esta_bloqueado(eid)
         alerta = ""
@@ -228,13 +235,14 @@ def render_admin(cabecalho: Callable, usuario: str) -> None:
             "Acesso": "🔒 Bloqueado" if bloq else "✅ Liberado",
             "Regra": (f"Automático após {v.get('dias', 10)} dias" if v.get("modo") == financeiro.AUTOMATICO
                       else "Manual"),
-            "Boletos em aberto": len(ab) + int(r.get("abertos", 0) or 0),
-            "Vencidos": sum(1 for c in ab if c["situacao"] == "vencido") + int(r.get("vencidos", 0) or 0),
-            "Valor em aberto": _moeda(sum(float(c.get("valor") or 0) for c in ab) + float(r.get("valor_aberto", 0) or 0)),
+            "Boletos em aberto": len(ab) + len(bh),
+            "Vencidos": sum(1 for c in ab if c["situacao"] == "vencido") + sum(1 for b in bh if b["vencido"]),
+            "Valor em aberto": _moeda(sum(float(c.get("valor") or 0) for c in ab) + sum(float(b["valor"] or 0) for b in bh)),
             "Maior atraso": (f"{atraso} dias{alerta}" if atraso else "—"),
         })
     _tabela_fixa(linhas)
-    st.caption("⚠️ = regra manual com atraso acima do limite: avalie o bloqueio.")
+    st.caption(f"Boletos, vencidos e valor em aberto da competência {rot_comp(comp_sel).lower() if comp_sel == 'todas' else rot_comp(comp_sel)}. "
+               "Maior atraso considera todas as competências. ⚠️ = regra manual com atraso acima do limite: avalie o bloqueio.")
 
     ids = sorted(escritorios, key=lambda i: escritorios[i]["nome"].lower())
     eid = st.selectbox("Escritório", ids, format_func=lambda i: f"{escritorios[i]['nome']} ({i})", key="fin_esc")
@@ -315,60 +323,64 @@ def render_admin(cabecalho: Callable, usuario: str) -> None:
                 st.session_state["fin_flash"] = f"Acesso de {nome} bloqueado."
                 st.rerun()
 
-    # --- cobranças do Honorários
+    # --- cobranças do Honorários (recolhível)
     if v["cliente_id"]:
-        st.subheader(f"Cobranças no Honorários · {v['cliente_nome']}")
-        if not cob_esc:
-            st.caption("Nenhuma cobrança em aberto ou nos últimos 12 meses.")
-        for i, c in enumerate(sorted(cob_esc, key=lambda c: c["vencimento"] or dt.date.min, reverse=True)):
-            _cartao_cobranca(c, f"adm{i}")
+        ab_esc = [c for c in cob_esc if c.get("situacao") in ("aberto", "vencido")]
+        resumo_esc = (f"{len(ab_esc)} em aberto · {_moeda(sum(float(c.get('valor') or 0) for c in ab_esc))}"
+                      if ab_esc else "nada em aberto")
+        with st.expander(f"📄 Cobranças no Honorários · {v['cliente_nome']} — {resumo_esc} ({len(cob_esc)} no total)"):
+            if not cob_esc:
+                st.caption("Nenhuma cobrança em aberto ou nos últimos 12 meses.")
+            for i, c in enumerate(sorted(cob_esc, key=lambda c: c["vencimento"] or dt.date.min, reverse=True)):
+                _cartao_cobranca(c, f"adm{i}")
 
-    # --- novo boleto
-    st.subheader("Publicar boleto avulso (fora do Honorários)")
-    with st.form("fin_boleto_form", clear_on_submit=True):
-        c = st.columns([2, 1, 1])
-        descricao = c[0].text_input("Descrição", placeholder="Mensalidade Hub - 12/2026")
-        vencimento = c[1].date_input("Vencimento", value=dt.date.today() + dt.timedelta(days=10), format="DD/MM/YYYY")
-        valor = c[2].number_input("Valor (R$)", min_value=0.0, step=10.0, format="%.2f")
-        linha = st.text_input("Linha digitável ou PIX copia e cola (opcional)")
-        pdf = st.file_uploader("Boleto em PDF (opcional se tiver a linha digitável)", type=["pdf"])
-        if st.form_submit_button("Publicar boleto", type="primary"):
-            if not pdf and not linha.strip():
-                st.error("Envie o PDF do boleto ou informe a linha digitável.")
-            else:
-                try:
-                    financeiro.adicionar_boleto(eid, vencimento, descricao, valor or None, linha,
-                                                pdf.getvalue() if pdf else None, pdf.name if pdf else "", usuario)
-                except ValueError as exc:
-                    st.error(str(exc))
+    # --- novo boleto (abre ao clicar)
+    with st.expander("➕ Publicar boleto avulso (fora do Honorários)"):
+        with st.form("fin_boleto_form", clear_on_submit=True):
+            c = st.columns([2, 1, 1])
+            descricao = c[0].text_input("Descrição", placeholder="Mensalidade Hub - 12/2026")
+            vencimento = c[1].date_input("Vencimento", value=dt.date.today() + dt.timedelta(days=10), format="DD/MM/YYYY")
+            valor = c[2].number_input("Valor (R$)", min_value=0.0, step=10.0, format="%.2f")
+            linha = st.text_input("Linha digitável ou PIX copia e cola (opcional)")
+            pdf = st.file_uploader("Boleto em PDF (opcional se tiver a linha digitável)", type=["pdf"])
+            if st.form_submit_button("Publicar boleto", type="primary"):
+                if not pdf and not linha.strip():
+                    st.error("Envie o PDF do boleto ou informe a linha digitável.")
                 else:
-                    st.session_state["fin_flash"] = f"Boleto publicado para {nome}."
-                    st.rerun()
+                    try:
+                        financeiro.adicionar_boleto(eid, vencimento, descricao, valor or None, linha,
+                                                    pdf.getvalue() if pdf else None, pdf.name if pdf else "", usuario)
+                    except ValueError as exc:
+                        st.error(str(exc))
+                    else:
+                        st.session_state["fin_flash"] = f"Boleto publicado para {nome}."
+                        st.rerun()
 
-    # --- boletos do escritório
-    st.subheader(f"Boletos de {nome}")
+    # --- boletos publicados no Hub (recolhível)
     boletos = financeiro.listar_boletos(eid)
-    if not boletos:
-        st.caption("Nenhum boleto publicado.")
-    for b in boletos:
-        with st.container(border=True):
-            c = st.columns([2.2, 1.1, 1.1, 1.1, 1, 1, 0.6])
-            c[0].markdown(f"**{html.escape(b['descricao'] or 'Boleto')}**")
-            c[1].write(f"{b['vencimento']:%d/%m/%Y}")
-            c[2].write(_moeda(b["valor"]))
-            c[3].write(_situacao(b))
-            if b["tem_arquivo"]:
-                c[4].link_button("PDF", _link_boleto(b))
-            if b["status"] == financeiro.ABERTO:
-                if c[5].button("Marcar pago", key=f"fin_pago_{b['id']}"):
-                    financeiro.definir_status_boleto(b["id"], True)
+    ab_hub = [b for b in boletos if b["status"] == financeiro.ABERTO]
+    with st.expander(f"🧾 Boletos avulsos de {nome} — {len(ab_hub)} em aberto ({len(boletos)} no total)"):
+        if not boletos:
+            st.caption("Nenhum boleto publicado.")
+        for b in boletos:
+            with st.container(border=True):
+                c = st.columns([2.2, 1.1, 1.1, 1.1, 1, 1, 0.6])
+                c[0].markdown(f"**{html.escape(b['descricao'] or 'Boleto')}**")
+                c[1].write(f"{b['vencimento']:%d/%m/%Y}")
+                c[2].write(_moeda(b["valor"]))
+                c[3].write(_situacao(b))
+                if b["tem_arquivo"]:
+                    c[4].link_button("PDF", _link_boleto(b))
+                if b["status"] == financeiro.ABERTO:
+                    if c[5].button("Marcar pago", key=f"fin_pago_{b['id']}"):
+                        financeiro.definir_status_boleto(b["id"], True)
+                        st.rerun()
+                elif c[5].button("Reabrir", key=f"fin_reab_{b['id']}"):
+                    financeiro.definir_status_boleto(b["id"], False)
                     st.rerun()
-            elif c[5].button("Reabrir", key=f"fin_reab_{b['id']}"):
-                financeiro.definir_status_boleto(b["id"], False)
-                st.rerun()
-            if c[6].button("🗑️", key=f"fin_rem_{b['id']}", help="Remover boleto"):
-                financeiro.remover_boleto(b["id"])
-                st.rerun()
+                if c[6].button("🗑️", key=f"fin_rem_{b['id']}", help="Remover boleto"):
+                    financeiro.remover_boleto(b["id"])
+                    st.rerun()
 
 
 def _tz():
