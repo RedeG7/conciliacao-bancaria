@@ -30,17 +30,67 @@ def _link_boleto(b: dict) -> str:
     return f"/api/financeiro/boleto/{b['id']}"
 
 
+_SIT_COB = {"pago": "✅ Pago", "vencido": "🔴 Vencido", "aberto": "🟡 Em aberto"}
+
+
+def _cobrancas(escritorio_id: str) -> tuple[list[dict], str]:
+    """Cobranças do Honorários do cliente vinculado ao escritório ([], erro)."""
+    v = financeiro.vinculos().get(escritorio_id) or {}
+    if not v.get("cliente_id"):
+        return [], ""
+    try:
+        return [c for c in financeiro.cobrancas_honorarios([v["cliente_id"]]) if c.get("clienteId") == v["cliente_id"]], ""
+    except financeiro.IntegracaoErro as e:
+        return [], str(e)
+
+
+def _cartao_cobranca(c: dict, chave: str) -> None:
+    with st.container(border=True):
+        col = st.columns([2.4, 1.2, 1.2, 1.2, 1.4])
+        col[0].markdown(f"**{html.escape(c.get('descricao') or 'Cobrança')}**")
+        col[1].markdown(f"Vencimento<br>**{c['vencimento']:%d/%m/%Y}**" if c.get("vencimento") else "Vencimento<br>—",
+                        unsafe_allow_html=True)
+        col[2].markdown(f"Valor<br>**{_moeda(c.get('valor'))}**", unsafe_allow_html=True)
+        sit = _SIT_COB.get(c.get("situacao"), c.get("situacao") or "")
+        if c.get("situacao") == "pago" and c.get("pagoEm"):
+            sit += f" em {dt.date.fromisoformat(str(c['pagoEm'])[:10]):%d/%m/%Y}"
+        col[3].markdown(f"Situação<br>**{sit}**", unsafe_allow_html=True)
+        if c.get("boletoUrl") and c.get("situacao") != "pago":
+            col[4].link_button("⬇️ Boleto / PIX", c["boletoUrl"], use_container_width=True)
+        if c.get("situacao") != "pago" and (c.get("pixCopiaECola") or c.get("linhaDigitavel")):
+            with st.expander("Copiar PIX ou linha digitável"):
+                if c.get("pixCopiaECola"):
+                    st.caption("PIX copia e cola:")
+                    st.code(c["pixCopiaECola"], language=None)
+                if c.get("linhaDigitavel"):
+                    st.caption("Linha digitável:")
+                    st.code(c["linhaDigitavel"], language=None)
+
+
 def _lista_boletos_cliente(escritorio_id: str) -> None:
+    cobr, erro = _cobrancas(escritorio_id)
     boletos = financeiro.listar_boletos(escritorio_id)
-    if not boletos:
-        st.info("Nenhum boleto disponível no momento.")
+    if erro:
+        st.warning("Não foi possível carregar as cobranças agora. Tente novamente em instantes.")
+    if not cobr and not boletos:
+        if not erro:
+            st.info("Nenhum boleto disponível no momento.")
         return
-    abertos = [b for b in boletos if b["status"] == financeiro.ABERTO]
-    if abertos:
+    abertos_c = [c for c in cobr if c.get("situacao") in ("aberto", "vencido")]
+    abertos_b = [b for b in boletos if b["status"] == financeiro.ABERTO]
+    if abertos_c or abertos_b:
         m = st.columns(3)
-        m[0].metric("Boletos em aberto", len(abertos))
-        m[1].metric("Vencidos", sum(1 for b in abertos if b["vencido"]))
-        m[2].metric("Valor em aberto", _moeda(sum(float(b["valor"] or 0) for b in abertos)))
+        m[0].metric("Em aberto", len(abertos_c) + len(abertos_b))
+        m[1].metric("Vencidos", sum(1 for c in abertos_c if c["situacao"] == "vencido")
+                    + sum(1 for b in abertos_b if b["vencido"]))
+        m[2].metric("Valor em aberto", _moeda(sum(float(c.get("valor") or 0) for c in abertos_c)
+                                             + sum(float(b["valor"] or 0) for b in abertos_b)))
+    # em aberto primeiro (mais antigos antes), depois os pagos mais recentes
+    d = lambda c: c.get("vencimento") or dt.date.min
+    ordem = (sorted([c for c in cobr if c.get("situacao") != "pago"], key=d)
+             + sorted([c for c in cobr if c.get("situacao") == "pago"], key=d, reverse=True))
+    for i, c in enumerate(ordem):
+        _cartao_cobranca(c, f"c{i}")
     for b in boletos:
         with st.container(border=True):
             c = st.columns([2.4, 1.2, 1.2, 1.2, 1.4])
@@ -112,7 +162,7 @@ def _tabela_fixa(linhas: list[dict]) -> None:
         st.caption("Nenhum escritório cadastrado.")
         return
     cols = list(linhas[0])
-    num = {"Boletos em aberto", "Vencidos", "Valor em aberto"}
+    num = {"Boletos em aberto", "Vencidos", "Valor em aberto", "Maior atraso"}
     th = "".join(f'<th style="text-align:{"right" if c in num else "left"}">{html.escape(c)}</th>' for c in cols)
     trs = "".join(
         "<tr>" + "".join(f'<td style="text-align:{"right" if c in num else "left"}">{html.escape(str(l[c]))}</td>'
@@ -133,25 +183,109 @@ def render_admin(cabecalho: Callable, usuario: str) -> None:
     cabecalho("💰", "Financeiro e Bloqueios", "Boletos dos escritórios clientes e bloqueio de acesso ao Hub.")
     escritorios = auth.carregar_escritorios()
     resumo = financeiro.resumo_por_escritorio()
+    vinc = financeiro.vinculos()
+
+    with st.expander(f"⚙️ Integração com o Honorários Control (conta: {financeiro.conta_honorarios()})"):
+        st.caption("As cobranças dos escritórios vêm desta conta do Honorários. Cada escritório é ligado a um "
+                   "cliente dela logo abaixo.")
+        with st.form("fin_conta_form"):
+            conta = st.text_input("Conta do Honorários (usuário ou e-mail)", value=financeiro.conta_honorarios())
+            if st.form_submit_button("Salvar conta"):
+                financeiro.definir_config("honorarios_conta", conta)
+                st.session_state["fin_flash"] = "Conta do Honorários atualizada."
+                st.rerun()
+        if st.button("🔄 Atualizar cobranças e aplicar bloqueios automáticos agora", key="fin_avaliar"):
+            r = financeiro.avaliar_bloqueios()
+            nomes = lambda ids: ", ".join(escritorios.get(i, {}).get("nome", i) for i in ids) or "nenhum"
+            st.session_state["fin_flash"] = (f"Erro: {r['erro']}" if r["erro"] else
+                                             f"Bloqueados: {nomes(r['bloqueados'])}. Desbloqueados: {nomes(r['desbloqueados'])}.")
+            st.rerun()
+
+    ids_cli = [v["cliente_id"] for v in vinc.values() if v["cliente_id"]]
+    cobr_todas, erro_int = [], ""
+    if ids_cli:
+        try:
+            cobr_todas = financeiro.cobrancas_honorarios(ids_cli)
+        except financeiro.IntegracaoErro as e:
+            erro_int = str(e)
+    if erro_int:
+        st.warning(f"Honorários Control: {erro_int}")
 
     linhas = []
     for eid, e in sorted(escritorios.items(), key=lambda x: x[1]["nome"].lower()):
         r = resumo.get(eid, {})
+        v = vinc.get(eid) or {}
+        cob = [c for c in cobr_todas if v.get("cliente_id") and c.get("clienteId") == v["cliente_id"]]
+        ab = [c for c in cob if c.get("situacao") in ("aberto", "vencido")]
+        atraso = financeiro.maior_atraso(cob)
+        bloq = financeiro.esta_bloqueado(eid)
+        alerta = ""
+        if atraso and not bloq:
+            alerta = " ⚠️" if atraso >= v.get("dias", 10) else ""
         linhas.append({
-            "Escritório": e["nome"], "Acesso": "🔒 Bloqueado" if financeiro.esta_bloqueado(eid) else "✅ Liberado",
-            "Boletos em aberto": r.get("abertos", 0), "Vencidos": r.get("vencidos", 0),
-            "Valor em aberto": _moeda(r.get("valor_aberto", 0)),
+            "Escritório": e["nome"],
+            "Cliente no Honorários": v.get("cliente_nome") or "— não vinculado",
+            "Acesso": "🔒 Bloqueado" if bloq else "✅ Liberado",
+            "Regra": (f"Automático após {v.get('dias', 10)} dias" if v.get("modo") == financeiro.AUTOMATICO
+                      else "Manual"),
+            "Boletos em aberto": len(ab) + int(r.get("abertos", 0) or 0),
+            "Vencidos": sum(1 for c in ab if c["situacao"] == "vencido") + int(r.get("vencidos", 0) or 0),
+            "Valor em aberto": _moeda(sum(float(c.get("valor") or 0) for c in ab) + float(r.get("valor_aberto", 0) or 0)),
+            "Maior atraso": (f"{atraso} dias{alerta}" if atraso else "—"),
         })
     _tabela_fixa(linhas)
+    st.caption("⚠️ = regra manual com atraso acima do limite: avalie o bloqueio.")
 
     ids = sorted(escritorios, key=lambda i: escritorios[i]["nome"].lower())
     eid = st.selectbox("Escritório", ids, format_func=lambda i: f"{escritorios[i]['nome']} ({i})", key="fin_esc")
     if not eid:
         return
     nome = escritorios[eid]["nome"]
+    v = vinc.get(eid) or {"cliente_id": None, "cliente_nome": "", "modo": financeiro.MANUAL, "dias": 10}
 
     if (msg := st.session_state.pop("fin_flash", None)):
         st.success(msg)
+
+    # --- vínculo com o Honorários
+    st.subheader("Cliente no Honorários Control")
+    try:
+        clientes = financeiro.clientes_honorarios()
+    except financeiro.IntegracaoErro as e:
+        clientes = []
+        st.warning(str(e))
+    if clientes:
+        opcoes = [None] + [c["id"] for c in clientes]
+        rot = {c["id"]: f"{c['nome']}" + (f" · {c['documento']}" if c.get("documento") else "")
+               + ("" if c.get("ativo", True) else " (inativo)") for c in clientes}
+        atual = v["cliente_id"] if v["cliente_id"] in rot else None
+        with st.form("fin_vinc_form"):
+            cid = st.selectbox("Cliente vinculado (digite para buscar)", opcoes, index=opcoes.index(atual),
+                               format_func=lambda i: "— nenhum —" if i is None else rot[i])
+            if st.form_submit_button("Salvar vínculo"):
+                financeiro.vincular_cliente(eid, cid, rot.get(cid, "").split(" · ")[0] if cid else "")
+                auth.registrar_acesso(usuario, eid, f"Financeiro: vínculo com cliente {cid or '-'} do Honorários")
+                st.session_state["fin_flash"] = f"Vínculo de {nome} salvo."
+                st.rerun()
+
+    # --- regra de bloqueio
+    st.subheader("Regra de bloqueio")
+    with st.form("fin_regra_form"):
+        modo = st.radio("Quando houver cobrança vencida", [financeiro.MANUAL, financeiro.AUTOMATICO],
+                        index=1 if v["modo"] == financeiro.AUTOMATICO else 0, horizontal=True,
+                        format_func=lambda m: "Manual (só alerta)" if m == financeiro.MANUAL
+                        else "Automático (bloqueia e desbloqueia sozinho)")
+        dias = st.number_input("Dias de atraso para bloquear / alertar", min_value=1, max_value=365,
+                               value=int(v["dias"]), step=1)
+        st.caption("No automático, o Hub confere o Honorários a cada 30 minutos: bloqueia quando a cobrança "
+                   "vencida mais antiga passa desse limite e libera sozinho quando o pagamento é confirmado. "
+                   "Bloqueio feito à mão não é desfeito automaticamente.")
+        if st.form_submit_button("Salvar regra"):
+            financeiro.definir_regra_bloqueio(eid, modo, int(dias))
+            st.session_state["fin_flash"] = f"Regra de bloqueio de {nome} salva."
+            st.rerun()
+
+    cob_esc = [c for c in cobr_todas if v["cliente_id"] and c.get("clienteId") == v["cliente_id"]]
+    atraso = financeiro.maior_atraso(cob_esc)
 
     # --- bloqueio
     st.subheader("Acesso ao Hub")
@@ -167,8 +301,11 @@ def render_admin(cabecalho: Callable, usuario: str) -> None:
             st.rerun()
     else:
         st.success(f"✅ **{nome}** está com o acesso liberado.")
+        if atraso >= int(v["dias"]):
+            st.warning(f"⚠️ Cobrança vencida há {atraso} dias (limite: {v['dias']}). Avalie o bloqueio.")
         with st.form("fin_bloq_form"):
             motivo = st.text_input("Motivo (aparece para o escritório, opcional)",
+                                   value=f"Cobrança vencida há {atraso} dias" if atraso else "",
                                    placeholder="Ex.: boleto de novembro em aberto")
             st.caption(f"Os usuários de {nome} vão ver só o aviso com o WhatsApp {financeiro.WHATSAPP_ROTULO} "
                        "e a aba Financeiro. Os programas do PC também param.")
@@ -178,8 +315,16 @@ def render_admin(cabecalho: Callable, usuario: str) -> None:
                 st.session_state["fin_flash"] = f"Acesso de {nome} bloqueado."
                 st.rerun()
 
+    # --- cobranças do Honorários
+    if v["cliente_id"]:
+        st.subheader(f"Cobranças no Honorários · {v['cliente_nome']}")
+        if not cob_esc:
+            st.caption("Nenhuma cobrança em aberto ou nos últimos 12 meses.")
+        for i, c in enumerate(sorted(cob_esc, key=lambda c: c["vencimento"] or dt.date.min, reverse=True)):
+            _cartao_cobranca(c, f"adm{i}")
+
     # --- novo boleto
-    st.subheader("Publicar boleto")
+    st.subheader("Publicar boleto avulso (fora do Honorários)")
     with st.form("fin_boleto_form", clear_on_submit=True):
         c = st.columns([2, 1, 1])
         descricao = c[0].text_input("Descrição", placeholder="Mensalidade Hub - 12/2026")

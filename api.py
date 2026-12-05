@@ -75,6 +75,29 @@ def _startup() -> None:
     _iniciar_sinc_obrigacoes()
     _iniciar_sinc_nfse()
     _iniciar_acomp_juceg()
+    _iniciar_bloqueio_auto()
+
+
+# Financeiro: bloqueio/desbloqueio automático dos escritórios vinculados ao
+# Honorários Control (regra "automático após X dias"). FINANCEIRO_AVALIA_S=0
+# desliga (os testes desligam).
+_FIN_AVALIA_S = int(os.environ.get("FINANCEIRO_AVALIA_S", "1800") or 0)
+
+
+def _laco_bloqueio_auto() -> None:
+    while True:
+        time.sleep(_FIN_AVALIA_S)
+        try:
+            r = financeiro.avaliar_bloqueios()
+            if r["bloqueados"] or r["desbloqueados"] or r["erro"]:
+                print(f"[financeiro] bloqueio automático: {r}", flush=True)
+        except Exception as e:  # noqa: BLE001 - o laço nunca pode morrer
+            print(f"[financeiro] avaliação de bloqueios falhou: {type(e).__name__}", flush=True)
+
+
+def _iniciar_bloqueio_auto() -> None:
+    if _FIN_AVALIA_S > 0:
+        threading.Thread(target=_laco_bloqueio_auto, name="financeiro-bloqueio", daemon=True).start()
 
 
 # Admissões: o Acessórias não avisa quando chega solicitação (sem webhook),

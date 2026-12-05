@@ -92,3 +92,49 @@ def test_boletos_e_download(cli):
     assert pago["status"] == financeiro.PAGO and pago["pago_em"] and not pago["vencido"]
     financeiro.remover_boleto(bid)
     assert len(financeiro.listar_boletos(ESC_A)) == 1
+
+
+def test_decidir_bloqueio_automatico():
+    A, M = financeiro.AUTOMATICO, financeiro.MANUAL
+    assert financeiro.decidir_bloqueio(M, 10, 40, False, "") is None
+    assert financeiro.decidir_bloqueio(A, 10, 10, False, "") is True
+    assert financeiro.decidir_bloqueio(A, 10, 9, False, "") is None
+    assert financeiro.decidir_bloqueio(A, 10, 0, True, financeiro.POR_AUTOMATICO) is False
+    # bloqueio manual nunca é desfeito sozinho
+    assert financeiro.decidir_bloqueio(A, 10, 0, True, "super") is None
+
+
+def test_maior_atraso():
+    hoje = dt.date(2026, 12, 5)
+    cob = [
+        {"situacao": "vencido", "vencimento": dt.date(2026, 11, 10)},
+        {"situacao": "vencido", "vencimento": dt.date(2026, 11, 30)},
+        {"situacao": "pago", "vencimento": dt.date(2026, 10, 10)},
+        {"situacao": "aberto", "vencimento": dt.date(2026, 12, 10)},
+    ]
+    assert financeiro.maior_atraso(cob, hoje) == 25
+    assert financeiro.maior_atraso([], hoje) == 0
+
+
+def test_avaliar_bloqueios_com_honorarios(cli, monkeypatch):
+    venc = (dt.date.today() - dt.timedelta(days=15)).isoformat()
+    respostas = {"cob": [{"clienteId": 7, "situacao": "vencido", "vencimento": venc, "valor": 100}]}
+    monkeypatch.setattr(financeiro, "_get", lambda caminho, params, ttl=120: [dict(c) for c in respostas["cob"]])
+    financeiro.vincular_cliente(ESC_A, 7, "Cliente A")
+    financeiro.definir_regra_bloqueio(ESC_A, financeiro.AUTOMATICO, 10)
+    r = financeiro.avaliar_bloqueios()
+    assert r["bloqueados"] == [ESC_A] and financeiro.esta_bloqueado(ESC_A)
+    assert financeiro.situacao_bloqueio(ESC_A)["por"] == financeiro.POR_AUTOMATICO
+    # pagou: libera sozinho
+    respostas["cob"] = [{"clienteId": 7, "situacao": "pago", "vencimento": venc, "valor": 100}]
+    r = financeiro.avaliar_bloqueios()
+    assert r["desbloqueados"] == [ESC_A] and not financeiro.esta_bloqueado(ESC_A)
+    # Honorários fora do ar: ninguém é bloqueado nem liberado
+    def fora(*a, **k):
+        raise financeiro.IntegracaoErro("fora do ar")
+    monkeypatch.setattr(financeiro, "_get", fora)
+    financeiro.definir_bloqueio(ESC_A, True, "x", por=financeiro.POR_AUTOMATICO)
+    r = financeiro.avaliar_bloqueios()
+    assert r["erro"] and financeiro.esta_bloqueado(ESC_A)
+    financeiro.vincular_cliente(ESC_A, None)
+    financeiro.definir_regra_bloqueio(ESC_A, financeiro.MANUAL, 10)
