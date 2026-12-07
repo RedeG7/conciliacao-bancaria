@@ -398,6 +398,8 @@ def _tela_login() -> None:
                     <div><div class="happ-dept-name">Societário</div><div class="happ-dept-desc">Processos e Documentos</div></div></div>
                 <div class="happ-dept-item"><div class="happ-dept-icon">☁️</div>
                     <div><div class="happ-dept-name">TI</div><div class="happ-dept-desc">Integrações e Automação</div></div></div>
+                <div class="happ-dept-item"><div class="happ-dept-icon">💬</div>
+                    <div><div class="happ-dept-name">Atendimento</div><div class="happ-dept-desc">Gestão de atendimento (IA)</div></div></div>
             </div>
             """,
             unsafe_allow_html=True,

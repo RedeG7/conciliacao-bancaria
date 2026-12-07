@@ -61,8 +61,11 @@ log = logging.getLogger(__name__)
 
 # Versão do app, mostrada na tela. A cada atualização: suba VERSAO e
 # acrescente a entrada no topo de NOVIDADES (o teste confere que batem).
-VERSAO = "1.13"
+VERSAO = "1.14"
 NOVIDADES = [
+    ("1.14", "07/12/2026", [
+        "Tela de login do Hub: novo item Atendimento, Gestão de atendimento (IA), na lista de departamentos.",
+    ]),
     ("1.13", "05/12/2026", [
         "Correção: em Financeiro e Bloqueios, dar dois cliques na tabela de escritórios abria uma caixa "
         "que ficava parada na tela ao rolar a página. A tabela agora é fixa, sem essa caixa.",
