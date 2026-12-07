@@ -1,8 +1,16 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.9.0';
+export const VERSAO = '1.10.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.10.0',
+    data: '2026-12-07',
+    itens: [
+      'Horário de funcionamento em Ajustes › Horário: dias da semana, abertura, fechamento e horário de almoço',
+      'Fora do horário e no almoço, o cliente recebe um aviso automático com o horário e o protocolo (mensagens editáveis). A assistente de IA continua atendendo e avisa que a equipe responde no próximo horário',
+    ],
+  },
   {
     versao: '1.9.0',
     data: '2026-12-07',

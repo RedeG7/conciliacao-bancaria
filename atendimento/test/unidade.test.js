@@ -142,3 +142,22 @@ test('IA prometeu transferir: o sistema percebe e acha o setor citado', async ()
   assert.equal(setorCitado('Vou passar para o setor contabil.', setores), 3);
   assert.equal(setorCitado('Vou passar para um atendente.', setores), null);
 });
+
+// 1.10.0: horário de funcionamento (fuso de Brasília)
+import { situacaoHorario, textoHorario, validarHorario } from '../src/horario.js';
+test('horário de funcionamento', () => {
+  const cfg = { ...PADROES, horario_ativo: 'true' };
+  const em = (iso) => situacaoHorario(cfg, new Date(iso));
+  // 07/12/2026 é segunda-feira; Brasília = UTC-3
+  assert.deepEqual(em('2026-12-07T10:00:00Z'), { aberto: false, motivo: 'fechado' }); // 7h
+  assert.deepEqual(em('2026-12-07T11:00:00Z'), { aberto: true, motivo: null });       // 8h
+  assert.deepEqual(em('2026-12-07T15:30:00Z'), { aberto: false, motivo: 'almoco' });  // 12h30
+  assert.deepEqual(em('2026-12-07T17:00:00Z'), { aberto: true, motivo: null });       // 14h
+  assert.deepEqual(em('2026-12-07T21:00:00Z'), { aberto: false, motivo: 'fechado' }); // 18h
+  assert.deepEqual(em('2026-12-12T14:00:00Z'), { aberto: false, motivo: 'fechado' }); // sábado 11h
+  assert.equal(situacaoHorario({ ...PADROES }, new Date()), null); // desligado
+  assert.equal(textoHorario(cfg), 'segunda a sexta, das 8h às 18h (almoço das 12h às 14h)');
+  assert.equal(textoHorario({ ...cfg, horario_dias: '1,3,5', almoco_ativo: 'false', horario_inicio: '07:30' }), 'seg, qua e sex, das 7h30 às 18h');
+  assert.throws(() => validarHorario({ ...cfg, horario_fim: '07:00' }), /depois do início/);
+  assert.throws(() => validarHorario({ ...cfg, horario_dias: '' }), /pelo menos um dia/);
+});

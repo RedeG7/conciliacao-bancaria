@@ -17,6 +17,7 @@ import { resumirParaAtendente, comportamentos } from './bot.js';
 import { configIA, rodarIA, MODELOS_PADRAO } from './ia.js';
 import { VERSAO, NOVIDADES } from './versao.js';
 import * as lotes from './lotes.js';
+import { validarHorario } from './horario.js';
 import {
   podeVer, condicaoSQL, pode, podeUsarConexao, PERMISSOES, permissoesPadrao, permissoesEfetivas, limparPermissoes,
 } from './acesso.js';
@@ -466,6 +467,9 @@ gestor.put('/config', r(async (req, res) => {
   if (cor != null && cor !== '' && !/^#[0-9a-f]{6}$/i.test(cor)) throw new Error('Cor inválida. Use o formato #RRGGBB.');
   if (req.body) delete req.body.marca_logo; // a logo só muda pelo envio do arquivo
   if (req.body?.marca_nome != null) req.body.marca_nome = String(req.body.marca_nome).replace(/\s+/g, ' ').trim().slice(0, 40);
+  if (req.body && ['horario_ativo', 'horario_inicio', 'horario_dias', 'almoco_ativo'].some((k) => k in req.body)) {
+    validarHorario({ ...(await lerConfig(req.office)), ...req.body });
+  }
   await salvarConfig(req.office, req.body || {});
   res.json(configParaTela(await lerConfig(req.office)));
 }));

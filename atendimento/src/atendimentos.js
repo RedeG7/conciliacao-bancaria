@@ -12,6 +12,7 @@ import { emitir } from './eventos.js';
 import { iaConversa, responderCliente, comportamentos } from './bot.js';
 import { transcreverAudio } from './ia.js';
 import { lerNota, primeiroNome, formatarTelefone, chaveComparacao } from './util.js';
+import { situacaoHorario, textoHorario, textoAlmoco } from './horario.js';
 
 const AVALIACAO_VALE_MS = 2 * 24 * 60 * 60 * 1000;
 const urlMidia = (arquivo) => (arquivo ? `/midia/${arquivo}` : null);
@@ -194,15 +195,33 @@ export async function receberMensagem(ev) {
   await q('UPDATE atendimentos SET nao_lidas = nao_lidas + 1 WHERE id = $1', [a.id]);
   a = await avisarMudanca(office, a.id);
 
+  // fora do horário (ou no almoço): avisa o cliente; a IA continua atendendo
+  const horario = a.grupo ? null : situacaoHorario(cfg);
+  const fora = !!horario && !horario.aberto && ['ia', 'fila'].includes(a.status);
   if (a.grupo) {
     if (novo) await avisarEquipe(a, cfg, 'Nova conversa de grupo na fila').catch(() => {});
   } else if (a.status === 'ia') {
+    if (fora) await avisarHorario(a, cfg, horario).catch(() => {});
     await rodarAssistente(a, cfg, { textoIA, imagens });
   } else if (novo) {
-    // sem IA: confirma o recebimento com o protocolo
-    await enviarAoCliente(a, preencher(cfg.msg_sem_ia, valoresMensagem(a))).catch(() => {});
+    // sem IA: confirma o recebimento com o protocolo (fora do horário, o aviso já traz o protocolo)
+    if (fora) await avisarHorario(a, cfg, horario).catch(() => {});
+    else await enviarAoCliente(a, preencher(cfg.msg_sem_ia, valoresMensagem(a))).catch(() => {});
     await avisarEquipe(a, cfg, 'Novo atendimento na fila').catch(() => {});
+  } else if (fora) {
+    await avisarHorario(a, cfg, horario).catch(() => {});
   }
+}
+
+// Aviso de fora do horário / almoço: no máximo um a cada 3 horas por atendimento
+async function avisarHorario(a, cfg, horario) {
+  if (a.aviso_horario_em && Date.now() - new Date(a.aviso_horario_em).getTime() < 3 * 3600 * 1000) return;
+  const modelo = horario.motivo === 'almoco' ? cfg.msg_almoco : cfg.msg_fora_horario;
+  const texto = preencher(modelo, valoresMensagem(a, { horario: textoHorario(cfg), almoco: textoAlmoco(cfg), escritorio: await nomeEscritorio(a.office) }));
+  if (!texto) return;
+  await q('UPDATE atendimentos SET aviso_horario_em = NOW() WHERE id = $1', [a.id]);
+  a.aviso_horario_em = new Date();
+  await enviarAoCliente(a, texto);
 }
 
 async function rodarAssistente(a, cfg, { textoIA, imagens }) {

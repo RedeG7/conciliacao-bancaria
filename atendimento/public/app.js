@@ -1471,14 +1471,14 @@ function mapaCalor(celulas) {
 }
 
 // ------------------------------------------------------------------ configurações
-const ABAS_CONFIG = [['conexoes', 'Conexões'], ['setores', 'Setores'], ['equipe', 'Equipe'], ['ia', 'Assistente de IA'], ['mensagens', 'Mensagens automáticas'], ['respostas', 'Respostas rápidas'], ['marca', 'Identidade visual']];
+const ABAS_CONFIG = [['conexoes', 'Conexões'], ['setores', 'Setores'], ['equipe', 'Equipe'], ['ia', 'Assistente de IA'], ['mensagens', 'Mensagens automáticas'], ['horario', 'Horário'], ['respostas', 'Respostas rápidas'], ['marca', 'Identidade visual']];
 
 async function telaConfig(aba) {
   definirTitulo('Ajustes');
   const c = $('#conteudo');
   c.innerHTML = `<div class="abas">${ABAS_CONFIG.filter(([k]) => ehGestor() || k === 'conexoes').map(([k, t]) => `<a class="aba ${k === aba ? 'ativa' : ''}" href="#/config/${k}" style="text-decoration:none">${t}</a>`).join('')}</div><div id="cfg"></div>`;
   await carregarCadastros().catch(falhou);
-  ({ conexoes: cfgConexoes, setores: cfgSetores, equipe: cfgEquipe, ia: cfgIA, mensagens: cfgMensagens, respostas: cfgRespostas, marca: cfgMarca }[aba] || cfgConexoes)();
+  ({ conexoes: cfgConexoes, setores: cfgSetores, equipe: cfgEquipe, ia: cfgIA, mensagens: cfgMensagens, horario: cfgHorario, respostas: cfgRespostas, marca: cfgMarca }[aba] || cfgConexoes)();
 }
 
 function cfgConexoes() {
@@ -1725,6 +1725,58 @@ async function cfgIA() {
     e.target.disabled = true; $('#ia-teste').textContent = 'Perguntando…';
     try { await salvar(); const r = await api('/config/testar-ia', { method: 'POST', body: {} }); $('#ia-teste').textContent = `${r.modelo}: "${r.resposta}"`; } catch (err) { $('#ia-teste').textContent = ''; falhou(err); }
     e.target.disabled = false;
+  };
+}
+
+// Ajustes › Horário: dias, expediente, almoço e os avisos ao cliente
+async function cfgHorario() {
+  const el = $('#cfg');
+  const c = await api('/config').catch(falhou);
+  if (!c) return;
+  const dias = String(c.horario_dias || '').split(',').map(Number);
+  const NOMES = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
+  const ordem = [1, 2, 3, 4, 5, 6, 0]; // a semana começando na segunda
+  el.innerHTML = `<div class="ajuda" style="margin-bottom:14px">Fora do horário e no almoço, quem manda mensagem recebe um aviso automático com o horário de atendimento (no máximo um a cada 3 horas por conversa). A assistente de IA continua atendendo e sabe que a equipe só responde no próximo horário. Vale o horário de Brasília.</div>
+    <div class="cartao"><div class="corpo" style="display:flex;flex-direction:column;gap:18px">
+      <label class="linha-chave"><span class="chave"><input type="checkbox" id="horario_ativo" ${c.horario_ativo === 'true' ? 'checked' : ''}><span></span></span><span class="txt"><b>Usar horário de funcionamento</b><p>Desligado, o sistema funciona como antes, sem aviso de horário.</p></span></label>
+      <div class="campo"><span>Dias de atendimento</span><div class="chips" id="h-dias">${ordem.map((d) => `<label class="chip-sel"><input type="checkbox" value="${d}" ${dias.includes(d) ? 'checked' : ''}>${NOMES[d]}</label>`).join('')}</div></div>
+      <div class="grade-horario">
+        <label class="campo"><span>Abre às</span><input class="entrada" type="time" id="horario_inicio" value="${h(c.horario_inicio)}"></label>
+        <label class="campo"><span>Fecha às</span><input class="entrada" type="time" id="horario_fim" value="${h(c.horario_fim)}"></label>
+      </div>
+      <label class="linha-chave"><span class="chave"><input type="checkbox" id="almoco_ativo" ${c.almoco_ativo === 'true' ? 'checked' : ''}><span></span></span><span class="txt"><b>Horário de almoço</b><p>Pausa no meio do expediente, com aviso próprio.</p></span></label>
+      <div class="grade-horario" id="h-almoco">
+        <label class="campo"><span>Almoço das</span><input class="entrada" type="time" id="almoco_inicio" value="${h(c.almoco_inicio)}"></label>
+        <label class="campo"><span>até</span><input class="entrada" type="time" id="almoco_fim" value="${h(c.almoco_fim)}"></label>
+      </div>
+      <div class="ajuda" id="h-resumo" style="margin:0"></div>
+      <label class="campo"><span>Aviso fora do horário</span><textarea class="entrada" id="msg_fora_horario" rows="3">${h(c.msg_fora_horario)}</textarea>
+        <small>Campos: {cliente}, {protocolo}, {horario} (ex.: segunda a sexta, das 8h às 18h), {escritorio}.</small></label>
+      <label class="campo" id="h-msg-almoco"><span>Aviso no horário de almoço</span><textarea class="entrada" id="msg_almoco" rows="3">${h(c.msg_almoco)}</textarea>
+        <small>Campos: {cliente}, {protocolo}, {almoco} (ex.: 12h às 14h), {horario}, {escritorio}.</small></label>
+      <div><button class="btn primario" id="h-salvar">Salvar</button></div>
+    </div></div>`;
+  const hora = (v) => String(v || '').replace(/^0(\d)/, '$1').replace(/:00$/, 'h').replace(/^(\d+):(\d+)$/, '$1h$2');
+  const resumo = () => {
+    const marcados = $$('#h-dias input:checked', el).map((i) => Number(i.value));
+    const nomes = ordem.filter((d) => marcados.includes(d)).map((d) => NOMES[d].toLowerCase());
+    const almoco = $('#almoco_ativo', el).checked;
+    $('#h-almoco', el).hidden = !almoco;
+    $('#h-msg-almoco', el).hidden = !almoco;
+    $('#h-resumo', el).innerHTML = !$('#horario_ativo', el).checked ? 'Horário desligado: nenhum aviso é enviado.'
+      : !nomes.length ? 'Marque pelo menos um dia.'
+        : `Atendimento: <b>${h(nomes.join(', '))}</b>, das <b>${hora($('#horario_inicio', el).value)}</b> às <b>${hora($('#horario_fim', el).value)}</b>${almoco ? `, almoço das <b>${hora($('#almoco_inicio', el).value)}</b> às <b>${hora($('#almoco_fim', el).value)}</b>` : ''}.`;
+  };
+  $$('input', el).forEach((i) => i.addEventListener('change', resumo));
+  resumo();
+  $('#h-salvar', el).onclick = async () => {
+    const body = {
+      horario_ativo: $('#horario_ativo', el).checked,
+      horario_dias: $$('#h-dias input:checked', el).map((i) => i.value).join(','),
+      almoco_ativo: $('#almoco_ativo', el).checked,
+    };
+    for (const k of ['horario_inicio', 'horario_fim', 'almoco_inicio', 'almoco_fim', 'msg_fora_horario', 'msg_almoco']) body[k] = $(`#${k}`, el).value;
+    try { await api('/config', { method: 'PUT', body }); toast('Horário salvo.'); } catch (e) { falhou(e); }
   };
 }
 

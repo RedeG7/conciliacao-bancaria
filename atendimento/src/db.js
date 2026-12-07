@@ -234,6 +234,8 @@ CREATE INDEX IF NOT EXISTS lote_itens_lote ON lote_itens (lote_id);
 -- 1.5.0: quem começou a conversa (cliente = passivo, equipe = ativo). As antigas
 -- iniciadas pela equipe nasceram já assumidas, no mesmo instante da abertura.
 ALTER TABLE atendimentos ADD COLUMN IF NOT EXISTS origem TEXT NOT NULL DEFAULT 'cliente';
+-- 1.10.0: quando o cliente recebeu o aviso de fora do horário (manda uma vez por período)
+ALTER TABLE atendimentos ADD COLUMN IF NOT EXISTS aviso_horario_em TIMESTAMPTZ;
 UPDATE atendimentos SET origem = 'equipe' WHERE origem = 'cliente' AND assumido_em = criado_em AND fila_em = criado_em;
 
 -- 1.6.0: grupo fica sempre aberto e sem dono (só na aba Grupos)

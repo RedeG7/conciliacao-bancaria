@@ -31,6 +31,17 @@ export const PADROES = {
   assinar_mensagens: 'true',
   // envio em lote de PDFs ({cliente}, {nome}, {arquivo}, {escritorio})
   msg_lote: 'Olá, {nome}! Segue o documento *{arquivo}*.',
+  // horário de funcionamento (Ajustes > Horário). Dias: 0 = domingo ... 6 = sábado
+  horario_ativo: 'false',
+  horario_dias: '1,2,3,4,5',
+  horario_inicio: '08:00',
+  horario_fim: '18:00',
+  almoco_ativo: 'true',
+  almoco_inicio: '12:00',
+  almoco_fim: '14:00',
+  // avisos ({cliente}, {protocolo}, {horario}, {almoco}, {escritorio})
+  msg_fora_horario: 'Olá, {cliente}! Recebemos sua mensagem. Nosso horário de atendimento é de {horario}. A equipe responde assim que voltar. Seu protocolo é *{protocolo}*.',
+  msg_almoco: 'Olá, {cliente}! Recebemos sua mensagem. A equipe está no horário de almoço (das {almoco}) e responde assim que voltar. Seu protocolo é *{protocolo}*.',
   // identidade visual (Ajustes > Identidade visual)
   marca_cor: '',
   marca_nome: '',

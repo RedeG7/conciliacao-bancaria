@@ -8,6 +8,7 @@
 // As ferramentas só juntam "ações"; quem chama aplica no banco (atendimentos.js).
 import { configIA, rodarIA, paraWhatsApp } from './ia.js';
 import { ligado } from './config.js';
+import { situacaoHorario, textoHorario } from './horario.js';
 
 export function comportamentos(cfg) {
   return {
@@ -137,6 +138,13 @@ export function montarSistema({ cfg, setores, equipe = [], contato, atendimento,
   if (equipe.length) {
     partes.push('EQUIPE (só para transferir; nunca passe telefone, e-mail ou outros dados da equipe ao cliente):\n'
       + equipe.map((u) => `- id ${u.id}: ${u.nome}${u.setores.length ? ` (${u.setores.join(', ')})` : ''}`).join('\n'));
+  }
+
+  const horario = situacaoHorario(cfg);
+  if (horario) {
+    partes.push(`HORÁRIO DE ATENDIMENTO DA EQUIPE: ${textoHorario(cfg)} (horário de Brasília).`
+      + (horario.aberto ? ' Agora a equipe está no horário de atendimento.'
+        : ` Agora a equipe está ${horario.motivo === 'almoco' ? 'no horário de almoço' : 'fora do horário'}: o cliente já recebeu um aviso automático com o horário. Continue ajudando normalmente; ao registrar protocolo ou transferir, diga que a equipe responde no próximo horário de atendimento. Nunca diga que alguém vai responder agora ou em instantes.`));
   }
 
   const oQueFazer = [];

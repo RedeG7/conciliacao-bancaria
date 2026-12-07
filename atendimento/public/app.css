@@ -140,6 +140,8 @@ textarea.entrada { height: auto; padding: 10px 12px; resize: vertical; min-heigh
 .etiqueta.alta { background: var(--danger-soft); color: var(--danger); }
 .vazio { text-align: center; color: var(--text-3); padding: 40px 20px; }
 /* 1.9.0: envio em lote e identificadores */
+.grade-horario { display: grid; grid-template-columns: repeat(2, minmax(0, 180px)); gap: 14px; }
+.grade-horario[hidden], .campo[hidden] { display: none; }
 .lote-novo { display: flex; flex-direction: column; gap: 14px; }
 .zona-pdf { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 26px 20px; border: 2px dashed var(--border); border-radius: var(--radius); text-align: center; cursor: pointer; color: var(--text-2); transition: border-color .15s, background .15s; }
 .zona-pdf small { max-width: 620px; color: var(--text-3); }
