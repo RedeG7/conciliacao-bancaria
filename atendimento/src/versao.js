@@ -1,8 +1,16 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.12.2';
+export const VERSAO = '1.13.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.13.0',
+    data: '2026-12-07',
+    itens: [
+      'Finalizados: um card por contato (o atendimento mais recente), com a quantidade de atendimentos dele. Na busca, o contato também aparece uma vez só',
+      'Ao abrir a conversa, o histórico do contato fica todo nela: as mensagens dos atendimentos anteriores aparecem acima, separadas por protocolo',
+    ],
+  },
   {
     versao: '1.12.2',
     data: '2026-12-07',

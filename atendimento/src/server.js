@@ -150,17 +150,20 @@ api.get('/atendimentos', r(async (req, res) => {
       OR (${pn} <> '' AND EXISTS (SELECT 1 FROM contato_identificadores i WHERE i.contato_id = a.contato_id AND i.numero LIKE '%' || ${pn} || '%')))`);
   }
   const limite = status === 'finalizado' ? 200 : 500;
-  const lista = await todos(
-    `SELECT ${atend.CAMPOS_LISTA}
+  const sql = `SELECT ${atend.CAMPOS_LISTA},
+         (SELECT COUNT(*)::int FROM atendimentos z WHERE z.office = a.office AND z.telefone = a.telefone) AS total_atendimentos
        FROM atendimentos a
        LEFT JOIN contatos c ON c.id = a.contato_id
        LEFT JOIN setores s ON s.id = a.setor_id
        LEFT JOIN usuarios u ON u.id = a.atendente_id
        LEFT JOIN conexoes x ON x.id = a.conexao_id
-      WHERE ${cond.join(' AND ')}
-      ORDER BY a.ultima_mensagem_em DESC LIMIT ${limite}`,
-    params
-  );
+      WHERE ${cond.join(' AND ')}`;
+  // Finalizados: um card por contato (o atendimento mais recente); os outros
+  // ficam no histórico da conversa, ao abrir o card
+  const lista = status === 'finalizado'
+    ? await todos(`SELECT * FROM (SELECT DISTINCT ON (a.telefone) * FROM (${sql}) a ORDER BY a.telefone, a.ultima_mensagem_em DESC) u
+                    ORDER BY u.ultima_mensagem_em DESC LIMIT ${limite}`, params)
+    : await todos(`${sql} ORDER BY a.ultima_mensagem_em DESC LIMIT ${limite}`, params);
   res.json(lista);
 }));
 
@@ -170,11 +173,18 @@ api.get('/atendimentos/:id', r(async (req, res) => {
   const [mensagens, contato, anteriores] = await Promise.all([
     atend.mensagensDo(req.office, a.id),
     um(`SELECT c.*, (SELECT COALESCE(json_agg(json_build_object('tipo', i.tipo, 'numero', i.numero) ORDER BY i.id), '[]') FROM contato_identificadores i WHERE i.contato_id = c.id) AS identificadores FROM contatos c WHERE c.id = $1`, [a.contato_id]),
-    todos(`SELECT id, protocolo, status, assunto, criado_em, avaliacao, setor_id, atendente_id, grupo, conexao_id FROM atendimentos
+    todos(`SELECT id, protocolo, status, assunto, criado_em, finalizado_em, avaliacao, setor_id, atendente_id, grupo, conexao_id FROM atendimentos
             WHERE office = $1 AND telefone = $2 AND id <> $3 ORDER BY criado_em DESC LIMIT 30`, [req.office, a.telefone, a.id])
       .then((l) => l.filter((x) => podeVer(req.usuario, x)).slice(0, 10)),
   ]);
-  res.json({ atendimento: a, mensagens, contato, anteriores });
+  // histórico do contato numa conversa só: as mensagens dos outros atendimentos
+  // dele (os mesmos que a pessoa pode ver em "Atendimentos anteriores")
+  const historico = anteriores.length
+    ? await todos(`SELECT * FROM (SELECT * FROM mensagens WHERE office = $1 AND atendimento_id = ANY($2::bigint[])
+                     ORDER BY criado_em DESC, id DESC LIMIT 2000) h ORDER BY criado_em, id`,
+      [req.office, anteriores.map((x) => x.id)])
+    : [];
+  res.json({ atendimento: a, mensagens, contato, anteriores, historico });
 }));
 
 api.post('/atendimentos/:id/lido', r(async (req, res) => res.json(await atend.marcarLido(req.office, Number(req.params.id)))));

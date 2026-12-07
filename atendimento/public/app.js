@@ -347,7 +347,10 @@ async function sincronizar() {
           const msgsMudaram = d.mensagens.length !== E.detalhe.mensagens.length
             || d.mensagens.some((m) => !E.detalhe.mensagens.some((x) => x.id === m.id));
           const atMudou = JSON.stringify(d.atendimento) !== JSON.stringify(E.detalhe.atendimento);
-          if (msgsMudaram) { E.detalhe.mensagens = d.mensagens; desenharMensagens(true); }
+          const histMudou = (d.historico || []).length !== (E.detalhe.historico || []).length;
+          if (histMudou) E.detalhe.historico = d.historico;
+          if (msgsMudaram) E.detalhe.mensagens = d.mensagens;
+          if (msgsMudaram || histMudou) desenharMensagens(true);
           if (atMudou) {
             Object.assign(E.detalhe, { atendimento: d.atendimento, contato: d.contato, anteriores: d.anteriores });
             desenharCabecalhoChat(); desenharFaixa(); desenharDetalhe();
@@ -504,10 +507,24 @@ async function carregarLista(silencioso = false) {
   } catch (e) { if (!silencioso) falhou(e); }
 }
 
+// um card por contato: dos finalizados de um mesmo telefone fica só o mais
+// recente, e nenhum se o contato tem atendimento aberto na lista (o histórico
+// todo aparece dentro da conversa)
+function umPorContato(lista) {
+  const abertos = new Set(lista.filter((a) => a.status !== 'finalizado').map((a) => a.telefone));
+  const vistos = new Set();
+  return [...lista].sort((x, y) => new Date(y.ultima_mensagem_em) - new Date(x.ultima_mensagem_em)).filter((a) => {
+    if (a.status !== 'finalizado') return true;
+    if (abertos.has(a.telefone) || vistos.has(a.telefone)) return false;
+    vistos.add(a.telefone);
+    return true;
+  });
+}
+
 function filtrar(lista) {
   const meu = E.eu.usuario.id;
-  if (E.busca.trim()) return lista.filter((a) => !a.grupo || pode('grupos'));
-  if (E.filtro === 'finalizado') return lista.filter((a) => a.status === 'finalizado');
+  if (E.busca.trim()) return umPorContato(lista.filter((a) => !a.grupo || pode('grupos')));
+  if (E.filtro === 'finalizado') return umPorContato(lista.filter((a) => a.status === 'finalizado'));
   if (E.filtro === 'grupos') return lista.filter((a) => a.grupo && a.status !== 'finalizado');
   const individuais = lista.filter((a) => !a.grupo);
   if (E.filtro === 'meus') return individuais.filter((a) => a.atendente_id === meu && a.status !== 'finalizado');
@@ -557,6 +574,7 @@ function desenharLista() {
           ${a.origem === 'celular' ? '<span class="etiqueta">📱 Do celular</span>' : ''}
           ${a.origem === 'lote' ? '<span class="etiqueta finalizado">📎 Envio em lote</span>' : E.filtro !== a.status || E.busca.trim() ? `<span class="etiqueta ${a.status}">${STATUS[a.status]}</span>` : ''}
           ${a.prioridade === 'alta' ? '<span class="etiqueta alta">Alta</span>' : ''}
+          ${a.total_atendimentos > 1 ? `<span class="etiqueta" title="Abra para ver o histórico completo">🗂 ${a.total_atendimentos} atendimentos</span>` : ''}
           ${a.atendente_nome && a.status === 'atendimento' && E.filtro !== 'meus' ? `<span class="etiqueta">${h(a.atendente_nome.split(' ')[0])}</span>` : ''}
           ${a.atendente_id && a.status === 'fila' ? `<span class="etiqueta fila">Para ${a.atendente_id === E.eu.usuario.id ? 'você' : h(a.atendente_nome.split(' ')[0])}</span>` : ''}
           ${espera != null ? `<span class="espera">⏱ ${duracao(espera)}</span>` : ''}
@@ -666,10 +684,26 @@ function desenharMensagens(rolar = false) {
   if (!el || !E.detalhe) return;
   const perto = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
   let dia = '';
-  el.innerHTML = E.detalhe.mensagens.map((m) => {
+  let atendAnterior = null;
+  // histórico do contato numa conversa só: mensagens dos outros atendimentos
+  // dele + as deste, em ordem, com uma divisória a cada protocolo
+  const atual = E.detalhe.atendimento;
+  const porId = new Map([...(E.detalhe.anteriores || []), atual].map((x) => [x.id, x]));
+  const todas = [...(E.detalhe.historico || []), ...E.detalhe.mensagens]
+    .sort((x, y) => new Date(x.criado_em) - new Date(y.criado_em) || x.id - y.id);
+  const variosAtendimentos = new Set(todas.map((m) => m.atendimento_id)).size > 1;
+  el.innerHTML = todas.map((m) => {
     const d = new Date(m.criado_em);
     const dd = d.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: 'short' });
-    const sep = dd !== dia ? `<div class="dia-sep">${h(dd)}</div>` : '';
+    let sep = '';
+    if (variosAtendimentos && m.atendimento_id !== atendAnterior) {
+      const at = porId.get(m.atendimento_id);
+      const fim = at?.status === 'finalizado' && at.finalizado_em ? ` · finalizado em ${new Date(at.finalizado_em).toLocaleDateString('pt-BR')}` : '';
+      sep = `<div class="dia-sep protocolo-sep">${m.atendimento_id === atual.id ? 'Este atendimento' : 'Atendimento'} · protocolo ${h(at?.protocolo || '')}${fim}${at?.avaliacao ? ` · ${'★'.repeat(at.avaliacao)}` : ''}</div>`;
+      atendAnterior = m.atendimento_id;
+      dia = '';
+    }
+    if (dd !== dia) sep += `<div class="dia-sep">${h(dd)}</div>`;
     dia = dd;
     const cls = m.autor === 'cliente' ? 'cliente' : m.autor === 'ia' ? 'ia' : m.autor === 'nota' ? 'nota' : m.autor === 'sistema' ? 'sistema' : 'eu';
     const autor = m.autor === 'ia' ? `${ic('ia', 'width="13" height="13"')} ${h(m.autor_nome || 'Assistente')}`

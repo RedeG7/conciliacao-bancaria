@@ -227,6 +227,7 @@ textarea.entrada { height: auto; padding: 10px 12px; resize: vertical; min-heigh
 .chat-cab .acoes { margin-left: auto; display: flex; gap: 8px; }
 .mensagens { flex: 1; overflow: auto; padding: 18px 6% 10px; display: flex; flex-direction: column; gap: 4px; }
 .dia-sep { align-self: center; font-size: 11.5px; font-weight: 600; color: var(--text-2); background: var(--surface); padding: 4px 12px; border-radius: 8px; margin: 10px 0; box-shadow: var(--shadow); }
+.dia-sep.protocolo-sep { align-self: stretch; text-align: center; color: var(--text-3); background: transparent; box-shadow: none; border-top: 1px dashed var(--border, rgba(127,127,127,.35)); border-radius: 0; padding-top: 10px; margin-top: 18px; }
 .msg { max-width: min(72%, 560px); padding: 8px 12px 6px; border-radius: 14px; background: var(--bolha-cliente); box-shadow: 0 1px 1px rgba(0,0,0,.06); align-self: flex-start; word-wrap: break-word; white-space: pre-wrap; position: relative; }
 .msg.eu { align-self: flex-end; background: var(--bolha-eu); border-bottom-right-radius: 4px; }
 .msg.cliente { border-bottom-left-radius: 4px; }
