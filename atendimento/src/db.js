@@ -257,6 +257,8 @@ ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS dados JSONB;
 -- 1.16.0: mensagem apagada (pela equipe, pelo celular ou pelo cliente). O texto fica guardado para a equipe
 ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS apagada_em TIMESTAMPTZ;
 ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS apagada_por TEXT;
+-- 1.19.0: foto de cada pessoa da equipe
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS foto TEXT;
 UPDATE atendimentos SET origem = 'equipe' WHERE origem = 'cliente' AND assumido_em = criado_em AND fila_em = criado_em;
 
 -- 1.6.0: grupo fica sempre aberto e sem dono (só na aba Grupos)

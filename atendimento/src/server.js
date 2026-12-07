@@ -334,11 +334,33 @@ api.get('/lotes-clientes', exigirPermissao('envio_lote'), r(async (req, res) => 
 api.get('/setores', r(async (req, res) => res.json(await todos('SELECT * FROM setores WHERE office = $1 ORDER BY ordem, nome', [req.office]))));
 api.get('/equipe', r(async (req, res) => {
   const lista = await todos(
-    `SELECT u.id, u.login, u.nome, u.papel, u.setores, u.conexoes, u.conexao_padrao, u.whatsapp, u.ativo, u.ultimo_acesso, u.permissoes,
+    `SELECT u.id, u.login, u.nome, u.papel, u.setores, u.conexoes, u.conexao_padrao, u.whatsapp, u.ativo, u.ultimo_acesso, u.permissoes, u.foto,
             (SELECT o.login FROM usuarios o WHERE o.office = u.office AND o.id <> u.id AND lower(o.login) = lower(u.login)
               ORDER BY o.ultimo_acesso DESC NULLS LAST LIMIT 1) AS repetido_de
        FROM usuarios u WHERE u.office = $1 ORDER BY u.nome`, [req.office]);
   res.json(lista.map((u) => ({ ...u, permissoes: permissoesEfetivas(u.papel, u.permissoes, u.setores) })));
+}));
+// foto da pessoa: o gestor troca a de qualquer um; cada pessoa, a sua
+const TIPOS_FOTO = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
+function podeMudarFoto(req) {
+  const id = Number(req.params.id);
+  if (req.usuario.papel !== 'gestor' && req.usuario.id !== id) throw new Error('Você só pode trocar a sua própria foto.');
+  return id;
+}
+api.post('/equipe/:id/foto', upload.single('foto'), r(async (req, res) => {
+  const id = podeMudarFoto(req);
+  if (!req.file) throw new Error('Escolha a foto.');
+  const ext = TIPOS_FOTO[req.file.mimetype];
+  if (!ext) throw new Error('Use uma imagem PNG, JPG ou WebP.');
+  if (req.file.size > 3 * 1024 * 1024) throw new Error('A foto pode ter no máximo 3 MB.');
+  const nome = salvarArquivo(req.file.buffer, ext, `foto${id}`);
+  const u = await um('UPDATE usuarios SET foto = $3 WHERE office = $1 AND id = $2 RETURNING id, foto', [req.office, id, `/midia/${nome}`]);
+  if (!u) throw new Error('Pessoa não encontrada.');
+  res.json(u);
+}));
+api.delete('/equipe/:id/foto', r(async (req, res) => {
+  const id = podeMudarFoto(req);
+  res.json(await um('UPDATE usuarios SET foto = NULL WHERE office = $1 AND id = $2 RETURNING id, foto', [req.office, id]));
 }));
 api.get('/respostas', r(async (req, res) => res.json(await todos('SELECT * FROM respostas_rapidas WHERE office = $1 ORDER BY atalho', [req.office]))));
 api.get('/conexoes', r(async (req, res) => {

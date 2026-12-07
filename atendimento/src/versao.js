@@ -1,8 +1,15 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.18.0';
+export const VERSAO = '1.19.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.19.0',
+    data: '2026-12-07',
+    itens: [
+      'Foto da equipe: cada pessoa pode ter foto no lugar das iniciais. O gestor coloca ou troca em Ajustes › Equipe › Editar; cada pessoa troca a sua clicando na própria bolinha no canto de cima. A foto aparece na equipe, no painel e nos relatórios',
+    ],
+  },
   {
     versao: '1.18.0',
     data: '2026-12-07',

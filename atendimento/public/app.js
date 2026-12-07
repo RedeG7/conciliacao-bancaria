@@ -83,7 +83,11 @@ function corDe(txt) {
   for (const c of String(txt)) n = (n * 31 + c.charCodeAt(0)) >>> 0;
   return CORES_AVATAR[n % CORES_AVATAR.length];
 }
-const avatar = (nome, cls = '') => `<div class="avatar ${cls}" style="background:${corDe(nome)}">${h(iniciais(nome))}</div>`;
+const avatar = (nome, cls = '', foto = '') => foto
+  ? `<div class="avatar ${cls} com-foto" style="background:${corDe(nome)}"><img src="${h(foto)}" alt="" loading="lazy"></div>`
+  : `<div class="avatar ${cls}" style="background:${corDe(nome)}">${h(iniciais(nome))}</div>`;
+// foto da pessoa da equipe (pelo id, ou pelo nome quando a lista não traz o id)
+const fotoDe = (id, nome) => (E.equipe || []).find((x) => (id != null && x.id === id) || (id == null && nome && x.nome === nome))?.foto || '';
 
 function telefoneBonito(t) {
   const s = String(t || '');
@@ -214,6 +218,68 @@ async function carregarCadastros() {
     api('/setores'), api('/equipe'), api('/conexoes'), api('/respostas'),
   ]);
   Object.assign(E, { setores, equipe, conexoes, respostas });
+  desenharAvatarEu();
+}
+
+function desenharAvatarEu() {
+  const b = $('#avatar-eu');
+  if (b && E.eu) b.innerHTML = avatar(E.eu.usuario.nome, '', fotoDe(E.eu.usuario.id));
+}
+
+// reduz a foto para 256x256 (recorte quadrado no centro) antes de enviar
+function reduzirFoto(arq) {
+  return new Promise((ok, erro) => {
+    const img = new Image();
+    img.onload = () => {
+      const lado = Math.min(img.width, img.height);
+      const cv = document.createElement('canvas'); cv.width = cv.height = 256;
+      cv.getContext('2d').drawImage(img, (img.width - lado) / 2, (img.height - lado) / 2, lado, lado, 0, 0, 256, 256);
+      URL.revokeObjectURL(img.src);
+      cv.toBlob((b) => (b ? ok(b) : erro(new Error('Não deu para ler a imagem.'))), 'image/jpeg', 0.88);
+    };
+    img.onerror = () => erro(new Error('Não deu para ler a imagem. Use PNG, JPG ou WebP.'));
+    img.src = URL.createObjectURL(arq);
+  });
+}
+
+// bloco de foto (no cadastro da pessoa e em "Minha foto")
+function blocoFoto(u) {
+  return `<div class="bloco-foto"><div data-foto-prev>${avatar(u.nome, 'gg', u.foto)}</div><div style="display:flex;gap:8px;flex-wrap:wrap">
+    <label class="btn p">${u.foto ? 'Trocar foto' : 'Colocar foto'}<input type="file" accept="image/png,image/jpeg,image/webp" data-foto-arq hidden></label>
+    ${u.foto ? '<button type="button" class="btn p fantasma" data-foto-tirar>Tirar foto</button>' : ''}</div></div>`;
+}
+function ligarFoto(el, u, depois) {
+  const caixa = $('.bloco-foto', el);
+  if (!caixa) return;
+  const pronto = async (foto) => {
+    u.foto = foto;
+    await carregarCadastros();
+    caixa.outerHTML = blocoFoto(u);
+    ligarFoto(el, u, depois);
+    depois?.();
+  };
+  $('[data-foto-arq]', caixa).onchange = async (e) => {
+    const arq = e.target.files[0];
+    if (!arq) return;
+    try {
+      const fd = new FormData();
+      fd.append('foto', await reduzirFoto(arq), 'foto.jpg');
+      const r = await api(`/equipe/${u.id}/foto`, { method: 'POST', body: fd });
+      await pronto(r.foto); toast('Foto salva.');
+    } catch (err) { falhou(err); }
+  };
+  $('[data-foto-tirar]', caixa)?.addEventListener('click', async () => {
+    try { await api(`/equipe/${u.id}/foto`, { method: 'DELETE' }); await pronto(null); toast('Foto retirada.'); } catch (err) { falhou(err); }
+  });
+}
+function minhaFoto() {
+  const eu = E.equipe.find((x) => x.id === E.eu.usuario.id) || { ...E.eu.usuario };
+  modal({
+    titulo: 'Minha foto',
+    corpo: `<p style="margin:0 0 12px;color:var(--text-2)">Aparece para a equipe no lugar das iniciais.</p>${blocoFoto(eu)}`,
+    pe: '<button class="btn" data-fechar>Fechar</button>',
+    aoAbrir: (el) => ligarFoto(el, eu, () => { if ($('#nova-pessoa')) cfgEquipe(); }),
+  });
 }
 
 function montarLayout() {
@@ -244,13 +310,14 @@ function montarLayout() {
         <div class="direita">
           ${escritorios ? `<select class="entrada" id="sel-escritorio" style="width:220px" aria-label="Escritório">${escritorios.map((o) => `<option value="${h(o.id)}" ${o.id === E.eu.escritorio.id ? 'selected' : ''}>${h(o.name)}</option>`).join('')}</select>`
             : `<span class="sub">${h(E.eu.escritorio.nome)}</span>`}
-          ${avatar(u.nome)}
+          <button type="button" class="botao-avatar" id="avatar-eu" title="Minha foto" aria-label="Trocar minha foto">${avatar(u.nome, '', fotoDe(u.id))}</button>
           <div style="line-height:1.2"><b style="font-size:13px">${h(u.nome)}</b><div class="sub" style="font-size:11.5px">${u.papel === 'gestor' ? 'Gestor' : 'Atendente'}</div></div>
           ${E.eu.hub ? `<a class="btn fantasma icone" href="${h(E.eu.hub)}" title="Voltar ao Hub">${ic('sair')}</a>` : ''}
         </div>
       </header>
       <main class="conteudo" id="conteudo"></main>
     </div></div>`;
+  $('#avatar-eu')?.addEventListener('click', minhaFoto);
   $('#sel-escritorio')?.addEventListener('change', async (e) => {
     try { await api('/escritorio', { method: 'POST', body: { office: e.target.value } }); location.hash = '#/atendimentos'; location.reload(); } catch (err) { falhou(err); }
   });
@@ -1332,7 +1399,7 @@ function montarPainel(p, lista, periodo) {
 
     <div class="cartao"><div class="cab"><h3>Equipe <small style="font-weight:500;color:var(--text-3)">${nomePeriodo}</small></h3></div><div class="corpo" style="overflow:auto">
       ${p.equipe.length ? `<table class="tabela tabela-equipe"><thead><tr><th>Nome</th><th class="num">Agora</th><th class="num">Atendimentos</th><th class="num">Finalizados</th><th class="num">Nota</th><th class="num">Avaliados</th><th class="num">T.M. espera</th><th class="num">T.M. atendimento</th><th>Status</th></tr></thead><tbody>
-        ${p.equipe.map((u) => `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(u.nome, 'p')}<b>${h(u.nome)}</b></div></td>
+        ${p.equipe.map((u) => `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(u.nome, 'p', fotoDe(u.id, u.nome))}<b>${h(u.nome)}</b></div></td>
           <td class="num">${u.agora || '—'}</td><td class="num">${u.total}</td><td class="num">${u.finalizados}</td>
           <td class="num">${u.csat != null ? `${nota(u.csat)} <span style="color:var(--warn)">★</span>` : '—'}</td><td class="num">${u.avaliados}</td>
           <td class="num">${duracao(u.tme)}</td><td class="num">${duracao(u.tma)}</td>
@@ -1624,7 +1691,7 @@ async function carregarRelatorio() {
       </div>
       <div class="cartao"><div class="cab"><h3>Desempenho por atendente</h3></div><div class="corpo" style="overflow:auto">
         ${r.porAtendente.length ? `<table class="tabela"><thead><tr><th>Atendente</th><th class="num">Atendimentos</th><th class="num">Finalizados</th><th class="num">Espera (TME)</th><th class="num">Duração (TMA)</th><th class="num">Nota</th><th class="num">Avaliações</th></tr></thead><tbody>
-        ${r.porAtendente.map((l) => `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(l.nome, 'p')}${h(l.nome)}</div></td><td class="num">${l.total}</td><td class="num">${l.finalizados}</td><td class="num">${duracao(l.tme)}</td><td class="num">${duracao(l.tma)}</td><td class="num">${l.csat ? l.csat.toFixed(1).replace('.', ',') : '—'}</td><td class="num">${l.avaliados}</td></tr>`).join('')}
+        ${r.porAtendente.map((l) => `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(l.nome, 'p', fotoDe(l.id, l.nome))}${h(l.nome)}</div></td><td class="num">${l.total}</td><td class="num">${l.finalizados}</td><td class="num">${duracao(l.tme)}</td><td class="num">${duracao(l.tma)}</td><td class="num">${l.csat ? l.csat.toFixed(1).replace('.', ',') : '—'}</td><td class="num">${l.avaliados}</td></tr>`).join('')}
         </tbody></table>` : '<div class="vazio">Sem dados.</div>'}
       </div></div>`;
   } catch (e) { falhou(e); el.innerHTML = ''; }
@@ -1825,7 +1892,7 @@ function cfgEquipe() {
       <div class="ajuda" style="flex:1;min-width:260px;margin:0">Cada pessoa aparece <b>uma vez</b>, pelo usuário do Hub (maiúsculas e minúsculas não importam). Quem já entrou pelo card aparece sozinho: para mudar papel ou setores, use <b>Editar</b>. Use <b>Nova pessoa</b> só para quem ainda não entrou. No primeiro acesso, administrador do escritório no Hub entra como gestor; depois vale o que estiver aqui. Quem tem setores marcados (atendente ou gestor) <b>só vê os atendimentos desses setores</b>, também nos relatórios; os outros setores ficam ocultos. Sem setor marcado, vê todos.</div>
       <button class="btn primario" id="nova-pessoa">${ic('mais')} Nova pessoa</button></div>
     <div class="cartao"><div class="corpo" style="overflow:auto"><table class="tabela"><thead><tr><th>Pessoa</th><th>Papel</th><th>Setores</th>${variasConexoes ? '<th>Conexões</th>' : ''}<th>WhatsApp para avisos</th><th>Situação</th><th></th></tr></thead><tbody>
-    ${E.equipe.map((u) => `<tr style="${u.ativo ? '' : 'opacity:.5'}"><td><div style="display:flex;gap:10px;align-items:center">${avatar(u.nome, 'p')}<div><b>${h(u.nome)}</b><div style="font-size:12px;color:var(--text-3)">Hub: ${h(u.login)}</div></div></div></td>
+    ${E.equipe.map((u) => `<tr style="${u.ativo ? '' : 'opacity:.5'}"><td><div style="display:flex;gap:10px;align-items:center">${avatar(u.nome, 'p', u.foto)}<div><b>${h(u.nome)}</b><div style="font-size:12px;color:var(--text-3)">Hub: ${h(u.login)}</div></div></div></td>
       <td>${u.papel === 'gestor' ? 'Gestor' : 'Atendente'}</td><td>${nomeSetores(u.setores)}</td>${variasConexoes ? `<td>${nomeConexoes(u)}</td>` : ''}
       <td>${u.whatsapp ? h(telefoneBonito(u.whatsapp)) : '<span style="color:var(--text-3)">Sem aviso</span>'}</td><td>${situacao(u)}</td>
       <td><button class="btn p" data-u="${u.id}">Editar</button></td></tr>`).join('') || '<tr><td colspan="6"><div class="vazio">Ninguém na equipe ainda.</div></td></tr>'}</tbody></table></div></div>`;
@@ -1843,6 +1910,7 @@ function editarPessoa(u = null) {
     largo: true,
     corpo: `<div class="abas" style="margin:-6px 0 14px"><button type="button" class="aba ativa" data-aba-p="geral">Geral</button><button type="button" class="aba" data-aba-p="perm">Permissões</button></div>
       <div data-painel="geral">
+      ${u ? blocoFoto(u) : ''}
       <div class="grade-form">
         <label class="campo"><span>Usuário do Hub</span><input class="entrada" id="u-login" value="${h(u?.login || '')}" ${u ? 'disabled' : ''} placeholder="o mesmo login usado no Hub" autocomplete="off">${u ? '' : '<small>O mesmo login usado no Hub (maiúsculas e minúsculas não importam). Se a pessoa já aparece na lista, use Editar.</small>'}</label>
         <label class="campo"><span>Nome</span><input class="entrada" id="u-nome" value="${h(u?.nome || '')}"></label>
@@ -1865,6 +1933,7 @@ function editarPessoa(u = null) {
     pe: `${u && !u.ultimo_acesso ? '<button class="btn perigo" id="u-del" style="margin-right:auto">Excluir</button>' : ''}<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="u-ok">${u ? 'Salvar' : 'Cadastrar'}</button>`,
     aoAbrir: (el, fechar) => {
       const marcar = (p) => $$('[data-perm]', el).forEach((i) => { i.checked = !!p[i.dataset.perm]; });
+      if (u) ligarFoto(el, u, () => cfgEquipe());
       const temSetores = () => $$('[data-painel="geral"] > .campo .chip-sel input:checked', el).length > 0;
       const modo = $('#u-con-modo', el);
       if (modo) modo.onchange = () => { $('#u-conexoes', el).hidden = modo.value !== 'algumas'; };

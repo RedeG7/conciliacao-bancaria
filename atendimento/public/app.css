@@ -532,3 +532,11 @@ h2.secao small { font-size: 12.5px; font-weight: 500; color: var(--text-3); marg
 .compositor .respondendo { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .compositor .respondendo .citacao { flex: 1; margin: 0; }
 .msg.destaque { outline: 2px solid var(--accent); outline-offset: 2px; transition: outline-color .3s; }
+
+/* foto da equipe (1.19.0) */
+.avatar.com-foto { overflow: hidden; padding: 0; }
+.avatar.com-foto img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.avatar.gg { width: 72px; height: 72px; font-size: 24px; }
+.bloco-foto { display: flex; align-items: center; gap: 16px; margin-bottom: 14px; }
+.botao-avatar { border: 0; background: none; padding: 0; border-radius: 50%; cursor: pointer; }
+.botao-avatar:hover .avatar, .botao-avatar:focus-visible .avatar { box-shadow: 0 0 0 2px var(--accent); }
