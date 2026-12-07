@@ -1,8 +1,18 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.16.1';
+export const VERSAO = '1.17.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.17.0',
+    data: '2026-12-07',
+    itens: [
+      'Menu da mensagem: passe o mouse sobre qualquer mensagem (inclusive as do cliente) e clique na setinha no canto para Responder, Copiar, Encaminhar ou Apagar',
+      'Responder: a mensagem escolhida aparece acima da caixa de texto e vai citada no WhatsApp do cliente, como no celular',
+      'Encaminhar: envia o texto, foto ou documento para outro contato (escolha o contato ou digite o número)',
+      'Quando o cliente responde citando uma mensagem, a citação aparece no balão; clique nela para ir até a mensagem original',
+    ],
+  },
   {
     versao: '1.16.1',
     data: '2026-12-07',

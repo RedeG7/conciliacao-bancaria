@@ -246,6 +246,8 @@ class Conexao {
       if (texto === null && !midia) continue;
       const vc = contatosDoVcard(conteudo);
       const contatos = vc.length ? vc : undefined;
+      const ctx = Object.values(conteudo).find((v) => v && typeof v === 'object' && v.contextInfo?.stanzaId)?.contextInfo;
+      const citacao = ctx ? { waId: ctx.stanzaId, texto: textoDaMensagem(desembrulhar(ctx.quotedMessage || {})) || '' } : undefined;
       const ts = Number(msg.messageTimestamp) ? Number(msg.messageTimestamp) * 1000 : Date.now();
       if (grupo) {
         // no grupo a conversa é o próprio grupo; quem escreveu vai em "remetente"
@@ -264,6 +266,7 @@ class Conexao {
           data: new Date(ts),
           midia,
           contatos,
+          citacao,
         });
         continue;
       }
@@ -279,6 +282,7 @@ class Conexao {
         data: new Date(ts),
         midia,
         contatos,
+        citacao,
       });
     }
   }
@@ -397,10 +401,11 @@ class Conexao {
     await this.socket.sendMessage(jid, { delete: { remoteJid: jid, fromMe: true, id: waId } });
   }
 
-  async enviar(chave, conteudo) {
+  async enviar(chave, conteudo, { citar = null } = {}) {
     if (!this.socket || this.status !== 'conectado') throw new Error('Esta conexão de WhatsApp não está conectada.');
-    const jid = await this.jidParaEnvio(chave);
-    const enviada = await this.socket.sendMessage(jid, conteudo);
+    const jid = chave.endsWith('@g.us') ? chave : await this.jidParaEnvio(chave);
+    const quoted = citar?.waId ? { key: { remoteJid: jid, fromMe: !!citar.deMim, id: citar.waId }, message: { conversation: citar.texto || ' ' } } : undefined;
+    const enviada = await this.socket.sendMessage(jid, conteudo, quoted ? { quoted } : undefined);
     const id = enviada?.key?.id || null;
     if (id) {
       this.idsDoSistema.add(id);
@@ -476,10 +481,10 @@ class Gerenciador {
     return c.apagar(chave, waId);
   }
 
-  async enviarTexto(id, chave, texto) {
+  async enviarTexto(id, chave, texto, opcoes = {}) {
     const c = this.conexoes.get(Number(id));
     if (!c) throw new Error('Conexão de WhatsApp não encontrada ou desconectada.');
-    return c.enviar(chave, { text: texto });
+    return c.enviar(chave, { text: texto }, opcoes);
   }
 
   async enviarMidia(id, chave, { buffer, mimetype, nome }, legenda = '') {

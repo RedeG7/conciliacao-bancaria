@@ -5,6 +5,10 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const h = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const ICONES = {
+  encaminhar: '<path d="M14 8l5 4.5-5 4.5"/><path d="M18.5 12.5H10a5 5 0 0 0-5 5V19"/>',
+  copiar: '<rect x="8" y="8" width="11" height="12" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>',
+  responder: '<path d="M10 8L5 12.5 10 17"/><path d="M5.5 12.5H14a5 5 0 0 1 5 5V19"/>',
+  'seta-baixo': '<path d="M7 10l5 5 5-5"/>',
   chat: '<path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 3.5V17H6.5A2.5 2.5 0 0 1 4 14.5z"/>',
   painel: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="4" rx="1.5"/><rect x="13" y="10" width="7" height="10" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/>',
   contatos: '<circle cx="9" cy="8.5" r="3.5"/><path d="M3 19c.8-3.2 3.2-5 6-5s5.2 1.8 6 5"/><path d="M16 5.5a3.2 3.2 0 0 1 0 6.2M18 14.3c1.6.7 2.6 2.4 3 4.7"/>',
@@ -260,6 +264,8 @@ function aoClicarGlobal(e) {
   const acao = b.dataset.acao;
   if (acao === 'tema') alternarTema();
   if (acao === 'apagar-msg') apagarMensagem(Number(b.dataset.id));
+  if (acao === 'menu-msg') { e.stopPropagation(); abrirMenuMensagem(b, Number(b.dataset.id)); }
+  if (acao === 'ir-msg') irParaMensagem(Number(b.dataset.id));
   if (acao === 'vc-msg') novaConversa(telefoneBonito(b.dataset.num), b.dataset.nome || '');
   if (acao === 'vc-add') {
     api('/contatos', { method: 'POST', body: { numero: b.dataset.num, nome: b.dataset.nome } })
@@ -407,6 +413,96 @@ function aoChegarMensagem(m) {
     if (m.autor === 'cliente' && document.hasFocus()) api(`/atendimentos/${m.atendimento_id}/lido`, { method: 'POST' }).catch(() => {});
   }
   if (m.autor === 'cliente') avisarNova(m);
+}
+
+const msgDoDetalhe = (id) => [...(E.detalhe?.mensagens || []), ...(E.detalhe?.historico || [])].find((x) => x.id === id);
+function nomeAutorCitada(c) {
+  if (c.autor === 'cliente') return c.autor_nome || nomeContato(E.detalhe?.atendimento || {}) || 'Cliente';
+  if (c.autor === 'ia') return c.autor_nome || 'Assistente';
+  if (c.autor === 'sistema') return 'Mensagem automática';
+  if (c.autor === 'atendente') return c.autor_nome || 'Atendente';
+  return 'Mensagem';
+}
+
+// menu da seta: Responder, Copiar, Encaminhar, Apagar
+function fecharMenuMensagem() { $('.menu-msg')?.remove(); document.removeEventListener('click', fecharMenuMensagem); }
+function abrirMenuMensagem(botao, id) {
+  fecharMenuMensagem();
+  const m = msgDoDetalhe(id);
+  if (!m) return;
+  const a = E.detalhe.atendimento;
+  const itens = [];
+  if (m.wa_id && m.autor !== 'nota' && !comOutro(a)) itens.push(['responder', 'Responder', 'responder']);
+  if (String(m.corpo || '').trim()) itens.push(['copiar', 'Copiar', 'copiar']);
+  if (m.autor !== 'nota' && (String(m.corpo || '').trim() || m.midia_url)) itens.push(['encaminhar', 'Encaminhar', 'encaminhar']);
+  if (podeApagar(m)) itens.push(['apagar', 'Apagar', 'lixo']);
+  if (!itens.length) return;
+  const menu = document.createElement('div');
+  menu.className = 'menu-msg';
+  menu.setAttribute('role', 'menu');
+  menu.innerHTML = itens.map(([k, t, i]) => `<button type="button" role="menuitem" data-op="${k}" class="${k === 'apagar' ? 'perigo' : ''}">${ic(i, 'width="17" height="17"')}<span>${t}</span></button>`).join('');
+  document.body.append(menu);
+  const r = botao.getBoundingClientRect();
+  const w = menu.offsetWidth; const hgt = menu.offsetHeight;
+  menu.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w))}px`;
+  menu.style.top = `${r.bottom + 4 + hgt > window.innerHeight - 8 ? Math.max(8, r.top - hgt - 4) : r.bottom + 4}px`;
+  $$('[data-op]', menu).forEach((x) => x.onclick = (ev) => { ev.stopPropagation(); fecharMenuMensagem(); acaoMensagem(x.dataset.op, m); });
+  menu.querySelector('button')?.focus();
+  menu.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { fecharMenuMensagem(); botao.focus(); } });
+  setTimeout(() => document.addEventListener('click', fecharMenuMensagem), 0);
+}
+
+async function acaoMensagem(op, m) {
+  if (op === 'apagar') return apagarMensagem(m.id);
+  if (op === 'copiar') {
+    try { await navigator.clipboard.writeText(m.corpo || ''); toast('Mensagem copiada.'); } catch { toast('Não deu para copiar.', true); }
+    return;
+  }
+  if (op === 'responder') {
+    E.respondendo = m;
+    E.modoCompositor = 'msg';
+    desenharCompositor();
+    $('#texto')?.focus();
+    return;
+  }
+  if (op === 'encaminhar') encaminharMensagem(m);
+}
+
+function irParaMensagem(id) {
+  const el = document.querySelector(`.msg[data-mid="${id}"]`);
+  if (!el) return toast('A mensagem citada não está nesta conversa.');
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  el.classList.add('destaque');
+  setTimeout(() => el.classList.remove('destaque'), 1600);
+}
+
+function encaminharMensagem(m) {
+  const minhas = minhasConexoes();
+  const conectadas = minhas.filter((c) => c.status === 'conectado');
+  if (!conectadas.length) return toast('Nenhuma conexão de WhatsApp conectada para encaminhar.', true);
+  const atual = E.detalhe?.atendimento?.conexao_id;
+  const escolhida = (conectadas.find((c) => c.id === atual) || conectadas[0]).id;
+  const previa = m.midia_url ? `📎 ${h(m.corpo || 'Arquivo')}` : h(String(m.corpo || '').slice(0, 200));
+  modal({
+    titulo: 'Encaminhar mensagem',
+    corpo: `<div class="citacao" style="margin:0"><span>${previa}</span></div>
+      <label class="campo"><span>Para (WhatsApp com DDD)</span><input class="entrada" id="n-num" placeholder="(62) 99999-9999"></label>
+      <label class="campo"><span>Nome</span><input class="entrada" id="n-nome" placeholder="Digite o nome ou o número para buscar nos contatos"></label>
+      <label class="campo"><span>Enviar pela conexão</span><select class="entrada" id="n-con">${minhas.map((c) => `<option value="${c.id}" ${c.id === escolhida ? 'selected' : ''} ${c.status !== 'conectado' ? 'disabled' : ''}>${h(c.nome)}${c.status !== 'conectado' ? ' (desconectada)' : ''}</option>`).join('')}</select></label>`,
+    pe: '<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="n-ok">Encaminhar</button>',
+    aoAbrir: (el, fechar) => {
+      sugerirContatos(el, fechar, { encaminhar: true });
+      $('#n-ok', el).onclick = async () => {
+        const btn = $('#n-ok', el); btn.disabled = true;
+        try {
+          const r = await api(`/mensagens/${m.id}/encaminhar`, { method: 'POST', body: { numero: $('#n-num', el).value, nome: $('#n-nome', el).value, conexaoId: $('#n-con', el).value } });
+          fechar();
+          aoMudarAtendimento(r.atendimento);
+          toast(`Encaminhada para ${nomeContato(r.atendimento)}.`);
+        } catch (e) { falhou(e); btn.disabled = false; }
+      };
+    },
+  });
 }
 
 async function apagarMensagem(id) {
@@ -761,9 +857,12 @@ function desenharMensagens(rolar = false) {
         : m.autor === 'sistema' ? 'Mensagem automática'
           : m.autor === 'atendente' ? h(m.autor_nome || 'Atendente')
             : m.autor === 'cliente' && E.detalhe.atendimento.grupo && m.autor_nome ? h(m.autor_nome) : '';
+    const cit = m.dados?.resposta;
+    const citacao = cit ? `<div class="citacao" ${cit.id ? `data-acao="ir-msg" data-id="${cit.id}"` : ''}><b>${h(nomeAutorCitada(cit))}</b><span>${h(cit.corpo || (cit.midia_tipo ? `[${cit.midia_tipo}]` : ''))}</span></div>` : '';
     const apagada = m.apagada_em ? `<div class="aviso-apagada">🚫 ${m.apagada_por === 'Cliente' ? 'O cliente apagou esta mensagem' : `Mensagem apagada${m.apagada_por ? ` por ${h(m.apagada_por)}` : ''}`}</div>` : '';
     const lixo = podeApagar(m) ? `<button type="button" class="msg-apagar" data-acao="apagar-msg" data-id="${m.id}" title="Apagar mensagem" aria-label="Apagar mensagem">${ic('lixo', 'width="16" height="16"')}</button>` : '';
-    return `${sep}<div class="msg ${cls}${m.apagada_em ? ' apagada' : ''}">${lixo}${autor ? `<div class="autor">${autor}</div>` : ''}${apagada}${m.apagada_em ? `<div class="txt-apagado">${corpoMensagem(m)}</div>` : corpoMensagem(m)}<div class="rod">${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</div></div>`;
+    const seta = m.apagada_em ? '' : `<button type="button" class="msg-seta" data-acao="menu-msg" data-id="${m.id}" title="Mais opções" aria-label="Mais opções da mensagem">${ic('seta-baixo', 'width="16" height="16"')}</button>`;
+    return `${sep}<div class="msg ${cls}${m.apagada_em ? ' apagada' : ''}" data-mid="${m.id}">${lixo}${seta}${autor ? `<div class="autor">${autor}</div>` : ''}${apagada}${citacao}${m.apagada_em ? `<div class="txt-apagado">${corpoMensagem(m)}</div>` : corpoMensagem(m)}<div class="rod">${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</div></div>`;
   }).join('') || '<div class="vazio">Nenhuma mensagem ainda. Escreva a primeira.</div>';
   if (!rolar || perto) el.scrollTop = el.scrollHeight;
   $$('img', el).forEach((img) => img.addEventListener('load', () => { if (!rolar || perto) el.scrollTop = el.scrollHeight; }, { once: true }));
@@ -777,7 +876,8 @@ function desenharCompositor() {
   if (travado) { E.modoCompositor = 'nota'; E.notaPorTrava = true; } else if (E.notaPorTrava) { E.modoCompositor = 'msg'; E.notaPorTrava = false; }
   const nota = E.modoCompositor === 'nota';
   el.className = `compositor${nota ? ' nota' : ''}`;
-  el.innerHTML = `
+  const resp = !nota && E.respondendo && msgDoDetalhe(E.respondendo.id) ? E.respondendo : null;
+  el.innerHTML = `${resp ? `<div class="respondendo"><div class="citacao"><b>${h(nomeAutorCitada(resp))}</b><span>${h(resp.corpo || (resp.midia_tipo ? `[${resp.midia_tipo}]` : ''))}</span></div><button type="button" class="btn fantasma icone" id="cancelar-resp" title="Cancelar resposta" aria-label="Cancelar resposta">${ic('x')}</button></div>` : ''}
     <div class="modo"><button class="${!nota ? 'ativo' : ''}" data-modo="msg" ${travado ? 'disabled title="Outra pessoa está atendendo este cliente"' : ''}>Mensagem ao cliente</button><button class="${nota ? 'ativo nota' : ''}" data-modo="nota">Nota interna</button>
       <span style="margin-left:auto;font-size:12px;color:var(--text-3);align-self:center">${nota ? 'Só a equipe vê' : 'Digite / para respostas rápidas · Enter envia'}</span></div>
     <div class="linha">
@@ -787,6 +887,7 @@ function desenharCompositor() {
       <button class="btn primario icone" id="enviar" title="Enviar">${ic('enviar')}</button>
     </div>`;
   $$('[data-modo]', el).forEach((b) => b.onclick = () => { E.modoCompositor = b.dataset.modo; desenharCompositor(); $('#texto').focus(); });
+  $('#cancelar-resp', el)?.addEventListener('click', () => { E.respondendo = null; desenharCompositor(); $('#texto').focus(); });
   const ta = $('#texto');
   ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(160, ta.scrollHeight)}px`; sugerirRespostas(ta); });
   ta.addEventListener('keydown', (e) => {
@@ -832,8 +933,11 @@ async function enviar() {
   const btn = $('#enviar');
   btn.disabled = true;
   try {
-    const m = await api(`/atendimentos/${id}/${E.modoCompositor === 'nota' ? 'nota' : 'mensagem'}`, { method: 'POST', body: { texto } });
+    const nota = E.modoCompositor === 'nota';
+    const responderA = !nota && E.respondendo ? E.respondendo.id : null;
+    const m = await api(`/atendimentos/${id}/${nota ? 'nota' : 'mensagem'}`, { method: 'POST', body: { texto, responderA } });
     ta.value = ''; ta.style.height = 'auto';
+    if (responderA) { E.respondendo = null; desenharCompositor(); }
     if (m && !E.detalhe.mensagens.some((x) => x.id === m.id)) { E.detalhe.mensagens.push(m); desenharMensagens(); }
   } catch (e) { falhou(e); } finally { btn.disabled = false; ta.focus(); }
 }
@@ -1047,7 +1151,7 @@ function novaConversa(numero = '', nome = '') {
 
 // Ao digitar nome ou número no "Nova conversa", mostra os contatos já
 // cadastrados; escolher um preenche o número e o nome.
-function sugerirContatos(el, fechar) {
+function sugerirContatos(el, fechar, { encaminhar = false } = {}) {
   const num = $('#n-num', el); const nome = $('#n-nome', el);
   const lista = document.createElement('div');
   lista.className = 'sug-contatos'; lista.hidden = true; lista.setAttribute('role', 'listbox');
@@ -1060,7 +1164,7 @@ function sugerirContatos(el, fechar) {
     $$('.sug', lista)[i]?.scrollIntoView({ block: 'nearest' });
   };
   const escolher = (c) => {
-    if (c.aberto) { fechar(); location.hash = `#/atendimentos/${c.aberto}`; return; }
+    if (c.aberto && !encaminhar) { fechar(); location.hash = `#/atendimentos/${c.aberto}`; return; }
     num.value = telefoneBonito(c.telefone);
     nome.value = c.nome || '';
     esconder();

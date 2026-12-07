@@ -7,7 +7,9 @@
 // Mensagem nova de um contato sem atendimento aberto abre outro.
 import { q, um, todos, novoProtocolo } from './db.js';
 import { lerConfig, preencher, ligado } from './config.js';
-import { whatsapp } from './whatsapp.js';
+import { whatsapp, PASTA_UPLOADS } from './whatsapp.js';
+import fs from 'node:fs';
+import path from 'node:path';
 import { emitir } from './eventos.js';
 import { iaConversa, responderCliente, comportamentos } from './bot.js';
 import { transcreverAudio } from './ia.js';
@@ -93,17 +95,30 @@ function valoresMensagem(a, extra = {}) {
 }
 
 // Envia um texto ao cliente pela conexão do atendimento e grava no histórico
-export async function enviarAoCliente(a, texto, { autor = 'sistema', autorId = null, autorNome = null, noWhatsApp = null } = {}) {
+export async function enviarAoCliente(a, texto, { autor = 'sistema', autorId = null, autorNome = null, noWhatsApp = null, citar = null } = {}) {
   if (!String(texto || '').trim()) return null;
   let waId = null;
   try {
-    waId = await whatsapp.enviarTexto(a.conexao_id, a.telefone, noWhatsApp || texto);
+    waId = await whatsapp.enviarTexto(a.conexao_id, a.telefone, noWhatsApp || texto, citar ? { citar: { waId: citar.wa_id, deMim: citar.autor !== 'cliente', texto: citar.corpo } } : {});
   } catch (err) {
     console.error(`[atend] não enviou para ${a.telefone}:`, err.message);
     throw err;
   }
-  return gravarMensagem({ atendimento: a, autor, autorId, autorNome, corpo: texto, waId });
+  return gravarMensagem({ atendimento: a, autor, autorId, autorNome, corpo: texto, waId, dados: citar ? { resposta: resumoCitada(citar) } : null });
 }
+
+// o que aparece no quadrinho "respondendo a"
+function resumoCitada(m) {
+  return { id: m.id, autor: m.autor, autor_nome: m.autor_nome || null, corpo: String(m.corpo || '').slice(0, 300), midia_tipo: m.midia_tipo || null };
+}
+
+// mensagem recebida citando outra: acha a citada pelo id do WhatsApp
+async function dadosDaCitacao(conexaoId, citacao) {
+  if (!citacao?.waId) return null;
+  const m = await um('SELECT * FROM mensagens WHERE conexao_id = $1 AND wa_id = $2 ORDER BY id DESC LIMIT 1', [conexaoId, citacao.waId]);
+  return m ? resumoCitada(m) : { id: null, autor: null, autor_nome: null, corpo: String(citacao.texto || '').slice(0, 300), midia_tipo: null };
+}
+const juntarDados = (...partes) => { const d = Object.assign({}, ...partes.filter(Boolean)); return Object.keys(d).length ? d : null; };
 
 // ---------------------------------------------------------------------------
 // Mensagem recebida do WhatsApp (handler do whatsapp.js)
@@ -121,7 +136,8 @@ export async function receberMensagem(ev) {
       [conexao.id, ev.chave]
     );
     if (!aberto) return; // sem atendimento aberto: não cria um (pode ser conversa pessoal)
-    await gravarMensagem({ atendimento: aberto, autor: 'atendente', autorNome: 'Pelo celular', corpo: ev.texto || '', waId: ev.waId, midia: ev.midia, data: ev.data, dados: ev.contatos ? { contatos: ev.contatos } : null });
+    await gravarMensagem({ atendimento: aberto, autor: 'atendente', autorNome: 'Pelo celular', corpo: ev.texto || '', waId: ev.waId, midia: ev.midia, data: ev.data,
+      dados: juntarDados(ev.contatos && { contatos: ev.contatos }, ev.citacao && { resposta: await dadosDaCitacao(conexao.id, ev.citacao) }) });
     if (aberto.status === 'ia' || aberto.status === 'fila') {
       // a assistente sai da conversa: alguém respondeu pelo celular
       await q(`UPDATE atendimentos SET status = 'atendimento', assumido_em = COALESCE(assumido_em, NOW()),
@@ -192,7 +208,8 @@ export async function receberMensagem(ev) {
     textoIA = corpo || `(o cliente mandou um arquivo: ${ev.midia.nomeOriginal || ev.midia.tipo})`;
   }
 
-  const gravada = await gravarMensagem({ atendimento: a, autor: 'cliente', autorNome: grupo ? ev.remetente : ev.nome, corpo, waId: ev.waId, midia: ev.midia, data: ev.data, dados: ev.contatos ? { contatos: ev.contatos } : null });
+  const gravada = await gravarMensagem({ atendimento: a, autor: 'cliente', autorNome: grupo ? ev.remetente : ev.nome, corpo, waId: ev.waId, midia: ev.midia, data: ev.data,
+    dados: juntarDados(ev.contatos && { contatos: ev.contatos }, ev.citacao && { resposta: await dadosDaCitacao(ev.conexaoId, ev.citacao) }) });
   if (!gravada) return; // repetida
   await q('UPDATE atendimentos SET nao_lidas = nao_lidas + 1 WHERE id = $1', [a.id]);
   a = await avisarMudanca(office, a.id);
@@ -384,14 +401,19 @@ async function assinatura(office, usuario) {
   return nome ? `*${nome}:*` : '';
 }
 
-export async function responder(office, id, usuario, texto) {
+export async function responder(office, id, usuario, texto, { responderA = null } = {}) {
   let a = await buscarAtendimento(office, id);
   if (!a) throw new Error('Atendimento não encontrado.');
   travar(a, usuario);
+  let citar = null;
+  if (responderA) {
+    citar = await um('SELECT * FROM mensagens WHERE office = $1 AND id = $2 AND conexao_id = $3', [office, Number(responderA), a.conexao_id]);
+    if (!citar || !citar.wa_id || citar.autor === 'nota') citar = null; // sem como citar no WhatsApp: vai sem a citação
+  }
   // responder já assume (sem a mensagem de apresentação); grupo continua sem dono
   if (!a.grupo && (a.status !== 'atendimento' || !a.atendente_id)) a = await assumir(office, id, usuario, { cumprimentar: false });
   const assinado = await assinatura(office, usuario);
-  const m = await enviarAoCliente(a, texto, { autor: 'atendente', autorId: usuario.id, autorNome: usuario.nome, noWhatsApp: assinado ? `${assinado}\n${texto}` : null });
+  const m = await enviarAoCliente(a, texto, { autor: 'atendente', autorId: usuario.id, autorNome: usuario.nome, noWhatsApp: assinado ? `${assinado}\n${texto}` : null, citar });
   await q('UPDATE atendimentos SET primeira_resposta_em = COALESCE(primeira_resposta_em, NOW()), nao_lidas = 0 WHERE id = $1', [id]);
   await avisarMudanca(office, id);
   return m;
@@ -416,6 +438,29 @@ export async function responderMidia(office, id, usuario, arquivo, legenda) {
 // Apagar mensagem: as enviadas para o cliente somem do WhatsApp dele ("apagar para todos",
 // até 2 dias depois); a nota interna só sai da conversa. O texto continua guardado.
 export const PRAZO_APAGAR_MS = 48 * 3600 * 1000;
+
+// Encaminhar: manda o texto (ou o arquivo) da mensagem para outro contato, abrindo
+// (ou usando) a conversa com ele, como em "Nova conversa"
+const MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', ogg: 'audio/ogg', mp3: 'audio/mpeg', m4a: 'audio/mp4', webm: 'audio/webm', mp4: 'video/mp4', pdf: 'application/pdf' };
+export async function encaminhar(office, msgId, usuario, { numero, nome, conexaoId }) {
+  const m = await um('SELECT * FROM mensagens WHERE office = $1 AND id = $2', [office, msgId]);
+  if (!m || m.autor === 'nota') throw new Error('Mensagem não encontrada.');
+  const destino = await iniciarConversa(office, usuario, { conexaoId, numero, nome });
+  let nova;
+  if (m.midia_url) {
+    const arquivo = path.basename(m.midia_url);
+    let buffer;
+    try { buffer = fs.readFileSync(path.join(PASTA_UPLOADS, arquivo)); } catch { throw new Error('O arquivo desta mensagem não está mais no sistema.'); }
+    const ext = (arquivo.split('.').pop() || '').toLowerCase();
+    const doc = m.midia_tipo === 'documento';
+    const nomeArq = doc ? String(m.corpo || '').replace(/^\[Documento\]\s*/, '').split(' - ')[0] || arquivo : arquivo;
+    nova = await responderMidia(office, destino.id, usuario, { buffer, mimetype: MIME[ext] || 'application/octet-stream', nome: nomeArq }, doc ? '' : String(m.corpo || ''));
+  } else {
+    if (!String(m.corpo || '').trim()) throw new Error('Esta mensagem não tem texto para encaminhar.');
+    nova = await responder(office, destino.id, usuario, m.corpo);
+  }
+  return { atendimento: await buscarAtendimento(office, destino.id), mensagem: nova };
+}
 export async function apagarMensagem(office, msgId, usuario) {
   const m = await um('SELECT * FROM mensagens WHERE office = $1 AND id = $2', [office, msgId]);
   if (!m) throw new Error('Mensagem não encontrada.');

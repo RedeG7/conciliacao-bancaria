@@ -192,12 +192,16 @@ api.post('/atendimentos/:id/assumir', r(async (req, res) => res.json(await atend
 api.post('/atendimentos/:id/mensagem', r(async (req, res) => {
   const texto = String(req.body.texto || '').trim();
   if (!texto) throw new Error('Escreva a mensagem.');
-  res.json(await atend.responder(req.office, Number(req.params.id), req.usuario, texto));
+  res.json(await atend.responder(req.office, Number(req.params.id), req.usuario, texto, { responderA: req.body.responderA || null }));
 }));
 api.post('/atendimentos/:id/arquivo', upload.single('arquivo'), r(async (req, res) => {
   if (!req.file) throw new Error('Escolha o arquivo.');
   res.json(await atend.responderMidia(req.office, Number(req.params.id), req.usuario,
     { buffer: req.file.buffer, mimetype: req.file.mimetype, nome: req.file.originalname }, String(req.body.legenda || '')));
+}));
+api.post('/mensagens/:id/encaminhar', r(async (req, res) => {
+  const b = req.body || {};
+  res.json(await atend.encaminhar(req.office, Number(req.params.id), req.usuario, { numero: b.numero, nome: b.nome, conexaoId: b.conexaoId }));
 }));
 api.delete('/mensagens/:id', r(async (req, res) => {
   res.json(await atend.apagarMensagem(req.office, Number(req.params.id), req.usuario));
