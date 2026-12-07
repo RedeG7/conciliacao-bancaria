@@ -1,8 +1,18 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.8.2';
+export const VERSAO = '1.9.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.9.0',
+    data: '2026-12-07',
+    itens: [
+      'Envio em lote (menu Lotes): suba vários PDFs de uma vez; o sistema lê cada um, acha o cliente pelo CPF, CNPJ, inscrição estadual ou municipal, CEI, CAEPF e outros identificadores, e envia pelo WhatsApp. Se aparecer mais de um cliente, vai para todos; o que não achar dono fica para você escolher',
+      'Cadastro do cliente com vários identificadores (CPF, CNPJ, IE, IM, CEI, CAEPF, CNO, NIT e outros)',
+      'Nova mensagem em Ajustes › Mensagens: o texto que vai junto com os PDFs do lote',
+      'Nova permissão na Equipe: Envio em lote (ligada para gestores)',
+    ],
+  },
   {
     versao: '1.8.2',
     data: '2026-12-04',

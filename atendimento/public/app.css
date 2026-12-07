@@ -139,6 +139,14 @@ textarea.entrada { height: auto; padding: 10px 12px; resize: vertical; min-heigh
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .etiqueta.grupo { background: #0c2a3f; color: #7dd3fc; } }
 .etiqueta.alta { background: var(--danger-soft); color: var(--danger); }
 .vazio { text-align: center; color: var(--text-3); padding: 40px 20px; }
+/* 1.9.0: envio em lote e identificadores */
+.lote-novo { display: flex; flex-direction: column; gap: 14px; }
+.zona-pdf { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 26px 20px; border: 2px dashed var(--border); border-radius: var(--radius); text-align: center; cursor: pointer; color: var(--text-2); transition: border-color .15s, background .15s; }
+.zona-pdf small { max-width: 620px; color: var(--text-3); }
+.zona-pdf:hover, .zona-pdf.sobre { border-color: var(--accent); background: var(--accent-soft); }
+.lista-ids { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.linha-id { display: grid; grid-template-columns: 190px 1fr auto; gap: 8px; align-items: center; }
+@media (max-width: 560px) { .linha-id { grid-template-columns: 1fr auto; } .linha-id [data-id-tipo] { grid-column: 1 / -1; } }
 .vazio svg { width: 44px; height: 44px; opacity: .5; margin-bottom: 8px; }
 .tabela { width: 100%; border-collapse: collapse; }
 .tabela th { text-align: left; font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-3); font-weight: 700; padding: 10px 12px; border-bottom: 1px solid var(--border); }

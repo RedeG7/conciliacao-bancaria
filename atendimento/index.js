@@ -4,6 +4,7 @@ import { garantirBanco, migrar, todos } from './src/db.js';
 import { app } from './src/server.js';
 import { whatsapp } from './src/whatsapp.js';
 import { VERSAO } from './src/versao.js';
+import { retomarLotes } from './src/lotes.js';
 
 process.removeAllListeners('warning');
 process.on('unhandledRejection', (e) => console.error('[processo] promessa rejeitada:', e));
@@ -16,3 +17,5 @@ app.listen(PORT, () => console.log(`Atendimento ${VERSAO} rodando em http://loca
 
 const conexoes = await todos('SELECT id, office, grupos FROM conexoes WHERE ativa');
 await whatsapp.restaurar(conexoes);
+// envios em lote interrompidos pela atualização continuam depois que as conexões sobem
+setTimeout(() => retomarLotes().catch((e) => console.error('[lote]', e.message)), 20000);

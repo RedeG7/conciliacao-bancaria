@@ -192,6 +192,45 @@ ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS permissoes JSONB NOT NULL DEFAULT 
 ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS conexoes INTEGER[] NOT NULL DEFAULT '{}';
 ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS conexao_padrao INTEGER;
 
+-- 1.9.0: identificadores do cliente (CPF, CNPJ, IE, IM, CEI, CAEPF...) e envio em lote de PDFs
+CREATE TABLE IF NOT EXISTS contato_identificadores (
+  id SERIAL PRIMARY KEY,
+  office TEXT NOT NULL,
+  contato_id INTEGER NOT NULL REFERENCES contatos(id) ON DELETE CASCADE,
+  tipo TEXT NOT NULL,
+  numero TEXT NOT NULL,                        -- só letras e números, em maiúsculas
+  UNIQUE (contato_id, tipo, numero)
+);
+CREATE INDEX IF NOT EXISTS contato_identificadores_office ON contato_identificadores (office, numero);
+INSERT INTO contato_identificadores (office, contato_id, tipo, numero)
+  SELECT office, id, CASE length(d) WHEN 11 THEN 'cpf' WHEN 14 THEN 'cnpj' ELSE 'outro' END, d
+    FROM (SELECT office, id, upper(regexp_replace(COALESCE(documento, ''), '[^A-Za-z0-9]', '', 'g')) AS d FROM contatos) x
+   WHERE length(d) >= 5
+  ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS lotes (
+  id SERIAL PRIMARY KEY,
+  office TEXT NOT NULL,
+  usuario_id INTEGER,
+  usuario_nome TEXT,
+  conexao_id INTEGER,
+  mensagem TEXT NOT NULL DEFAULT '',
+  total INTEGER NOT NULL DEFAULT 0,
+  criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS lote_itens (
+  id SERIAL PRIMARY KEY,
+  lote_id INTEGER NOT NULL REFERENCES lotes(id) ON DELETE CASCADE,
+  office TEXT NOT NULL,
+  arquivo_nome TEXT NOT NULL,
+  arquivo TEXT NOT NULL,                       -- nome salvo em uploads
+  contato_id INTEGER REFERENCES contatos(id) ON DELETE SET NULL,
+  identificador TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL,                        -- aguardando | enviado | sem_cliente | erro
+  detalhe TEXT NOT NULL DEFAULT '',
+  enviado_em TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS lote_itens_lote ON lote_itens (lote_id);
+
 -- 1.5.0: quem começou a conversa (cliente = passivo, equipe = ativo). As antigas
 -- iniciadas pela equipe nasceram já assumidas, no mesmo instante da abertura.
 ALTER TABLE atendimentos ADD COLUMN IF NOT EXISTS origem TEXT NOT NULL DEFAULT 'cliente';

@@ -21,6 +21,7 @@ const ICONES = {
   ia: '<path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z"/>',
   transferir: '<path d="M4 8h13l-3-3M20 16H7l3 3"/>',
   x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  lote: '<path d="M9 3h7l4 4v10a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M16 3v4h4"/><path d="M4 7v12a2 2 0 0 0 2 2h9"/>',
   pontos: '<circle cx="12" cy="5" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="12" cy="19" r="1.4"/>',
   lapis: '<path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/>',
   wa: '<path d="M12 3.5a8.5 8.5 0 0 0-7.4 12.7L3.5 20.5l4.4-1.1A8.5 8.5 0 1 0 12 3.5z"/><path d="M9 8.5c.2 2.7 2.8 5.3 5.5 5.6l1.2-1.3-1.7-.9-.8.7c-.9-.4-1.8-1.3-2.2-2.2l.7-.8-.9-1.7z"/>',
@@ -217,6 +218,7 @@ function montarLayout() {
     ['atendimentos', 'chat', 'Atender'],
     ...(pode('painel') ? [['painel', 'painel', 'Painel']] : []),
     ...(pode('contatos') ? [['contatos', 'contatos', 'Contatos']] : []),
+    ...(pode('envio_lote') ? [['lotes', 'lote', 'Lotes']] : []),
     ...(pode('relatorios') ? [['relatorios', 'relatorios', 'Relatórios']] : []),
     ...(ehGestor() || pode('conexoes') ? [['config', 'config', 'Ajustes']] : []),
   ];
@@ -282,6 +284,7 @@ function rotear() {
   if (rota === 'atendimentos') return telaAtendimentos(p1 ? Number(p1) : null);
   if (rota === 'painel' && pode('painel')) return telaPainel();
   if (rota === 'contatos' && pode('contatos')) return telaContatos();
+  if (rota === 'lotes' && pode('envio_lote')) return telaLotes(p1 ? Number(p1) : null);
   if (rota === 'relatorios' && pode('relatorios')) return telaRelatorios();
   if (rota === 'config' && ehGestor()) return telaConfig(p1 || 'conexoes', p2);
   if (rota === 'config' && pode('conexoes')) return telaConfig('conexoes');
@@ -850,7 +853,7 @@ function desenharDetalhe() {
       <dl class="dados">
         <dt>Nome</dt><dd>${h(c?.nome || '—')}</dd>
         <dt>Empresa</dt><dd>${h(c?.empresa || '—')}</dd>
-        <dt>CNPJ/CPF</dt><dd>${h(c?.documento || '—')}</dd>
+        <dt>Identificadores</dt><dd>${h(textoIds(idsDoContato(c)) || '—')}</dd>
         <dt>E-mail</dt><dd>${h(c?.email || '—')}</dd>
       </dl>
       ${c?.observacoes ? `<p style="font-size:13px;color:var(--text-2);white-space:pre-wrap;margin:10px 0 0">${h(c.observacoes)}</p>` : ''}
@@ -885,14 +888,17 @@ function editarContato(c, depois) {
     corpo: `<div class="grade-form">
       <label class="campo"><span>Nome</span><input class="entrada" id="c-nome" value="${h(c.nome || '')}"></label>
       <label class="campo"><span>Empresa</span><input class="entrada" id="c-empresa" value="${h(c.empresa || '')}"></label>
-      <label class="campo"><span>CNPJ/CPF</span><input class="entrada" id="c-doc" value="${h(c.documento || '')}"></label>
       <label class="campo"><span>E-mail</span><input class="entrada" id="c-email" value="${h(c.email || '')}"></label></div>
+      <div class="campo"><span>Identificadores</span><div id="c-ids" class="lista-ids"></div>
+        <div><button type="button" class="btn p suave" id="c-add-id">+ Adicionar identificador</button></div>
+        <small>CPF, CNPJ, inscrição estadual e municipal, CEI, CAEPF... Pode ter quantos precisar. O envio em lote usa esses números para achar o cliente dentro dos PDFs.</small></div>
       <label class="campo"><span>Observações</span><textarea class="entrada" id="c-obs">${h(c.observacoes || '')}</textarea></label>`,
     pe: '<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="c-ok">Salvar</button>',
     aoAbrir: (el, fechar) => {
+      montarIdentificadores(el, idsDoContato(c));
       $('#c-ok', el).onclick = async () => {
         try {
-          await api(`/contatos/${c.id}`, { method: 'PUT', body: { nome: $('#c-nome', el).value, empresa: $('#c-empresa', el).value, documento: $('#c-doc', el).value, email: $('#c-email', el).value, observacoes: $('#c-obs', el).value } });
+          await api(`/contatos/${c.id}`, { method: 'PUT', body: { nome: $('#c-nome', el).value, empresa: $('#c-empresa', el).value, identificadores: lerIdentificadores(el), email: $('#c-email', el).value, observacoes: $('#c-obs', el).value } });
           fechar(); toast('Contato salvo.'); depois?.();
         } catch (e) { falhou(e); }
       };
@@ -1173,11 +1179,11 @@ function graficoColunas(itens) {
 async function telaContatos() {
   definirTitulo('Contatos');
   const c = $('#conteudo');
-  c.innerHTML = `<div class="cartao"><div class="cab"><div class="busca" style="flex:1;max-width:420px">${ic('busca')}<input class="entrada" id="c-busca" placeholder="Buscar por nome, empresa, número ou CNPJ"></div></div><div class="corpo" id="c-lista"><div class="spinner" style="margin:20px auto"></div></div></div>`;
+  c.innerHTML = `<div class="cartao"><div class="cab"><div class="busca" style="flex:1;max-width:420px">${ic('busca')}<input class="entrada" id="c-busca" placeholder="Buscar por nome, empresa, número, CPF ou CNPJ"></div></div><div class="corpo" id="c-lista"><div class="spinner" style="margin:20px auto"></div></div></div>`;
   const carregar = async () => {
     const lista = await api(`/contatos?busca=${encodeURIComponent($('#c-busca').value)}`);
-    $('#c-lista').innerHTML = lista.length ? `<div style="overflow:auto"><table class="tabela"><thead><tr><th>Contato</th><th>Empresa</th><th>WhatsApp</th><th>CNPJ/CPF</th><th class="num">Atendimentos</th><th>Último</th><th></th></tr></thead><tbody>
-      ${lista.map((x) => `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(x.nome || x.telefone, 'p')}<b>${h(x.nome || '—')}</b></div></td><td>${h(x.empresa || '—')}</td><td>${h(telefoneBonito(x.telefone))}</td><td>${h(x.documento || '—')}</td><td class="num">${x.atendimentos}</td><td>${x.ultimo ? new Date(x.ultimo).toLocaleDateString('pt-BR') : '—'}</td>
+    $('#c-lista').innerHTML = lista.length ? `<div style="overflow:auto"><table class="tabela"><thead><tr><th>Contato</th><th>Empresa</th><th>WhatsApp</th><th>Identificadores</th><th class="num">Atendimentos</th><th>Último</th><th></th></tr></thead><tbody>
+      ${lista.map((x) => `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(x.nome || x.telefone, 'p')}<b>${h(x.nome || '—')}</b></div></td><td>${h(x.empresa || '—')}</td><td>${h(telefoneBonito(x.telefone))}</td><td style="font-size:12.5px">${h(textoIds(idsDoContato(x)) || '—')}</td><td class="num">${x.atendimentos}</td><td>${x.ultimo ? new Date(x.ultimo).toLocaleDateString('pt-BR') : '—'}</td>
       <td style="white-space:nowrap"><button class="btn p" data-editar="${x.id}">Editar</button> <button class="btn p" data-conversar="${x.id}">Conversar</button></td></tr>`).join('')}
       </tbody></table></div>` : '<div class="vazio">Nenhum contato ainda. Eles aparecem aqui quando mandam mensagem.</div>';
     $$('[data-editar]').forEach((b) => b.onclick = () => editarContato(lista.find((x) => String(x.id) === b.dataset.editar), carregar));
@@ -1186,6 +1192,159 @@ async function telaContatos() {
   let t;
   $('#c-busca').addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => carregar().catch(falhou), 250); });
   carregar().catch(falhou);
+}
+
+
+// ------------------------------------------------------------------ identificadores do cliente
+const TIPOS_ID = [['cpf', 'CPF'], ['cnpj', 'CNPJ'], ['ie', 'Inscrição estadual'], ['im', 'Inscrição municipal'], ['cei', 'CEI'], ['caepf', 'CAEPF'], ['cno', 'CNO'], ['nit', 'NIT/PIS'], ['outro', 'Outro']];
+const rotuloId = (t) => (TIPOS_ID.find((x) => x[0] === t) || [null, 'Outro'])[1];
+function numeroBonito(tipo, n) {
+  const s = String(n || '');
+  if (tipo === 'cpf' && /^\d{11}$/.test(s)) return s.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4');
+  if (tipo === 'cnpj' && /^[A-Z0-9]{12}\d{2}$/.test(s)) return s.replace(/(.{2})(.{3})(.{3})(.{4})(.{2})/, '$1.$2.$3/$4-$5');
+  return s;
+}
+const textoIds = (lista) => (lista || []).map((i) => `${rotuloId(i.tipo)} ${numeroBonito(i.tipo, i.numero)}`).join(' · ');
+const idsDoContato = (c) => (c?.identificadores?.length ? c.identificadores
+  : c?.documento ? [{ tipo: String(c.documento).replace(/\D/g, '').length === 11 ? 'cpf' : 'cnpj', numero: c.documento }] : []);
+
+function linhaIdentificador(i = { tipo: 'cpf', numero: '' }) {
+  return `<div class="linha-id"><select class="entrada" data-id-tipo aria-label="Tipo">${TIPOS_ID.map(([k, r]) => `<option value="${k}" ${k === i.tipo ? 'selected' : ''}>${r}</option>`).join('')}</select><input class="entrada" data-id-num value="${h(numeroBonito(i.tipo, i.numero))}" placeholder="Número" aria-label="Número"><button type="button" class="btn fantasma icone p" data-id-tirar title="Tirar" aria-label="Tirar">${ic('x')}</button></div>`;
+}
+
+function montarIdentificadores(el, lista) {
+  const caixa = $('#c-ids', el);
+  caixa.innerHTML = (lista.length ? lista : [undefined]).map((i) => linhaIdentificador(i)).join('');
+  const ligar = () => $$('[data-id-tirar]', caixa).forEach((b) => b.onclick = () => {
+    b.closest('.linha-id').remove();
+    if (!$('.linha-id', caixa)) { caixa.insertAdjacentHTML('beforeend', linhaIdentificador()); ligar(); }
+  });
+  ligar();
+  $('#c-add-id', el).onclick = () => { caixa.insertAdjacentHTML('beforeend', linhaIdentificador({ tipo: 'cnpj', numero: '' })); ligar(); $$('[data-id-num]', caixa).pop().focus(); };
+}
+const lerIdentificadores = (el) => $$('.linha-id', el).map((l) => ({ tipo: $('[data-id-tipo]', l).value, numero: $('[data-id-num]', l).value.trim() })).filter((i) => i.numero);
+
+// ------------------------------------------------------------------ envio em lote
+const SITUACAO_LOTE = { aguardando: ['fila', 'Na fila'], enviado: ['finalizado', 'Enviado'], sem_cliente: ['alta', 'Sem cliente'], erro: ['alta', 'Erro'] };
+let timerLote;
+const dataCurta = (d) => new Date(d).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+
+async function telaLotes(id) {
+  clearTimeout(timerLote);
+  definirTitulo('Envio em lote', 'Cada PDF vai para o cliente cujo CPF, CNPJ ou inscrição aparece nele');
+  const c = $('#conteudo');
+  c.innerHTML = '<div class="spinner" style="margin:40px auto"></div>';
+  if (id) return telaLote(id);
+  const dados = await api('/lotes').catch(falhou);
+  if (!dados || rotaAtual() !== 'lotes') return;
+  const minhas = minhasConexoes();
+  const conectadas = minhas.filter((x) => x.status === 'conectado');
+  const padrao = Number(E.eu?.usuario?.conexao_padrao) || 0;
+  const escolhida = (conectadas.find((x) => x.id === padrao) || conectadas[0] || minhas[0])?.id;
+  const pend = (l) => [
+    l.aguardando ? `<span class="etiqueta fila">${l.aguardando} na fila</span>` : '',
+    l.sem_cliente ? `<span class="etiqueta alta">${l.sem_cliente} sem cliente</span>` : '',
+    l.erros ? `<span class="etiqueta alta">${l.erros} com erro</span>` : '',
+  ].join(' ').trim() || '<span class="etiqueta finalizado">tudo certo</span>';
+  let arquivos = [];
+  c.innerHTML = `
+    <div class="cartao"><div class="cab"><h3>Novo envio</h3></div><div class="corpo lote-novo">
+      <label class="zona-pdf" id="l-zona">
+        <input type="file" id="l-arquivos" multiple accept="application/pdf,.pdf" hidden>
+        ${ic('lote', 'width="28" height="28"')}
+        <b id="l-qtd">Escolha os PDFs ou arraste para cá</b>
+        <small>O sistema lê cada arquivo e procura os identificadores cadastrados nos clientes (CPF, CNPJ, inscrição estadual e municipal, CEI, CAEPF...). Se aparecer mais de um cliente, o PDF vai para todos eles.</small>
+      </label>
+      <div class="grade-form">
+        <label class="campo"><span>Enviar pela conexão</span><select class="entrada" id="l-con">${minhas.map((x) => `<option value="${x.id}" ${x.id === escolhida ? 'selected' : ''} ${x.status !== 'conectado' ? 'disabled' : ''}>${h(x.nome)}${x.status !== 'conectado' ? ' (desconectada)' : ''}</option>`).join('')}</select></label>
+      </div>
+      <label class="campo"><span>Mensagem junto com o PDF</span><textarea class="entrada" id="l-msg" rows="2">${h(dados.mensagem)}</textarea>
+        <small>Campos: {cliente} primeiro nome, {nome} nome completo, {arquivo} nome do arquivo, {escritorio}. O texto padrão fica em Ajustes › Mensagens.</small></label>
+      <div><button class="btn primario" id="l-enviar" disabled>Ler e enviar</button></div>
+    </div></div>
+    <div class="cartao" style="margin-top:16px"><div class="cab"><h3>Envios</h3></div><div class="corpo" style="overflow:auto">
+      ${dados.lotes.length ? `<table class="tabela"><thead><tr><th>Quando</th><th>Por</th><th>Conexão</th><th class="num">PDFs</th><th class="num">Enviados</th><th>Pendências</th><th></th></tr></thead><tbody>
+        ${dados.lotes.map((l) => `<tr><td>${dataCurta(l.criado_em)}</td><td>${h(l.usuario_nome || '—')}</td><td>${h(l.conexao_nome || '—')}</td><td class="num">${l.total}</td><td class="num">${l.enviados}</td><td>${pend(l)}</td><td><a class="btn p" href="#/lotes/${l.id}">Abrir</a></td></tr>`).join('')}
+      </tbody></table>` : '<div class="vazio">Nenhum envio ainda.</div>'}
+    </div></div>`;
+  const zona = $('#l-zona');
+  const escolher = (lista) => {
+    arquivos = [...lista].filter((f) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf');
+    const n = arquivos.length;
+    $('#l-qtd').textContent = n ? `${n} PDF${n > 1 ? 's' : ''} escolhido${n > 1 ? 's' : ''}` : 'Escolha os PDFs ou arraste para cá';
+    $('#l-enviar').disabled = !n;
+  };
+  $('#l-arquivos').onchange = (e) => escolher(e.target.files);
+  zona.ondragover = (e) => { e.preventDefault(); zona.classList.add('sobre'); };
+  zona.ondragleave = () => zona.classList.remove('sobre');
+  zona.ondrop = (e) => { e.preventDefault(); zona.classList.remove('sobre'); escolher(e.dataTransfer.files); };
+  $('#l-enviar').onclick = async (e) => {
+    if (!$('#l-con').value) return toast('Nenhuma conexão liberada para você.', true);
+    const fd = new FormData();
+    arquivos.forEach((f) => fd.append('arquivos', f, f.name));
+    fd.append('conexaoId', $('#l-con').value);
+    fd.append('mensagem', $('#l-msg').value);
+    e.target.disabled = true; e.target.textContent = 'Lendo os PDFs…';
+    try { const r = await api('/lotes', { method: 'POST', body: fd }); location.hash = `#/lotes/${r.lote.id}`; } catch (err) { falhou(err); e.target.disabled = false; e.target.textContent = 'Ler e enviar'; }
+  };
+}
+
+async function telaLote(id) {
+  clearTimeout(timerLote);
+  const r = await api(`/lotes/${id}`).catch(falhou);
+  if (!r || location.hash !== `#/lotes/${id}`) return;
+  const { lote, itens } = r;
+  const conta = (s) => itens.filter((i) => i.status === s).length;
+  const situacao = (i) => `<span class="etiqueta ${SITUACAO_LOTE[i.status]?.[0] || ''}">${SITUACAO_LOTE[i.status]?.[1] || h(i.status)}</span>${i.detalhe ? `<br><small style="color:var(--text-3)">${h(i.detalhe)}</small>` : ''}`;
+  const cliente = (i) => (i.contato_id ? `<b>${h(i.contato_nome || telefoneBonito(i.telefone || ''))}</b>${i.contato_empresa ? `<br><small style="color:var(--text-3)">${h(i.contato_empresa)}</small>` : ''}` : '—');
+  const acao = (i) => (i.status === 'sem_cliente' || (i.status === 'erro' && !i.contato_id) ? `<button class="btn p primario" data-escolher="${i.id}">Escolher cliente</button>`
+    : i.status === 'erro' ? `<button class="btn p" data-reenviar="${i.id}">Reenviar</button>` : '');
+  const c = $('#conteudo');
+  c.innerHTML = `<div class="cartao"><div class="cab" style="flex-wrap:wrap"><a class="btn p" href="#/lotes">Voltar</a>
+      <h3>Envio de ${dataCurta(lote.criado_em)} <small style="font-weight:500;color:var(--text-3)">por ${h(lote.usuario_nome || '—')}${lote.conexao_nome ? ` · ${h(lote.conexao_nome)}` : ''}</small></h3>
+      <div class="acoes">${['enviado', 'aguardando', 'sem_cliente', 'erro'].filter(conta).map((s) => `<span class="etiqueta ${SITUACAO_LOTE[s][0]}">${conta(s)} ${SITUACAO_LOTE[s][1].toLowerCase()}</span>`).join(' ')}</div></div>
+    <div class="corpo" style="overflow:auto">
+      ${conta('sem_cliente') ? '<div class="ajuda" style="margin-bottom:12px">Os PDFs <b>sem cliente</b> não têm nenhum identificador cadastrado (ou são digitalizados, sem texto). Use <b>Escolher cliente</b> para enviar. Cadastre o CPF/CNPJ no cliente para os próximos lotes acharem sozinhos.</div>' : ''}
+      <table class="tabela"><thead><tr><th>Arquivo</th><th>Cliente</th><th>Achado por</th><th>Situação</th><th></th></tr></thead><tbody>
+      ${itens.map((i) => `<tr><td><a href="/midia/${h(i.arquivo)}" target="_blank" rel="noopener">${h(i.arquivo_nome)}</a></td><td>${cliente(i)}</td><td style="font-size:12.5px;color:var(--text-2)">${h(i.identificador || '—')}</td><td>${situacao(i)}</td><td style="white-space:nowrap">${acao(i)}</td></tr>`).join('')}
+      </tbody></table></div></div>`;
+  $$('[data-escolher]', c).forEach((b) => b.onclick = () => escolherClienteLote(itens.find((i) => i.id === Number(b.dataset.escolher)), () => telaLote(id)));
+  $$('[data-reenviar]', c).forEach((b) => b.onclick = async () => { try { await api(`/lotes/itens/${b.dataset.reenviar}/reenviar`, { method: 'POST' }); telaLote(id); } catch (e) { falhou(e); } });
+  if (conta('aguardando')) timerLote = setTimeout(() => telaLote(id), 3000);
+}
+
+function escolherClienteLote(item, depois) {
+  const escolhidos = new Map();
+  modal({
+    titulo: 'Escolher cliente',
+    corpo: `<div class="ajuda" style="margin:0">Arquivo: <b>${h(item.arquivo_nome)}</b>. Busque pelo nome, empresa, WhatsApp, CPF ou CNPJ. Pode escolher mais de um cliente.</div>
+      <label class="campo"><span>Cliente</span><input class="entrada" id="e-busca" placeholder="Digite para buscar" autocomplete="off"></label>
+      <div class="sug-contatos" id="e-res" hidden></div>
+      <div id="e-escolhidos" style="display:flex;flex-wrap:wrap;gap:6px"></div>`,
+    pe: '<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="e-ok" disabled>Enviar</button>',
+    aoAbrir: (el, fechar) => {
+      const desenhar = () => {
+        $('#e-escolhidos', el).innerHTML = [...escolhidos.values()].map((x) => `<span class="etiqueta atendimento">${h(x.nome || telefoneBonito(x.telefone))}<button type="button" class="btn fantasma icone p" style="height:18px;width:18px" data-solta="${x.id}" aria-label="Tirar">${ic('x', 'width="12" height="12"')}</button></span>`).join('');
+        $$('[data-solta]', el).forEach((b) => b.onclick = () => { escolhidos.delete(Number(b.dataset.solta)); desenhar(); });
+        $('#e-ok', el).disabled = !escolhidos.size;
+      };
+      let t;
+      $('#e-busca', el).oninput = (e) => {
+        clearTimeout(t);
+        t = setTimeout(async () => {
+          const res = $('#e-res', el);
+          const lista = await api(`/lotes-clientes?q=${encodeURIComponent(e.target.value)}`).catch(() => []);
+          res.hidden = !lista.length;
+          res.innerHTML = lista.map((x) => `<button type="button" class="sug" data-c="${x.id}">${avatar(x.nome || x.telefone, 'p')}<span style="min-width:0"><b>${h(x.nome || '—')}</b>${x.empresa ? ` · ${h(x.empresa)}` : ''}<br><small style="color:var(--text-3)">${h(telefoneBonito(x.telefone))}${x.identificadores.length ? ` · ${h(textoIds(x.identificadores))}` : ''}</small></span></button>`).join('');
+          $$('[data-c]', res).forEach((b) => b.onclick = () => { const x = lista.find((y) => y.id === Number(b.dataset.c)); escolhidos.set(x.id, x); res.hidden = true; e.target.value = ''; desenhar(); });
+        }, 250);
+      };
+      $('#e-ok', el).onclick = async () => {
+        try { await api(`/lotes/itens/${item.id}/cliente`, { method: 'POST', body: { contatoIds: [...escolhidos.keys()] } }); fechar(); toast('Enviando…'); depois?.(); } catch (e) { falhou(e); }
+      };
+      $('#e-busca', el).focus();
+    },
+  });
 }
 
 // ------------------------------------------------------------------ relatórios
@@ -1579,6 +1738,7 @@ async function cfgMensagens() {
     ['msg_avaliacao', 'Pedido de avaliação', 'O cliente responde com uma nota de 1 a 5.'],
     ['msg_agradece_avaliacao', 'Agradecimento pela avaliação', 'Use {estrelas} para mostrar a nota.'],
     ['msg_sem_ia', 'Recebimento sem a IA', 'Quando a IA está desligada (ou falha), confirma o recebimento com o protocolo.'],
+    ['msg_lote', 'Envio em lote de PDFs', 'Vai junto com cada PDF. Campos: {cliente}, {nome} nome completo, {arquivo} nome do arquivo, {escritorio}.'],
   ];
   el.innerHTML = `<div class="ajuda" style="margin-bottom:14px">Campos que você pode usar: <code>{cliente}</code> primeiro nome, <code>{atendente}</code>, <code>{protocolo}</code>, <code>{setor}</code>. Negrito do WhatsApp: <code>*texto*</code>.</div>
     <div class="cartao"><div class="corpo" style="display:flex;flex-direction:column;gap:16px">

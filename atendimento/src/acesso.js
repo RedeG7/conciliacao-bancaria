@@ -17,17 +17,18 @@ export const PERMISSOES = [
   ['painel', 'Ver Painel', 'Visão geral da fila e da equipe.'],
   ['contatos', 'Ver Contatos', 'Lista e cadastro de contatos.'],
   ['relatorios', 'Ver Relatórios', 'Relatórios e exportação.'],
+  ['envio_lote', 'Envio em lote', 'Enviar vários PDFs de uma vez; o sistema acha o cliente pelo CPF, CNPJ e outros identificadores.'],
 ];
 const CHAVES = PERMISSOES.map(([k]) => k);
 
 const PADRAO = {
   atendente: {
     ver_fila: true, ver_sem_setor: true, ver_outros_setores: false, ver_outros_atendentes: true, grupos: true,
-    finalizar_fila: true, transferir: true, iniciar: true, conexoes: false, painel: true, contatos: true, relatorios: false,
+    finalizar_fila: true, transferir: true, iniciar: true, conexoes: false, painel: true, contatos: true, relatorios: false, envio_lote: false,
   },
   gestor: {
     ver_fila: true, ver_sem_setor: true, ver_outros_setores: false, ver_outros_atendentes: true, grupos: true,
-    finalizar_fila: true, transferir: true, iniciar: true, conexoes: true, painel: true, contatos: true, relatorios: true,
+    finalizar_fila: true, transferir: true, iniciar: true, conexoes: true, painel: true, contatos: true, relatorios: true, envio_lote: true,
   },
 };
 

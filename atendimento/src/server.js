@@ -16,6 +16,7 @@ import { relatorio, agora, painel, linhasExportacao, paraCSV } from './relatorio
 import { resumirParaAtendente, comportamentos } from './bot.js';
 import { configIA, rodarIA, MODELOS_PADRAO } from './ia.js';
 import { VERSAO, NOVIDADES } from './versao.js';
+import * as lotes from './lotes.js';
 import {
   podeVer, condicaoSQL, pode, podeUsarConexao, PERMISSOES, permissoesPadrao, permissoesEfetivas, limparPermissoes,
 } from './acesso.js';
@@ -26,6 +27,7 @@ const exigirPermissao = (chave) => (req, res, next) => (pode(req.usuario, chave)
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 16 * 1024 * 1024 } });
+const uploadLote = multer({ storage: multer.memoryStorage(), limits: { fileSize: 16 * 1024 * 1024, files: 300 } });
 
 export const app = express();
 if (process.env.TRUST_PROXY === '1') app.set('trust proxy', 1);
@@ -160,7 +162,7 @@ api.get('/atendimentos/:id', r(async (req, res) => {
   if (!a) return res.status(404).json({ erro: 'Atendimento não encontrado.' });
   const [mensagens, contato, anteriores] = await Promise.all([
     atend.mensagensDo(req.office, a.id),
-    um('SELECT * FROM contatos WHERE id = $1', [a.contato_id]),
+    um(`SELECT c.*, (SELECT COALESCE(json_agg(json_build_object('tipo', i.tipo, 'numero', i.numero) ORDER BY i.id), '[]') FROM contato_identificadores i WHERE i.contato_id = c.id) AS identificadores FROM contatos c WHERE c.id = $1`, [a.contato_id]),
     todos(`SELECT id, protocolo, status, assunto, criado_em, avaliacao, setor_id, atendente_id, grupo, conexao_id FROM atendimentos
             WHERE office = $1 AND telefone = $2 AND id <> $3 ORDER BY criado_em DESC LIMIT 30`, [req.office, a.telefone, a.id])
       .then((l) => l.filter((x) => podeVer(req.usuario, x)).slice(0, 10)),
@@ -245,23 +247,58 @@ api.get('/contatos/sugestoes', exigirPermissao('iniciar'), r(async (req, res) =>
 api.get('/contatos', exigirPermissao('contatos'), r(async (req, res) => {
   const busca = `%${String(req.query.busca || '').toLowerCase()}%`;
   res.json(await todos(
-    `SELECT c.*, (SELECT COUNT(*)::int FROM atendimentos a WHERE a.contato_id = c.id) AS atendimentos,
+    `SELECT c.*, (SELECT COALESCE(json_agg(json_build_object('tipo', i.tipo, 'numero', i.numero) ORDER BY i.id), '[]') FROM contato_identificadores i WHERE i.contato_id = c.id) AS identificadores,
+            (SELECT COUNT(*)::int FROM atendimentos a WHERE a.contato_id = c.id) AS atendimentos,
             (SELECT MAX(criado_em) FROM atendimentos a WHERE a.contato_id = c.id) AS ultimo
        FROM contatos c WHERE c.office = $1
-        AND (lower(COALESCE(c.nome,'')) LIKE $2 OR lower(COALESCE(c.empresa,'')) LIKE $2 OR c.telefone LIKE $2 OR COALESCE(c.documento,'') LIKE $2)
+        AND (lower(COALESCE(c.nome,'')) LIKE $2 OR lower(COALESCE(c.empresa,'')) LIKE $2 OR c.telefone LIKE $2 OR COALESCE(c.documento,'') LIKE $2
+             OR ($3 <> '' AND EXISTS (SELECT 1 FROM contato_identificadores i WHERE i.contato_id = c.id AND i.numero LIKE '%' || $3 || '%')))
       ORDER BY ultimo DESC NULLS LAST, c.nome LIMIT 500`,
-    [req.office, busca]
+    [req.office, busca, lotes.normalizar(req.query.busca).length >= 3 ? lotes.normalizar(req.query.busca) : '']
   ));
 }));
 api.put('/contatos/:id', exigirPermissao('contatos'), r(async (req, res) => {
   const b = req.body || {};
+  // valida os identificadores antes de gravar qualquer coisa
+  const lista = Array.isArray(b.identificadores) ? lotes.limparIdentificadores(b.identificadores) : null;
   const c = await um(
     `UPDATE contatos SET nome = $3, empresa = $4, documento = $5, email = $6, observacoes = $7
       WHERE office = $1 AND id = $2 RETURNING *`,
     [req.office, Number(req.params.id), b.nome || null, b.empresa || null, b.documento || null, b.email || null, b.observacoes || '']
   );
   if (!c) throw new Error('Contato não encontrado.');
+  if (lista) {
+    await lotes.salvarIdentificadores(req.office, c.id, lista);
+    // o campo antigo CNPJ/CPF acompanha o primeiro CPF/CNPJ da lista
+    const doc = lista.find((x) => x.tipo === 'cnpj' || x.tipo === 'cpf');
+    await q('UPDATE contatos SET documento = $2 WHERE id = $1', [c.id, doc ? doc.numero : null]);
+  }
   res.json(c);
+}));
+
+// ------------------------------------------------ envio em lote de PDFs
+api.get('/lotes', exigirPermissao('envio_lote'), r(async (req, res) => res.json({
+  lotes: await lotes.listarLotes(req.office), mensagem: await lotes.mensagemPadrao(req.office), tipos: lotes.TIPOS,
+})));
+api.post('/lotes', exigirPermissao('envio_lote'), uploadLote.array('arquivos', 300), r(async (req, res) => {
+  if (!podeUsarConexao(req.usuario, req.body?.conexaoId)) throw new Error('Você não tem acesso a esta conexão. Peça ao gestor em Ajustes › Equipe.');
+  res.json(await lotes.criarLote(req.office, req.usuario, { conexaoId: Number(req.body.conexaoId), mensagem: req.body.mensagem, arquivos: req.files }));
+}));
+api.get('/lotes/:id', exigirPermissao('envio_lote'), r(async (req, res) => res.json(await lotes.detalheLote(req.office, Number(req.params.id)))));
+api.post('/lotes/itens/:id/cliente', exigirPermissao('envio_lote'), r(async (req, res) => res.json(await lotes.escolherCliente(req.office, Number(req.params.id), req.body?.contatoIds))));
+api.post('/lotes/itens/:id/reenviar', exigirPermissao('envio_lote'), r(async (req, res) => res.json(await lotes.reenviar(req.office, Number(req.params.id)))));
+api.get('/lotes-clientes', exigirPermissao('envio_lote'), r(async (req, res) => {
+  const texto = String(req.query.q || '').trim().toLowerCase();
+  const n = lotes.normalizar(texto);
+  if (texto.length < 2) return res.json([]);
+  res.json(await todos(
+    `SELECT c.id, c.nome, c.empresa, c.telefone, (SELECT COALESCE(json_agg(json_build_object('tipo', i.tipo, 'numero', i.numero) ORDER BY i.id), '[]') FROM contato_identificadores i WHERE i.contato_id = c.id) AS identificadores FROM contatos c
+      WHERE c.office = $1 AND c.telefone !~ '@g\\.us$'
+        AND (lower(COALESCE(c.nome, '')) LIKE $2 OR lower(COALESCE(c.empresa, '')) LIKE $2 OR ($3 <> '' AND (c.telefone LIKE '%' || $3 || '%'
+             OR EXISTS (SELECT 1 FROM contato_identificadores i WHERE i.contato_id = c.id AND i.numero LIKE '%' || $3 || '%'))))
+      ORDER BY c.nome NULLS LAST LIMIT 10`,
+    [req.office, `%${texto}%`, n.length >= 3 ? n : '']
+  ));
 }));
 
 // ------------------------------------------------ cadastros (leitura para todos)

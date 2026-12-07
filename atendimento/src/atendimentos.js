@@ -39,7 +39,7 @@ async function avisarMudanca(office, id) {
   return a;
 }
 
-async function gravarMensagem({ atendimento, autor, autorId = null, autorNome = null, corpo = '', waId = null, midia = null, data = new Date() }) {
+export async function gravarMensagem({ atendimento, autor, autorId = null, autorNome = null, corpo = '', waId = null, midia = null, data = new Date() }) {
   const m = await um(
     `INSERT INTO mensagens (atendimento_id, office, conexao_id, wa_id, autor, autor_id, autor_nome, corpo, midia_url, midia_tipo, criado_em)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
@@ -70,7 +70,7 @@ async function setoresAtivos(office) {
   return todos('SELECT * FROM setores WHERE office = $1 AND ativo ORDER BY ordem, nome', [office]);
 }
 
-async function nomeEscritorio(office) {
+export async function nomeEscritorio(office) {
   // nome escolhido em Ajustes > Identidade visual; senão, o nome do escritório no Hub
   const r = await um(
     `SELECT COALESCE(NULLIF(TRIM(MAX(valor) FILTER (WHERE chave = 'marca_nome')), ''), MAX(valor) FILTER (WHERE chave = 'nome_escritorio')) AS valor
@@ -256,6 +256,11 @@ async function rodarAssistente(a, cfg, { textoIA, imagens }) {
       `UPDATE contatos SET nome = COALESCE($2, nome), empresa = COALESCE($3, empresa), documento = COALESCE($4, documento), email = COALESCE($5, email) WHERE id = $1`,
       [a.contato_id, c.nome || null, c.empresa || null, c.documento || null, c.email || null]
     );
+    const doc = String(c.documento || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (doc.length >= 5) {
+      await q(`INSERT INTO contato_identificadores (office, contato_id, tipo, numero) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+        [a.office, a.contato_id, doc.length === 11 ? 'cpf' : doc.length === 14 ? 'cnpj' : 'outro', doc]);
+    }
   }
 
   let b = await buscarAtendimento(a.office, a.id);

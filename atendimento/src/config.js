@@ -29,6 +29,8 @@ export const PADROES = {
   avisar_equipe: 'true',
   // o cliente vê no WhatsApp quem respondeu: "*Nome:*" antes da mensagem
   assinar_mensagens: 'true',
+  // envio em lote de PDFs ({cliente}, {nome}, {arquivo}, {escritorio})
+  msg_lote: 'Olá, {nome}! Segue o documento *{arquivo}*.',
   // identidade visual (Ajustes > Identidade visual)
   marca_cor: '',
   marca_nome: '',
