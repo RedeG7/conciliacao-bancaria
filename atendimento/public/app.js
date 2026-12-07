@@ -762,7 +762,7 @@ function desenharMensagens(rolar = false) {
           : m.autor === 'atendente' ? h(m.autor_nome || 'Atendente')
             : m.autor === 'cliente' && E.detalhe.atendimento.grupo && m.autor_nome ? h(m.autor_nome) : '';
     const apagada = m.apagada_em ? `<div class="aviso-apagada">🚫 ${m.apagada_por === 'Cliente' ? 'O cliente apagou esta mensagem' : `Mensagem apagada${m.apagada_por ? ` por ${h(m.apagada_por)}` : ''}`}</div>` : '';
-    const lixo = podeApagar(m) ? `<button type="button" class="msg-apagar" data-acao="apagar-msg" data-id="${m.id}" title="Apagar mensagem" aria-label="Apagar mensagem">🗑</button>` : '';
+    const lixo = podeApagar(m) ? `<button type="button" class="msg-apagar" data-acao="apagar-msg" data-id="${m.id}" title="Apagar mensagem" aria-label="Apagar mensagem">${ic('lixo', 'width="16" height="16"')}</button>` : '';
     return `${sep}<div class="msg ${cls}${m.apagada_em ? ' apagada' : ''}">${lixo}${autor ? `<div class="autor">${autor}</div>` : ''}${apagada}${m.apagada_em ? `<div class="txt-apagado">${corpoMensagem(m)}</div>` : corpoMensagem(m)}<div class="rod">${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</div></div>`;
   }).join('') || '<div class="vazio">Nenhuma mensagem ainda. Escreva a primeira.</div>';
   if (!rolar || perto) el.scrollTop = el.scrollHeight;
