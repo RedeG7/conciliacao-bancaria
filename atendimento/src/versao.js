@@ -1,8 +1,15 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.17.0';
+export const VERSAO = '1.17.1';
 
 export const NOVIDADES = [
+  {
+    versao: '1.17.1',
+    data: '2026-12-07',
+    itens: [
+      'Responder aparece no menu da setinha em todas as mensagens (menos notas internas e mensagens apagadas). Se outra pessoa está atendendo o cliente, o sistema avisa para pedir a transferência',
+    ],
+  },
   {
     versao: '1.17.0',
     data: '2026-12-07',

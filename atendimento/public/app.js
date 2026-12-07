@@ -430,9 +430,8 @@ function abrirMenuMensagem(botao, id) {
   fecharMenuMensagem();
   const m = msgDoDetalhe(id);
   if (!m) return;
-  const a = E.detalhe.atendimento;
   const itens = [];
-  if (m.wa_id && m.autor !== 'nota' && !comOutro(a)) itens.push(['responder', 'Responder', 'responder']);
+  if (m.autor !== 'nota' && !m.apagada_em) itens.push(['responder', 'Responder', 'responder']);
   if (String(m.corpo || '').trim()) itens.push(['copiar', 'Copiar', 'copiar']);
   if (m.autor !== 'nota' && (String(m.corpo || '').trim() || m.midia_url)) itens.push(['encaminhar', 'Encaminhar', 'encaminhar']);
   if (podeApagar(m)) itens.push(['apagar', 'Apagar', 'lixo']);
@@ -459,6 +458,8 @@ async function acaoMensagem(op, m) {
     return;
   }
   if (op === 'responder') {
+    const a = E.detalhe?.atendimento;
+    if (comOutro(a)) return toast(`${a.atendente_nome || 'Outra pessoa'} está atendendo este cliente. Peça para transferir o atendimento para você responder.`, true);
     E.respondendo = m;
     E.modoCompositor = 'msg';
     desenharCompositor();
