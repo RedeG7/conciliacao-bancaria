@@ -134,7 +134,7 @@ class Conexao {
       // nomes salvos na agenda do celular (sincronizados depois de ler o QR Code)
       sock.ev.on('contacts.upsert', (l) => this.aoContatos(l).catch((e) => console.error('[wa] contatos:', e)));
       sock.ev.on('contacts.update', (l) => this.aoContatos(l).catch((e) => console.error('[wa] contatos:', e)));
-      sock.ev.on('lid-mapping.update', (m) => { if (m?.lid && m?.pn) this.lidParaNumero.set(m.lid, m.pn); });
+      sock.ev.on('lid-mapping.update', (m) => this.aoContatos([], [m]).catch((e) => console.error('[wa] lid:', e)));
     } catch (err) {
       console.error(`[wa ${this.id}] erro ao iniciar:`, err);
       this.erro = err?.message || String(err);
@@ -285,21 +285,31 @@ class Conexao {
     return lid ? this.chaveDoChat(lid) : null;
   }
 
-  // Nome como está salvo na agenda do celular ("name"; "notify" é o nome de perfil do cliente)
-  async aoContatos(lista = []) {
+  // Nome como está salvo na agenda do celular ("name"; "notify" é o nome de perfil do cliente,
+  // usado só em contato sem nome) e a troca do "@lid" pelo número real quando o WhatsApp informa
+  async aoContatos(lista = [], mapas = []) {
     const itens = [];
-    for (const c of lista || []) {
-      const nome = String(c?.name || '').trim();
-      if (!nome) continue;
-      const chave = this.chaveDoContato(c);
-      if (chave) itens.push({ chave, nome });
+    const trocas = new Map();
+    for (const m of mapas || []) {
+      if (m?.lid?.endsWith('@lid') && m?.pn?.endsWith('@s.whatsapp.net')) { this.lidParaNumero.set(m.lid, m.pn); trocas.set(chaveTelefone(m.lid), chaveTelefone(m.pn)); }
     }
-    if (itens.length) await this.g.agenda?.({ conexaoId: this.id, office: this.office, itens });
+    for (const c of lista || []) {
+      const chave = this.chaveDoContato(c);
+      if (!chave) continue;
+      const lid = [c.id, c.lid].find((j) => typeof j === 'string' && j.endsWith('@lid'));
+      if (lid && !chave.endsWith('@lid')) trocas.set(chaveTelefone(lid), chave);
+      const nome = String(c?.name || '').trim();
+      const perfil = String(c?.notify || c?.verifiedName || '').trim();
+      if (nome || perfil) itens.push({ chave, nome, perfil });
+    }
+    if (itens.length || trocas.size) {
+      await this.g.agenda?.({ conexaoId: this.id, office: this.office, itens, trocas: [...trocas].map(([lid, pn]) => ({ lid, pn })) });
+    }
   }
 
   async aoHistorico({ messages = [], chats = [], contacts = [], lidPnMappings = [] }) {
-    for (const m of lidPnMappings || []) if (m?.lid && m?.pn) this.lidParaNumero.set(m.lid, m.pn);
-    await this.aoContatos(contacts); // agenda antes das conversas: os contatos novos já nascem com o nome certo
+    // agenda e números antes das conversas: os contatos novos já nascem com o nome e o número certos
+    await this.aoContatos(contacts, lidPnMappings);
     const desde = Date.now() - 30 * 24 * 3600 * 1000;
     const nomes = new Map();
     for (const c of contacts) if (c?.id) nomes.set(c.id, c.name || c.notify || c.verifiedName || null);

@@ -1,8 +1,16 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.14.1';
+export const VERSAO = '1.14.2';
 
 export const NOVIDADES = [
+  {
+    versao: '1.14.2',
+    data: '2026-12-07',
+    itens: [
+      'Contatos que vieram do celular só com um código (ex.: 27303945998353) passam a mostrar o número de telefone real ao importar as conversas de novo; se o número já tinha contato, os dois viram um só',
+      'Contato que não está na agenda do celular recebe o nome do perfil do WhatsApp, em vez de ficar sem nome',
+    ],
+  },
   {
     versao: '1.14.1',
     data: '2026-12-07',

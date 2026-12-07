@@ -11,7 +11,17 @@ const limite = () => Date.now() - DIAS_HISTORICO * 24 * 3600 * 1000;
 
 // Agenda do celular: guarda os nomes e acerta os contatos que já existem
 // (menos os que alguém editou no sistema). itens: [{ chave, nome }]
-export async function salvarAgenda({ office, itens }) {
+export async function salvarAgenda({ office, itens, trocas = [] }) {
+  for (const t of trocas) await trocarLid(office, t.lid, t.pn).catch((e) => console.error('[agenda] troca do lid', t.lid, e.message));
+  // nome de perfil só para contato que ainda está sem nome
+  const perfis = (itens || []).filter((i) => i.chave && String(i.perfil || '').trim());
+  if (perfis.length) {
+    await q(
+      `UPDATE contatos c SET nome = x.n FROM unnest($2::text[], $3::text[]) AS x(t, n)
+        WHERE c.office = $1 AND c.telefone = x.t AND (c.nome IS NULL OR c.nome = '')`,
+      [office, perfis.map((i) => i.chave), perfis.map((i) => String(i.perfil).trim().slice(0, 120))]
+    );
+  }
   const lista = [...new Map((itens || []).filter((i) => i.chave && String(i.nome || '').trim()).map((i) => [i.chave, String(i.nome).trim().slice(0, 120)])).entries()];
   if (!lista.length) return 0;
   await q(
@@ -26,6 +36,38 @@ export async function salvarAgenda({ office, itens }) {
   );
   console.log(`[agenda] ${office}: ${lista.length} nomes da agenda, ${r.rowCount} contatos atualizados`);
   return r.rowCount;
+}
+
+// O WhatsApp passou a mandar alguns contatos só com um código "@lid" no lugar do número.
+// Quando ele informa o número real, o contato e os atendimentos passam para o número;
+// se o número já tinha contato, junta os dois (atendimentos, identificadores e envios).
+export async function trocarLid(office, lid, pn) {
+  if (!lid || !pn || lid === pn) return;
+  const velho = await um('SELECT * FROM contatos WHERE office = $1 AND telefone = $2', [office, lid]);
+  if (!velho) return;
+  const novo = await um('SELECT * FROM contatos WHERE office = $1 AND telefone = $2', [office, pn]);
+  // atendimento aberto continua no código antigo se o número já tem outro aberto na mesma conexão
+  await q(
+    `UPDATE atendimentos a SET telefone = $3 WHERE a.office = $1 AND a.telefone = $2
+        AND (a.status = 'finalizado' OR NOT EXISTS (SELECT 1 FROM atendimentos b WHERE b.conexao_id = a.conexao_id AND b.telefone = $3 AND b.status <> 'finalizado'))`,
+    [office, lid, pn]
+  );
+  if (!novo) {
+    await q('UPDATE contatos SET telefone = $2 WHERE id = $1', [velho.id, pn]);
+    return;
+  }
+  const aindaNoLid = await um('SELECT 1 FROM atendimentos WHERE office = $1 AND telefone = $2 LIMIT 1', [office, lid]);
+  if (aindaNoLid) return; // sobrou atendimento aberto no código antigo: junta depois
+  await q('UPDATE atendimentos SET contato_id = $2 WHERE contato_id = $1', [velho.id, novo.id]);
+  await q('UPDATE lote_itens SET contato_id = $2 WHERE contato_id = $1', [velho.id, novo.id]);
+  await q(`INSERT INTO contato_identificadores (office, contato_id, tipo, numero)
+             SELECT office, $2, tipo, numero FROM contato_identificadores WHERE contato_id = $1 ON CONFLICT DO NOTHING`, [velho.id, novo.id]);
+  await q(
+    `UPDATE contatos n SET nome = CASE WHEN n.nome_manual THEN n.nome ELSE COALESCE(n.nome, v.nome) END,
+            empresa = COALESCE(n.empresa, v.empresa), documento = COALESCE(n.documento, v.documento), email = COALESCE(n.email, v.email),
+            observacoes = CASE WHEN n.observacoes = '' THEN v.observacoes ELSE n.observacoes END
+       FROM contatos v WHERE n.id = $2 AND v.id = $1`, [velho.id, novo.id]);
+  await q('DELETE FROM contatos WHERE id = $1', [velho.id]);
 }
 
 // itens: [{ chave, grupo, nome, remetente, texto, deMim, waId, data }]
