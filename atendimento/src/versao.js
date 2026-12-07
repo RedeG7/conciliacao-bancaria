@@ -1,8 +1,15 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.14.0';
+export const VERSAO = '1.14.1';
 
 export const NOVIDADES = [
+  {
+    versao: '1.14.1',
+    data: '2026-12-07',
+    itens: [
+      'Ajustes › Conexões: os botões do cartão da conexão (Desconectar e Importar conversas) ficam dentro do cartão em telas menores',
+    ],
+  },
   {
     versao: '1.14.0',
     data: '2026-12-07',
