@@ -478,7 +478,8 @@ const FILTROS = [['fila', 'Fila'], ['meus', 'Meus'], ['atendimento', 'Em atendim
 
 async function carregarLista(silencioso = false) {
   const p = new URLSearchParams();
-  if (E.filtro === 'meus') { p.set('status', 'abertos'); p.set('meus', '1'); } else p.set('status', E.filtro === 'finalizado' ? 'finalizado' : 'abertos');
+  if (E.busca.trim()) p.set('status', 'todos'); // busca: abertos, finalizados e envios em lote
+  else if (E.filtro === 'meus') { p.set('status', 'abertos'); p.set('meus', '1'); } else p.set('status', E.filtro === 'finalizado' ? 'finalizado' : 'abertos');
   if (E.busca) p.set('busca', E.busca);
   if (E.setorFiltro) p.set('setor', E.setorFiltro);
   try {
@@ -492,6 +493,7 @@ async function carregarLista(silencioso = false) {
 
 function filtrar(lista) {
   const meu = E.eu.usuario.id;
+  if (E.busca.trim()) return lista.filter((a) => !a.grupo || pode('grupos'));
   if (E.filtro === 'finalizado') return lista.filter((a) => a.status === 'finalizado');
   if (E.filtro === 'grupos') return lista.filter((a) => a.grupo && a.status !== 'finalizado');
   const individuais = lista.filter((a) => !a.grupo);
@@ -517,13 +519,14 @@ function desenharLista() {
     const antes = E.filtro;
     E.filtro = b.dataset.filtro;
     try { localStorage.setItem('atend.filtro', E.filtro); } catch { /* sem armazenamento */ }
-    if ((antes === 'finalizado') !== (E.filtro === 'finalizado')) carregarLista(); else desenharLista();
+    if (E.busca.trim()) { E.busca = ''; $('#busca').value = ''; carregarLista(); } // trocar de aba limpa a busca
+    else if ((antes === 'finalizado') !== (E.filtro === 'finalizado')) carregarLista(); else desenharLista();
   });
   const itens = filtrar(E.lista).sort((x, y) => (x.status === 'fila' && y.status === 'fila'
     ? new Date(x.fila_em || x.criado_em) - new Date(y.fila_em || y.criado_em)
     : new Date(y.ultima_mensagem_em) - new Date(x.ultima_mensagem_em)));
   if (!itens.length) {
-    el.innerHTML = `<div class="vazio">${ic('chat')}<div>${E.filtro === 'fila' ? 'Ninguém aguardando na fila. 🎉' : E.filtro === 'grupos' ? 'Nenhuma conversa de grupo aberta.' : 'Nenhum atendimento aqui.'}</div></div>`;
+    el.innerHTML = `<div class="vazio">${ic('chat')}<div>${E.busca.trim() ? 'Nada encontrado para esta busca.' : E.filtro === 'fila' ? 'Ninguém aguardando na fila. 🎉' : E.filtro === 'grupos' ? 'Nenhuma conversa de grupo aberta.' : 'Nenhum atendimento aqui.'}</div></div>`;
     return;
   }
   el.innerHTML = itens.map((a) => {
@@ -538,7 +541,7 @@ function desenharLista() {
           ${a.grupo && E.filtro !== 'grupos' ? '<span class="etiqueta grupo">👥 Grupo</span>' : ''}
           ${a.setor_nome ? `<span class="etiqueta"><span class="cor-ponto" style="background:${h(a.setor_cor)}"></span>${h(a.setor_nome)}</span>` : ''}
           ${a.origem === 'celular' ? '<span class="etiqueta">📱 Do celular</span>' : ''}
-          ${E.filtro !== a.status ? `<span class="etiqueta ${a.status}">${STATUS[a.status]}</span>` : ''}
+          ${a.origem === 'lote' ? '<span class="etiqueta finalizado">📎 Envio em lote</span>' : E.filtro !== a.status || E.busca.trim() ? `<span class="etiqueta ${a.status}">${STATUS[a.status]}</span>` : ''}
           ${a.prioridade === 'alta' ? '<span class="etiqueta alta">Alta</span>' : ''}
           ${a.atendente_nome && a.status === 'atendimento' && E.filtro !== 'meus' ? `<span class="etiqueta">${h(a.atendente_nome.split(' ')[0])}</span>` : ''}
           ${a.atendente_id && a.status === 'fila' ? `<span class="etiqueta fila">Para ${a.atendente_id === E.eu.usuario.id ? 'você' : h(a.atendente_nome.split(' ')[0])}</span>` : ''}
@@ -620,6 +623,7 @@ function desenharFaixa() {
   else if (a.status === 'fila') el.innerHTML = `<div class="faixa fila">⏱ Aguardando atendente há ${duracao(minutosDesde(a.fila_em || a.criado_em))}${a.assunto ? ` · ${h(a.assunto)}` : ''}<button class="btn p primario" data-faixa-assumir>Assumir</button></div>`;
   else if (comOutro(a)) el.innerHTML = `<div class="faixa fila">🔒 <span><b>${h(a.atendente_nome || 'Outra pessoa')}</b> está atendendo este cliente. Você pode ler e deixar nota interna; para conversar com o cliente, peça que transfira o atendimento para você.</span>${pode('transferir') ? '<button class="btn p" data-faixa-transferir>Transferir para mim</button>' : ''}</div>`;
   else if (a.origem === 'celular' && a.status === 'finalizado') el.innerHTML = `<div class="faixa fim">📱 Conversa importada do celular (últimos 30 dias). Não abriu atendimento; se o cliente escrever, começa um novo.</div>`;
+  else if (a.origem === 'lote' && a.status === 'finalizado') el.innerHTML = `<div class="faixa fim">📎 Documentos enviados pelo envio em lote${a.atendente_nome ? ` por ${h(a.atendente_nome)}` : ''}. Não abriu atendimento; se o cliente responder, começa um novo.</div>`;
   else if (a.status === 'finalizado') el.innerHTML = `<div class="faixa fim">${ic('check', 'width="18" height="18"')} Finalizado ${a.finalizado_em ? `em ${new Date(a.finalizado_em).toLocaleString('pt-BR')}` : ''}${a.avaliacao ? ` · Nota do cliente: ${'★'.repeat(a.avaliacao)}` : ''}${a.resolvido_por_ia ? ' · resolvido pela IA' : ''}</div>`;
   else el.innerHTML = '';
   $('[data-faixa-assumir]', el)?.addEventListener('click', () => acao('assumir'));

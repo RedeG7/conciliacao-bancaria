@@ -1,8 +1,17 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.11.0';
+export const VERSAO = '1.12.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.12.0',
+    data: '2026-12-07',
+    itens: [
+      'Envio em lote no histórico: os documentos enviados ficam no histórico do cliente (marcados "Envio em lote") e aparecem ao buscar pelo nome, empresa, telefone, CPF ou CNPJ, sem abrir atendimento na fila e sem contar nos relatórios. Os envios feitos antes também entram',
+      'A busca da tela Atender agora procura em tudo (abertos e finalizados) e também pelos identificadores do cliente',
+      'A assistente de IA finaliza o atendimento sozinha quando o cliente já teve o que precisava (ou recebeu o documento do envio em lote) e agradece ou se despede',
+    ],
+  },
   {
     versao: '1.11.0',
     data: '2026-12-07',

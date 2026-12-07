@@ -239,6 +239,11 @@ async function rodarAssistente(a, cfg, { textoIA, imagens }) {
     r = await responderCliente({
       cfg, setores, equipe, contato, atendimento: a, escritorio: await nomeEscritorio(office),
       mensagem: textoIA, imagens,
+      // documentos do envio em lote dos últimos 3 dias: "obrigado" depois deles encerra
+      documentosEnviados: await todos(
+        `SELECT arquivo_nome AS arquivo, to_char(enviado_em AT TIME ZONE INTERVAL '-03:00', 'DD/MM HH24:MI') AS data
+           FROM lote_itens WHERE office = $1 AND contato_id = $2 AND status = 'enviado' AND enviado_em > NOW() - INTERVAL '3 days'
+          ORDER BY enviado_em DESC LIMIT 10`, [office, a.contato_id]).catch(() => []),
       consultarProtocolos: async () => (await todos(
         `SELECT a.protocolo, a.status, a.assunto, s.nome AS setor, to_char(a.criado_em AT TIME ZONE INTERVAL '-03:00', 'DD/MM/YYYY') AS data
            FROM atendimentos a LEFT JOIN setores s ON s.id = a.setor_id
@@ -287,7 +292,7 @@ async function rodarAssistente(a, cfg, { textoIA, imagens }) {
 
   if (acoes.encerrar && !acoes.transferir && !acoes.protocolo) {
     await q(`UPDATE atendimentos SET resolvido_por_ia = TRUE, resumo = COALESCE(NULLIF($2, ''), resumo) WHERE id = $1`, [a.id, acoes.encerrar.resumo]);
-    await finalizar(office, a.id, { porIA: true });
+    await finalizar(office, a.id, { porIA: true, motivo: acoes.encerrar.automatico ? 'cliente agradeceu' : null });
     return;
   }
   if (acoes.transferir || acoes.protocolo) {
@@ -438,7 +443,7 @@ export async function transferir(office, id, usuario, { setorId = null, atendent
   return b;
 }
 
-export async function finalizar(office, id, { usuario = null, porIA = false, enviarMensagem = true } = {}) {
+export async function finalizar(office, id, { usuario = null, porIA = false, enviarMensagem = true, motivo = null } = {}) {
   const a = await buscarAtendimento(office, id);
   if (!a) throw new Error('Atendimento não encontrado.');
   if (a.status === 'finalizado') return a;
@@ -451,7 +456,7 @@ export async function finalizar(office, id, { usuario = null, porIA = false, env
     [id, pedir]
   );
   const b = await avisarMudanca(office, id);
-  await gravarMensagem({ atendimento: b, autor: 'nota', autorId: usuario?.id || null, autorNome: usuario?.nome || 'Sistema', corpo: porIA ? 'Finalizado pela assistente (dúvida resolvida).' : `Finalizado por ${usuario?.nome || 'Sistema'}.` });
+  await gravarMensagem({ atendimento: b, autor: 'nota', autorId: usuario?.id || null, autorNome: usuario?.nome || 'Sistema', corpo: porIA ? `Finalizado pela assistente (${motivo || 'atendimento concluído'}).` : `Finalizado por ${usuario?.nome || 'Sistema'}.` });
   if (enviarMensagem && !b.grupo) { // grupo: sem despedida nem pedido de avaliação automáticos
     const v = valoresMensagem(b, { atendente: primeiroNome(usuario?.nome) });
     const despedida = porIA ? '' : preencher(cfg.msg_finalizar, v);

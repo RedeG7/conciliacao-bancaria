@@ -8,7 +8,7 @@ import { chaveTelefone, jidDaChave, chaveComparacao, candidatosNumero, formatarT
 import { preencher, PADROES } from '../src/config.js';
 import { formatarProtocolo, diaLocal } from '../src/db.js';
 import { completarDias, paraCSV } from '../src/relatorios.js';
-import { ferramentas, separarResumo, comportamentos, iaConversa } from '../src/bot.js';
+import { ferramentas, separarResumo, comportamentos, iaConversa, clienteAgradeceu, iaDespediu } from '../src/bot.js';
 import { paraWhatsApp } from '../src/ia.js';
 import { VERSAO, NOVIDADES } from '../src/versao.js';
 
@@ -61,7 +61,7 @@ test('comportamentos da IA: padrão liga os quatro e as ferramentas seguem o que
   const setores = [{ id: 1, nome: 'Fiscal', descricao: '' }];
   const nomes = (c) => ferramentas(c, setores).map((f) => f.name).sort();
   assert.deepEqual(nomes(cfg), ['consultar_protocolos', 'definir_setor', 'encerrar_atendimento', 'identificar_cliente', 'registrar_protocolo', 'transferir_para_atendente']);
-  assert.deepEqual(nomes({ ...cfg, ia_triagem: 'false', ia_protocolo: 'false', ia_responder: 'false' }), ['identificar_cliente', 'transferir_para_atendente']);
+  assert.deepEqual(nomes({ ...cfg, ia_triagem: 'false', ia_protocolo: 'false', ia_responder: 'false' }), ['encerrar_atendimento', 'identificar_cliente', 'transferir_para_atendente']);
   assert.ok(!ferramentas(cfg, []).some((f) => f.name === 'definir_setor'), 'sem setores não há triagem');
   // só o resumo marcado: a IA não conversa com o cliente
   assert.equal(iaConversa({ ...cfg, ia_chave_anthropic: 'x', ia_triagem: 'false', ia_protocolo: 'false', ia_responder: 'false' }), false);
@@ -160,4 +160,11 @@ test('horário de funcionamento', () => {
   assert.equal(textoHorario({ ...cfg, horario_dias: '1,3,5', almoco_ativo: 'false', horario_inicio: '07:30' }), 'seg, qua e sex, das 7h30 às 18h');
   assert.throws(() => validarHorario({ ...cfg, horario_fim: '07:00' }), /depois do início/);
   assert.throws(() => validarHorario({ ...cfg, horario_dias: '' }), /pelo menos um dia/);
+});
+
+test('IA encerra quando o cliente agradece e ela se despede', () => {
+  for (const m of ['obrigado', 'Obrigada!!', 'valeu, era só isso', 'recebi, obrigado 🙏', 'muito obrigado pela ajuda']) assert.ok(clienteAgradeceu(m), m);
+  for (const m of ['obrigado, mas preciso da guia do FGTS', 'obrigado? e o boleto', 'Qual o prazo?', 'oi']) assert.ok(!clienteAgradeceu(m), m);
+  assert.ok(iaDespediu('De nada! 😊 Se precisar de mais alguma coisa, é só me chamar.'));
+  assert.ok(!iaDespediu('O prazo é dia 20.'));
 });

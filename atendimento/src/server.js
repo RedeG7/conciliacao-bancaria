@@ -133,6 +133,7 @@ api.get('/atendimentos', r(async (req, res) => {
   const params = [req.office];
   const cond = ['a.office = $1'];
   if (status === 'abertos') cond.push("a.status <> 'finalizado'");
+  // status 'todos': a busca mostra também os finalizados (e os envios em lote)
   else if (['ia', 'fila', 'atendimento', 'finalizado'].includes(status)) cond.push(`a.status = '${status}'`);
   if (meus === '1') { params.push(req.usuario.id); cond.push(`a.atendente_id = $${params.length}`); }
   if (Number(setor)) { params.push(Number(setor)); cond.push(`a.setor_id = $${params.length}`); }
@@ -142,7 +143,11 @@ api.get('/atendimentos', r(async (req, res) => {
   if (busca) {
     params.push(`%${String(busca).toLowerCase()}%`);
     const p = `$${params.length}`;
-    cond.push(`(lower(COALESCE(c.nome,'')) LIKE ${p} OR lower(COALESCE(c.empresa,'')) LIKE ${p} OR a.telefone LIKE ${p} OR lower(a.protocolo) LIKE ${p} OR lower(COALESCE(a.assunto,'')) LIKE ${p})`);
+    const n = lotes.normalizar(busca);
+    params.push(n.length >= 3 ? n : '');
+    const pn = `$${params.length}`;
+    cond.push(`(lower(COALESCE(c.nome,'')) LIKE ${p} OR lower(COALESCE(c.empresa,'')) LIKE ${p} OR a.telefone LIKE ${p} OR lower(a.protocolo) LIKE ${p} OR lower(COALESCE(a.assunto,'')) LIKE ${p}
+      OR (${pn} <> '' AND EXISTS (SELECT 1 FROM contato_identificadores i WHERE i.contato_id = a.contato_id AND i.numero LIKE '%' || ${pn} || '%')))`);
   }
   const limite = status === 'finalizado' ? 200 : 500;
   const lista = await todos(

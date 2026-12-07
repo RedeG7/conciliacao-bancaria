@@ -92,13 +92,13 @@ export function ferramentas(cfg, setores, equipe = []) {
       parameters: { type: 'object', properties: {}, required: [] },
     });
   }
-  if (c.responder) {
+  {
     lista.push({
       name: 'encerrar_atendimento',
-      description: 'Encerra o atendimento quando a dúvida do cliente foi resolvida por você e ele confirmou que não precisa de mais nada.',
+      description: 'Encerra o atendimento. Use quando o cliente já teve o que precisava (dúvida respondida ou documento recebido) e agradece, se despede ou diz que era só isso ("obrigado", "valeu", "era só isso", "ok, tchau"), sem nenhum pedido pendente. Chame na mesma resposta da despedida.',
       parameters: {
         type: 'object',
-        properties: { resumo: { type: 'string', description: 'O que foi perguntado e respondido' } },
+        properties: { resumo: { type: 'string', description: 'O que o cliente queria e como foi resolvido' } },
         required: ['resumo'],
       },
     });
@@ -110,7 +110,7 @@ export function ferramentas(cfg, setores, equipe = []) {
   return lista;
 }
 
-export function montarSistema({ cfg, setores, equipe = [], contato, atendimento, escritorio }) {
+export function montarSistema({ cfg, setores, equipe = [], contato, atendimento, escritorio, documentosEnviados = [] }) {
   const c = comportamentos(cfg);
   const persona = String(cfg.ia_persona || '').trim();
   const nome = String(cfg.ia_nome || 'Assistente').trim();
@@ -123,6 +123,12 @@ export function montarSistema({ cfg, setores, equipe = [], contato, atendimento,
   partes.push(`CLIENTE: ${conhecido || 'ainda não identificado'}. Protocolo deste atendimento: ${atendimento.protocolo}.`
     + (atendimento.setor_nome ? ` Setor atual: ${atendimento.setor_nome}.` : '')
     + (atendimento.assunto ? ` Assunto: ${atendimento.assunto}.` : ''));
+
+  if (documentosEnviados.length) {
+    partes.push('DOCUMENTOS QUE O ESCRITÓRIO ENVIOU A ESTE CLIENTE NOS ÚLTIMOS DIAS (envio em lote):\n'
+      + documentosEnviados.map((d) => `- ${d.arquivo} (${d.data})`).join('\n')
+      + '\nSe o cliente só está agradecendo ou confirmando que recebeu, agradeça, despeça-se em uma frase e encerre com encerrar_atendimento.');
+  }
 
   if (setores.length) {
     partes.push('SETORES DO ESCRITÓRIO (com as palavras-chave e assuntos de cada um):\n'
@@ -157,6 +163,7 @@ export function montarSistema({ cfg, setores, equipe = [], contato, atendimento,
   }
   if (c.protocolo) oQueFazer.push('PROTOCOLO: quando o pedido precisar da equipe (guia, documento, alteração, problema), registre com registrar_protocolo e informe o número ao cliente, dizendo que a equipe vai dar retorno. Depois disso, transfira para o atendente.');
   oQueFazer.push('Se você não souber responder com segurança, use transferir_para_atendente com um resumo da conversa.');
+  oQueFazer.push('ENCERRAMENTO: quando o cliente já teve o que precisava e agradece ou se despede ("obrigado", "valeu", "era só isso", "ok, tchau", "recebi, obrigado") sem pedir mais nada, despeça-se em UMA frase e chame encerrar_atendimento NESSA MESMA resposta. Nunca termine com "se precisar, é só chamar" sem encerrar. Não encerre se ainda houver pergunta ou pedido do cliente sem resposta.');
   partes.push('O QUE FAZER:\n' + oQueFazer.map((t) => `- ${t}`).join('\n'));
   const pedidos = [];
   if (setores.length) pedidos.push('Cliente pediu um SETOR/DEPARTAMENTO (ex.: "quero falar com o fiscal", "me passa para o DP"): use transferir_para_atendente com o setor_id desse setor, sem atendente_id. A conversa vai para a fila do setor e quem atende esse setor assume.');
@@ -184,7 +191,7 @@ export function montarSistema({ cfg, setores, equipe = [], contato, atendimento,
 
 // Roda a IA para a mensagem do cliente. Devolve a resposta e as ações pedidas
 // pelas ferramentas; consultarProtocolos() vem de quem chama (banco).
-export async function responderCliente({ cfg, setores, equipe = [], contato, atendimento, escritorio, mensagem, imagens = [], consultarProtocolos }) {
+export async function responderCliente({ cfg, setores, equipe = [], contato, atendimento, escritorio, mensagem, imagens = [], consultarProtocolos, documentosEnviados = [] }) {
   const acoes = {};
   const idsSetores = new Set(setores.map((s) => Number(s.id)));
   const setorValido = (v) => (idsSetores.has(Number(v)) ? Number(v) : null);
@@ -235,7 +242,7 @@ export async function responderCliente({ cfg, setores, equipe = [], contato, ate
   };
 
   const resposta = await rodarIA(configIA(cfg), {
-    system: montarSistema({ cfg, setores, equipe, contato, atendimento, escritorio }),
+    system: montarSistema({ cfg, setores, equipe, contato, atendimento, escritorio, documentosEnviados }),
     historico,
     mensagem,
     imagens,
@@ -250,11 +257,29 @@ export async function responderCliente({ cfg, setores, equipe = [], contato, ate
     const s = setorCitado(texto, setores);
     if (s) acoes.setorId = s;
   }
+  if (!acoes.transferir && !acoes.encerrar && !acoes.protocolo && clienteAgradeceu(mensagem) && iaDespediu(texto)) {
+    acoes.encerrar = { resumo: '', automatico: true };
+  }
   const novoHistorico = [...historico, { role: 'user', content: mensagem }, { role: 'assistant', content: texto }].slice(-20);
   return { resposta: texto, acoes, contexto: { ...ctx, historico: novoHistorico } };
 }
 
 const semAcento = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+// Mensagem curta só de agradecimento / despedida ("obrigado", "valeu, era só isso", "recebi, obrigada")
+export function clienteAgradeceu(mensagem) {
+  const t = semAcento(mensagem).replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!t || t.length > 80 || String(mensagem).includes('?')) return false;
+  if (!/\b(obrigad[oa]s?|obg|brigad[oa]|agradec\w*|valeu|vlw|grat[oa]|tchau|ate mais|ate logo|era so isso|so isso|e so isso)\b/.test(t)) return false;
+  // pedido junto com o agradecimento ("obrigado, mas preciso..."): não encerra
+  return !/\b(mas|porem|preciso|precisa|quero|queria|gostaria|pode|poderia|manda|envia|falta|faltou|nao recebi|duvida)\b/.test(t);
+}
+
+// "De nada! Se precisar de mais alguma coisa, é só me chamar"
+export function iaDespediu(texto) {
+  const t = semAcento(texto);
+  return /\b(de nada|por nada|disponha|se precisar|qualquer (coisa|duvida)|estou a disposicao|estamos a disposicao|ate mais|ate logo|tenha um (otimo|bom|excelente))\b/.test(t);
+}
 
 // "Vou direcionar sua solicitação...", "Já estou te passando...", "Vou chamar alguém da equipe"
 export function prometeuTransferir(texto) {

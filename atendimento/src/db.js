@@ -230,6 +230,8 @@ CREATE TABLE IF NOT EXISTS lote_itens (
   enviado_em TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS lote_itens_lote ON lote_itens (lote_id);
+-- 1.9.1: o envio fica num atendimento já finalizado (origem 'lote'), para aparecer no histórico e na busca
+ALTER TABLE lote_itens ADD COLUMN IF NOT EXISTS atendimento_id INTEGER;
 
 -- 1.5.0: quem começou a conversa (cliente = passivo, equipe = ativo). As antigas
 -- iniciadas pela equipe nasceram já assumidas, no mesmo instante da abertura.

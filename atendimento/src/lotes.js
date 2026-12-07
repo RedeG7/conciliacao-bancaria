@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { extractText, getDocumentProxy } from 'unpdf';
-import { q, um, todos } from './db.js';
+import { q, um, todos, novoProtocolo } from './db.js';
 import { lerConfig, preencher } from './config.js';
 import { whatsapp, salvarArquivo, PASTA_UPLOADS } from './whatsapp.js';
 import { gravarMensagem, nomeEscritorio } from './atendimentos.js';
@@ -197,19 +197,67 @@ async function enviarItem(itemId) {
     });
     const r = await whatsapp.enviarMidia(it.conexao_id, it.telefone, { buffer, mimetype: 'application/pdf', nome: it.arquivo_nome }, legenda);
     await q(`UPDATE lote_itens SET status = 'enviado', detalhe = '', enviado_em = NOW() WHERE id = $1`, [it.id]);
-    // se o cliente está numa conversa aberta nesta conexão, o envio aparece nela
-    const a = await um(
-      `SELECT id, office, conexao_id FROM atendimentos WHERE conexao_id = $1 AND telefone = $2 AND status <> 'finalizado' LIMIT 1`,
-      [it.conexao_id, it.telefone]
-    );
-    if (a) await gravarMensagem({ atendimento: a, autor: 'sistema', autorNome: 'Envio em lote', corpo: legenda || it.arquivo_nome, waId: r.waId, midia: { tipo: r.tipo, arquivo: r.arquivo } });
+    await registrarNoHistorico(it, legenda, r);
   } catch (e) {
     await q(`UPDATE lote_itens SET status = 'erro', detalhe = $2 WHERE id = $1`, [it.id, e.message]);
   }
 }
 
+// O envio aparece no histórico do cliente. Conversa aberta nesta conexão: entra nela.
+// Senão: um atendimento já finalizado (origem 'lote'), um por cliente em cada lote,
+// que não vai para a fila nem conta nos relatórios, mas aparece na busca.
+async function registrarNoHistorico(it, legenda, r = {}, data = new Date()) {
+  let a = await um(
+    `SELECT id, office, conexao_id FROM atendimentos WHERE conexao_id = $1 AND telefone = $2 AND status <> 'finalizado' LIMIT 1`,
+    [it.conexao_id, it.telefone]
+  );
+  if (!a) {
+    const ja = await um(`SELECT atendimento_id AS id FROM lote_itens WHERE lote_id = $1 AND contato_id = $2 AND atendimento_id IS NOT NULL LIMIT 1`, [it.lote_id, it.contato_id]);
+    a = ja && await um('SELECT id, office, conexao_id FROM atendimentos WHERE id = $1', [ja.id]);
+  }
+  if (!a) {
+    const lote = await um('SELECT usuario_id FROM lotes WHERE id = $1', [it.lote_id]);
+    a = await um(
+      `INSERT INTO atendimentos (office, protocolo, conexao_id, contato_id, telefone, atendente_id, status, origem, assunto,
+                                 criado_em, finalizado_em, ultima_mensagem_em)
+         VALUES ($1, $2, $3, $4, $5, $6, 'finalizado', 'lote', 'Envio em lote de documentos', $7, $7, $7)
+       RETURNING id, office, conexao_id`,
+      [it.office, await novoProtocolo(it.office), it.conexao_id, it.contato_id, it.telefone, lote?.usuario_id || null, data]
+    );
+  }
+  await q('UPDATE lote_itens SET atendimento_id = $2 WHERE id = $1', [it.id, a.id]);
+  await gravarMensagem({
+    atendimento: a, autor: 'sistema', autorNome: 'Envio em lote', corpo: legenda || it.arquivo_nome, waId: r.waId || null,
+    midia: { tipo: r.tipo || 'documento', arquivo: r.arquivo || it.arquivo }, data,
+  });
+}
+
+// Envios da 1.9.0 (antes do histórico): grava agora no histórico de cada cliente
+async function registrarAntigos() {
+  const itens = await todos(
+    `SELECT i.*, l.conexao_id, l.mensagem, c.nome AS contato_nome, c.telefone FROM lote_itens i
+       JOIN lotes l ON l.id = i.lote_id JOIN contatos c ON c.id = i.contato_id
+      WHERE i.status = 'enviado' AND i.atendimento_id IS NULL ORDER BY i.id`
+  );
+  for (const it of itens) {
+    // já ficou numa conversa aberta na época? (mensagem do envio em lote no mesmo minuto)
+    const ja = await um(
+      `SELECT m.atendimento_id FROM mensagens m JOIN atendimentos a ON a.id = m.atendimento_id
+        WHERE m.autor_nome = 'Envio em lote' AND a.telefone = $1 AND a.conexao_id = $2 AND m.criado_em BETWEEN $3::timestamptz - interval '2 minutes' AND $3::timestamptz + interval '2 minutes' LIMIT 1`,
+      [it.telefone, it.conexao_id, it.enviado_em || new Date()]
+    );
+    if (ja) { await q('UPDATE lote_itens SET atendimento_id = $2 WHERE id = $1', [it.id, ja.atendimento_id]); continue; }
+    const legenda = preencher(it.mensagem, {
+      cliente: primeiroNome(it.contato_nome) || '', nome: it.contato_nome || '',
+      arquivo: it.arquivo_nome.replace(/\.pdf$/i, ''), escritorio: await nomeEscritorio(it.office),
+    });
+    await registrarNoHistorico({ ...it, telefone: it.telefone }, legenda, {}, it.enviado_em || new Date()).catch((e) => console.error('[lote] histórico', it.id, e.message));
+  }
+}
+
 // Na subida do servidor: continua o que ficou na fila
 export async function retomarLotes() {
+  await registrarAntigos();
   const lotes = await todos(`SELECT DISTINCT lote_id FROM lote_itens WHERE status = 'aguardando'`);
   for (const l of lotes) processarLote(l.lote_id);
 }
