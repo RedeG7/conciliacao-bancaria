@@ -18,7 +18,7 @@ import { configIA, rodarIA, MODELOS_PADRAO } from './ia.js';
 import { VERSAO, NOVIDADES } from './versao.js';
 import * as lotes from './lotes.js';
 import { validarHorario } from './horario.js';
-import { importarHistorico } from './historico.js';
+import { importarHistorico, salvarAgenda } from './historico.js';
 import {
   podeVer, condicaoSQL, pode, podeUsarConexao, PERMISSOES, permissoesPadrao, permissoesEfetivas, limparPermissoes,
 } from './acesso.js';
@@ -279,7 +279,7 @@ api.put('/contatos/:id', exigirPermissao('contatos'), r(async (req, res) => {
   // valida os identificadores antes de gravar qualquer coisa
   const lista = Array.isArray(b.identificadores) ? lotes.limparIdentificadores(b.identificadores) : null;
   const c = await um(
-    `UPDATE contatos SET nome = $3, empresa = $4, documento = $5, email = $6, observacoes = $7
+    `UPDATE contatos SET nome_manual = nome_manual OR nome IS DISTINCT FROM $3, nome = $3, empresa = $4, documento = $5, email = $6, observacoes = $7
       WHERE office = $1 AND id = $2 RETURNING *`,
     [req.office, Number(req.params.id), b.nome || null, b.empresa || null, b.documento || null, b.email || null, b.observacoes || '']
   );
@@ -559,4 +559,5 @@ ${hub ? `<a href="${hub}" style="display:inline-block;margin-top:12px;color:#256
 whatsapp.handler = (ev) => atend.receberMensagem(ev).catch((e) => console.error('[atend] erro ao receber mensagem:', e));
 whatsapp.aoMudar = (office, dados) => emitir(office, 'conexao', dados);
 whatsapp.historico = (ev) => importarHistorico(ev).catch((e) => console.error('[historico] erro ao importar:', e));
+whatsapp.agenda = (ev) => salvarAgenda(ev).catch((e) => console.error('[agenda] erro ao salvar:', e));
 whatsapp.aoConectar = (c, numero) => q('UPDATE conexoes SET numero = $2 WHERE id = $1', [c.id, numero]).catch(() => {});

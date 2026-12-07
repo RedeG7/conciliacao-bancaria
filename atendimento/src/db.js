@@ -242,6 +242,16 @@ ALTER TABLE atendimentos ADD COLUMN IF NOT EXISTS aviso_horario_em TIMESTAMPTZ;
 ALTER TABLE conexoes ADD COLUMN IF NOT EXISTS historico_em TIMESTAMPTZ;
 ALTER TABLE conexoes ADD COLUMN IF NOT EXISTS historico_conversas INTEGER;
 ALTER TABLE conexoes ADD COLUMN IF NOT EXISTS historico_mensagens INTEGER;
+-- 1.13.0: nomes como estão salvos na agenda do celular (chegam ao ler o QR Code)
+CREATE TABLE IF NOT EXISTS agenda (
+  office TEXT NOT NULL,
+  telefone TEXT NOT NULL,
+  nome TEXT NOT NULL,
+  atualizado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (office, telefone)
+);
+-- nome editado no sistema: a agenda não troca mais
+ALTER TABLE contatos ADD COLUMN IF NOT EXISTS nome_manual BOOLEAN NOT NULL DEFAULT FALSE;
 UPDATE atendimentos SET origem = 'equipe' WHERE origem = 'cliente' AND assumido_em = criado_em AND fila_em = criado_em;
 
 -- 1.6.0: grupo fica sempre aberto e sem dono (só na aba Grupos)

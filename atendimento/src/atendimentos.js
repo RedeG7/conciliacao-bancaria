@@ -59,9 +59,11 @@ export async function gravarMensagem({ atendimento, autor, autorId = null, autor
 async function garantirContato(office, chave, nome, grupo = false) {
   // grupo: o nome acompanha o assunto atual do grupo no WhatsApp
   return um(
-    `INSERT INTO contatos (office, telefone, nome) VALUES ($1, $2, $3)
+    `INSERT INTO contatos (office, telefone, nome) VALUES ($1, $2, CASE WHEN $4 THEN $3 ELSE COALESCE((SELECT nome FROM agenda WHERE office = $1 AND telefone = $2), $3) END)
        ON CONFLICT (office, telefone) DO UPDATE
-         SET nome = CASE WHEN $4 THEN COALESCE(EXCLUDED.nome, contatos.nome) ELSE COALESCE(contatos.nome, EXCLUDED.nome) END
+         SET nome = CASE WHEN $4 THEN COALESCE(EXCLUDED.nome, contatos.nome)
+                         WHEN NOT contatos.nome_manual AND (SELECT nome FROM agenda WHERE office = $1 AND telefone = $2) IS NOT NULL THEN (SELECT nome FROM agenda WHERE office = $1 AND telefone = $2)
+                         ELSE COALESCE(contatos.nome, EXCLUDED.nome) END
      RETURNING *`,
     [office, chave, nome || null, grupo]
   );
@@ -277,7 +279,7 @@ async function rodarAssistente(a, cfg, { textoIA, imagens }) {
   if (acoes.contato && Object.keys(acoes.contato).length) {
     const c = acoes.contato;
     await q(
-      `UPDATE contatos SET nome = COALESCE($2, nome), empresa = COALESCE($3, empresa), documento = COALESCE($4, documento), email = COALESCE($5, email) WHERE id = $1`,
+      `UPDATE contatos SET nome = CASE WHEN nome_manual OR (SELECT nome FROM agenda WHERE office = contatos.office AND telefone = contatos.telefone) IS NOT NULL THEN nome ELSE COALESCE($2, nome) END, empresa = COALESCE($3, empresa), documento = COALESCE($4, documento), email = COALESCE($5, email) WHERE id = $1`,
       [a.contato_id, c.nome || null, c.empresa || null, c.documento || null, c.email || null]
     );
     const doc = String(c.documento || '').toUpperCase().replace(/[^A-Z0-9]/g, '');

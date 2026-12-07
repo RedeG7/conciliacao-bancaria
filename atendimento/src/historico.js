@@ -9,6 +9,25 @@ import { emitir } from './eventos.js';
 export const DIAS_HISTORICO = 30;
 const limite = () => Date.now() - DIAS_HISTORICO * 24 * 3600 * 1000;
 
+// Agenda do celular: guarda os nomes e acerta os contatos que já existem
+// (menos os que alguém editou no sistema). itens: [{ chave, nome }]
+export async function salvarAgenda({ office, itens }) {
+  const lista = [...new Map((itens || []).filter((i) => i.chave && String(i.nome || '').trim()).map((i) => [i.chave, String(i.nome).trim().slice(0, 120)])).entries()];
+  if (!lista.length) return 0;
+  await q(
+    `INSERT INTO agenda (office, telefone, nome) SELECT $1, x.t, x.n FROM unnest($2::text[], $3::text[]) AS x(t, n)
+       ON CONFLICT (office, telefone) DO UPDATE SET nome = EXCLUDED.nome, atualizado_em = NOW()`,
+    [office, lista.map((x) => x[0]), lista.map((x) => x[1])]
+  );
+  const r = await q(
+    `UPDATE contatos c SET nome = x.n FROM unnest($2::text[], $3::text[]) AS x(t, n)
+      WHERE c.office = $1 AND c.telefone = x.t AND NOT c.nome_manual AND c.nome IS DISTINCT FROM x.n`,
+    [office, lista.map((x) => x[0]), lista.map((x) => x[1])]
+  );
+  console.log(`[agenda] ${office}: ${lista.length} nomes da agenda, ${r.rowCount} contatos atualizados`);
+  return r.rowCount;
+}
+
 // itens: [{ chave, grupo, nome, remetente, texto, deMim, waId, data }]
 export async function importarHistorico({ conexaoId, office, itens }) {
   const recentes = (itens || []).filter((m) => m.chave && m.waId && m.data && m.data.getTime() >= limite() && String(m.texto || '').trim());
@@ -25,8 +44,10 @@ export async function importarHistorico({ conexaoId, office, itens }) {
     const grupo = lista[0].grupo;
     const nome = grupo ? lista.find((m) => m.nomeGrupo)?.nomeGrupo : lista.find((m) => !m.deMim && m.nome)?.nome;
     const contato = await um(
-      `INSERT INTO contatos (office, telefone, nome) VALUES ($1, $2, $3)
-         ON CONFLICT (office, telefone) DO UPDATE SET nome = COALESCE(contatos.nome, EXCLUDED.nome)
+      `INSERT INTO contatos (office, telefone, nome) VALUES ($1, $2, COALESCE((SELECT nome FROM agenda WHERE office = $1 AND telefone = $2), $3))
+         ON CONFLICT (office, telefone) DO UPDATE SET nome = CASE
+           WHEN NOT contatos.nome_manual AND (SELECT nome FROM agenda WHERE office = $1 AND telefone = $2) IS NOT NULL THEN (SELECT nome FROM agenda WHERE office = $1 AND telefone = $2)
+           ELSE COALESCE(contatos.nome, EXCLUDED.nome) END
        RETURNING id`,
       [office, chave, nome || null]
     );

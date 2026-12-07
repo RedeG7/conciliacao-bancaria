@@ -131,6 +131,10 @@ class Conexao {
       sock.ev.on('connection.update', (u) => this.aoMudarConexao(sock, u).catch((e) => console.error('[wa] connection.update:', e)));
       sock.ev.on('messages.upsert', (m) => this.aoReceber(m).catch((e) => console.error('[wa] messages.upsert:', e)));
       sock.ev.on('messaging-history.set', (h) => this.aoHistorico(h).catch((e) => console.error('[wa] histórico:', e)));
+      // nomes salvos na agenda do celular (sincronizados depois de ler o QR Code)
+      sock.ev.on('contacts.upsert', (l) => this.aoContatos(l).catch((e) => console.error('[wa] contatos:', e)));
+      sock.ev.on('contacts.update', (l) => this.aoContatos(l).catch((e) => console.error('[wa] contatos:', e)));
+      sock.ev.on('lid-mapping.update', (m) => { if (m?.lid && m?.pn) this.lidParaNumero.set(m.lid, m.pn); });
     } catch (err) {
       console.error(`[wa ${this.id}] erro ao iniciar:`, err);
       this.erro = err?.message || String(err);
@@ -271,7 +275,31 @@ class Conexao {
   }
 
   // Histórico do celular: só texto (mídia antiga quase nunca baixa mais), últimos 30 dias
-  async aoHistorico({ messages = [], chats = [], contacts = [] }) {
+  // chave do contato: o número real (o "@lid" vira número quando o WhatsApp informa)
+  chaveDoContato(c) {
+    const ids = [c?.phoneNumber, c?.id, c?.lid].filter((j) => typeof j === 'string');
+    if (ids.some((j) => j.endsWith('@g.us') || j.endsWith('@broadcast') || j.endsWith('@newsletter'))) return null;
+    const pn = ids.find((j) => j.endsWith('@s.whatsapp.net'));
+    const lid = ids.find((j) => j.endsWith('@lid'));
+    if (pn) { if (lid) this.lidParaNumero.set(lid, pn); return chaveTelefone(pn); }
+    return lid ? this.chaveDoChat(lid) : null;
+  }
+
+  // Nome como está salvo na agenda do celular ("name"; "notify" é o nome de perfil do cliente)
+  async aoContatos(lista = []) {
+    const itens = [];
+    for (const c of lista || []) {
+      const nome = String(c?.name || '').trim();
+      if (!nome) continue;
+      const chave = this.chaveDoContato(c);
+      if (chave) itens.push({ chave, nome });
+    }
+    if (itens.length) await this.g.agenda?.({ conexaoId: this.id, office: this.office, itens });
+  }
+
+  async aoHistorico({ messages = [], chats = [], contacts = [], lidPnMappings = [] }) {
+    for (const m of lidPnMappings || []) if (m?.lid && m?.pn) this.lidParaNumero.set(m.lid, m.pn);
+    await this.aoContatos(contacts); // agenda antes das conversas: os contatos novos já nascem com o nome certo
     const desde = Date.now() - 30 * 24 * 3600 * 1000;
     const nomes = new Map();
     for (const c of contacts) if (c?.id) nomes.set(c.id, c.name || c.notify || c.verifiedName || null);
