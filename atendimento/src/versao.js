@@ -1,8 +1,15 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.12.1';
+export const VERSAO = '1.12.2';
 
 export const NOVIDADES = [
+  {
+    versao: '1.12.2',
+    data: '2026-12-07',
+    itens: [
+      'Ajustes › Identidade visual: o exemplo do Nome do escritório passa a ser RedeG7',
+    ],
+  },
   {
     versao: '1.12.1',
     data: '2026-12-07',

@@ -1934,7 +1934,7 @@ function cfgMarca() {
   const SUGESTOES = ['#2563eb', '#0f766e', '#16a34a', '#7c3aed', '#db2777', '#dc2626', '#ea580c', '#ca8a04', '#0f172a'];
   $('#cfg').innerHTML = `<div class="cartao" style="margin-bottom:16px"><div class="corpo">
       <h3 style="margin:0 0 4px">Nome do escritório</h3>
-      <p style="margin:0 0 14px;color:var(--text-2);font-size:13px">Aparece ao lado do título de cada tela (ex.: <b>Atendimentos Real4u</b>, <b>Ajustes Real4u</b>), na aba do navegador e na apresentação da assistente de IA aos clientes. Deixe em branco para usar só o título.</p>
+      <p style="margin:0 0 14px;color:var(--text-2);font-size:13px">Aparece ao lado do título de cada tela (ex.: <b>Atendimentos RedeG7</b>, <b>Ajustes RedeG7</b>), na aba do navegador e na apresentação da assistente de IA aos clientes. Deixe em branco para usar só o título.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         <input class="entrada" id="m-nome" maxlength="40" value="${h(m.nome || '')}" placeholder="Nome do escritório" style="flex:1;min-width:200px;max-width:360px" aria-label="Nome do escritório">
         <button class="btn primario" id="m-salvar-nome">Salvar nome</button>
