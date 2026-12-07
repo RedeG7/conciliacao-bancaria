@@ -1,8 +1,15 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.13.0';
+export const VERSAO = '1.14.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.14.0',
+    data: '2026-12-07',
+    itens: [
+      'Nome dos contatos igual ao da agenda do celular: ao ler o QR Code (ou "Importar conversas"), o sistema guarda os nomes como estão salvos no celular e usa esse nome no lugar do nome de perfil do WhatsApp, também para clientes novos. Contato com o nome editado no sistema não muda',
+    ],
+  },
   {
     versao: '1.13.0',
     data: '2026-12-07',
