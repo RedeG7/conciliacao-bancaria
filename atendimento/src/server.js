@@ -199,6 +199,10 @@ api.post('/atendimentos/:id/arquivo', upload.single('arquivo'), r(async (req, re
   res.json(await atend.responderMidia(req.office, Number(req.params.id), req.usuario,
     { buffer: req.file.buffer, mimetype: req.file.mimetype, nome: req.file.originalname }, String(req.body.legenda || '')));
 }));
+api.delete('/mensagens/:id', r(async (req, res) => {
+  res.json(await atend.apagarMensagem(req.office, Number(req.params.id), req.usuario));
+}));
+
 api.post('/atendimentos/:id/nota', r(async (req, res) => {
   const texto = String(req.body.texto || '').trim();
   if (!texto) throw new Error('Escreva a nota.');
@@ -563,5 +567,6 @@ ${hub ? `<a href="${hub}" style="display:inline-block;margin-top:12px;color:#256
 whatsapp.handler = (ev) => atend.receberMensagem(ev).catch((e) => console.error('[atend] erro ao receber mensagem:', e));
 whatsapp.aoMudar = (office, dados) => emitir(office, 'conexao', dados);
 whatsapp.historico = (ev) => importarHistorico(ev).catch((e) => console.error('[historico] erro ao importar:', e));
+whatsapp.apagada = (ev) => atend.mensagemApagadaNoWhatsApp(ev).catch((e) => console.error('[atend] mensagem apagada:', e));
 whatsapp.agenda = (ev) => salvarAgenda(ev).catch((e) => console.error('[agenda] erro ao salvar:', e));
 whatsapp.aoConectar = (c, numero) => q('UPDATE conexoes SET numero = $2 WHERE id = $1', [c.id, numero]).catch(() => {});

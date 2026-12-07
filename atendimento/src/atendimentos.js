@@ -413,6 +413,42 @@ export async function responderMidia(office, id, usuario, arquivo, legenda) {
   return m;
 }
 
+// Apagar mensagem: as enviadas para o cliente somem do WhatsApp dele ("apagar para todos",
+// até 2 dias depois); a nota interna só sai da conversa. O texto continua guardado.
+export const PRAZO_APAGAR_MS = 48 * 3600 * 1000;
+export async function apagarMensagem(office, msgId, usuario) {
+  const m = await um('SELECT * FROM mensagens WHERE office = $1 AND id = $2', [office, msgId]);
+  if (!m) throw new Error('Mensagem não encontrada.');
+  if (m.apagada_em) throw new Error('Esta mensagem já foi apagada.');
+  if (m.autor === 'cliente') throw new Error('Mensagem do cliente não pode ser apagada.');
+  const gestor = usuario.papel === 'gestor';
+  if (!gestor && m.autor_id !== usuario.id) throw new Error('Você só pode apagar as suas mensagens. O gestor pode apagar qualquer uma.');
+  const a = await buscarAtendimento(office, m.atendimento_id);
+  if (!a) throw new Error('Atendimento não encontrado.');
+  if (!gestor) travar(a, usuario);
+  if (m.autor !== 'nota') {
+    if (!m.wa_id) throw new Error('Esta mensagem não chegou ao WhatsApp do cliente.');
+    if (Date.now() - new Date(m.criado_em).getTime() > PRAZO_APAGAR_MS) throw new Error('O WhatsApp só deixa apagar para todos até 2 dias depois do envio.');
+    await whatsapp.apagar(a.conexao_id, a.telefone, m.wa_id);
+  }
+  return marcarApagada(office, m, usuario.nome || 'Equipe');
+}
+
+async function marcarApagada(office, m, por) {
+  const b = await um('UPDATE mensagens SET apagada_em = NOW(), apagada_por = $2 WHERE id = $1 AND apagada_em IS NULL RETURNING *', [m.id, por]);
+  if (!b) return m;
+  const dono = await um('SELECT id, setor_id, atendente_id, status, grupo, conexao_id FROM atendimentos WHERE id = $1', [b.atendimento_id]);
+  emitir(office, 'mensagem-apagada', b, dono);
+  return b;
+}
+
+// Apagada no WhatsApp: pelo cliente, ou pelo celular da conexão
+export async function mensagemApagadaNoWhatsApp({ conexaoId, office, waId, deMim }) {
+  const m = await um('SELECT * FROM mensagens WHERE conexao_id = $1 AND wa_id = $2 AND apagada_em IS NULL', [conexaoId, waId]);
+  if (!m) return;
+  await marcarApagada(office, m, deMim ? 'Pelo celular' : 'Cliente');
+}
+
 export async function nota(office, id, usuario, texto) {
   const a = await buscarAtendimento(office, id);
   if (!a) throw new Error('Atendimento não encontrado.');

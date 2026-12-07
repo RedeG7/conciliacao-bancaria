@@ -254,6 +254,9 @@ CREATE TABLE IF NOT EXISTS agenda (
 ALTER TABLE contatos ADD COLUMN IF NOT EXISTS nome_manual BOOLEAN NOT NULL DEFAULT FALSE;
 -- 1.15.0: dados extras da mensagem (contato compartilhado: nome e números)
 ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS dados JSONB;
+-- 1.16.0: mensagem apagada (pela equipe, pelo celular ou pelo cliente). O texto fica guardado para a equipe
+ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS apagada_em TIMESTAMPTZ;
+ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS apagada_por TEXT;
 UPDATE atendimentos SET origem = 'equipe' WHERE origem = 'cliente' AND assumido_em = criado_em AND fila_em = criado_em;
 
 -- 1.6.0: grupo fica sempre aberto e sem dono (só na aba Grupos)

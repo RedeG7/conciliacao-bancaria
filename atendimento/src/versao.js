@@ -1,8 +1,16 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.15.0';
+export const VERSAO = '1.16.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.16.0',
+    data: '2026-12-07',
+    itens: [
+      'Apagar mensagem: passe o mouse na mensagem e clique na lixeira. Ela é apagada para todos no WhatsApp (até 2 dias depois do envio); cada um apaga as suas e o gestor pode apagar qualquer uma da equipe. Nota interna também pode ser apagada',
+      'Mensagem apagada continua visível para a equipe, riscada e marcada com quem apagou. Quando o cliente apaga uma mensagem no WhatsApp, aparece "O cliente apagou esta mensagem"',
+    ],
+  },
   {
     versao: '1.15.0',
     data: '2026-12-07',

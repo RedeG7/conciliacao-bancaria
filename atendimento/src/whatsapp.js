@@ -224,6 +224,11 @@ class Conexao {
       if (grupo ? !this.grupos : !(remote.endsWith('@s.whatsapp.net') || remote.endsWith('@lid'))) continue;
       if (historico) continue;
       const conteudo = desembrulhar(msg.message);
+      // "apagar para todos" feito no WhatsApp: tipo 0 (REVOKE) com o id da mensagem apagada
+      if (conteudo.protocolMessage && Number(conteudo.protocolMessage.type || 0) === 0 && conteudo.protocolMessage.key?.id) {
+        await this.g.apagada?.({ conexaoId: this.id, office: this.office, waId: conteudo.protocolMessage.key.id, deMim: !!msg.key.fromMe });
+        continue;
+      }
       if (conteudo.protocolMessage || conteudo.reactionMessage || conteudo.senderKeyDistributionMessage && !textoDaMensagem(conteudo)) continue;
       let texto = textoDaMensagem(conteudo);
       const deMim = !!msg.key.fromMe;
@@ -385,6 +390,13 @@ class Conexao {
     return jidDaChave(candidatosNumero(digitos)[0]);
   }
 
+  // apagar para todos uma mensagem que esta conexão enviou
+  async apagar(chave, waId) {
+    if (!this.socket || this.status !== 'conectado') throw new Error('Esta conexão de WhatsApp não está conectada.');
+    const jid = chave.endsWith('@g.us') ? chave : await this.jidParaEnvio(chave);
+    await this.socket.sendMessage(jid, { delete: { remoteJid: jid, fromMe: true, id: waId } });
+  }
+
   async enviar(chave, conteudo) {
     if (!this.socket || this.status !== 'conectado') throw new Error('Esta conexão de WhatsApp não está conectada.');
     const jid = await this.jidParaEnvio(chave);
@@ -456,6 +468,12 @@ class Gerenciador {
         c.iniciar();
       }
     }
+  }
+
+  async apagar(id, chave, waId) {
+    const c = this.conexoes.get(Number(id));
+    if (!c) throw new Error('Conexão de WhatsApp não encontrada ou desconectada.');
+    return c.apagar(chave, waId);
   }
 
   async enviarTexto(id, chave, texto) {

@@ -259,6 +259,7 @@ function aoClicarGlobal(e) {
   if (!b) return;
   const acao = b.dataset.acao;
   if (acao === 'tema') alternarTema();
+  if (acao === 'apagar-msg') apagarMensagem(Number(b.dataset.id));
   if (acao === 'vc-msg') novaConversa(telefoneBonito(b.dataset.num), b.dataset.nome || '');
   if (acao === 'vc-add') {
     api('/contatos', { method: 'POST', body: { numero: b.dataset.num, nome: b.dataset.nome } })
@@ -316,6 +317,7 @@ function conectarEventos() {
   ouvir('ping', () => {});
   ouvir('atendimento', aoMudarAtendimento);
   ouvir('mensagem', aoChegarMensagem);
+  ouvir('mensagem-apagada', aoApagarMensagem);
   ouvir('conexao', aoMudarConexao);
   ouvir('oculto', aoOcultarAtendimento);
   fonte.onopen = () => {
@@ -405,6 +407,35 @@ function aoChegarMensagem(m) {
     if (m.autor === 'cliente' && document.hasFocus()) api(`/atendimentos/${m.atendimento_id}/lido`, { method: 'POST' }).catch(() => {});
   }
   if (m.autor === 'cliente') avisarNova(m);
+}
+
+async function apagarMensagem(id) {
+  const m = [...(E.detalhe?.mensagens || []), ...(E.detalhe?.historico || [])].find((x) => x.id === id);
+  if (!m) return;
+  const nota = m.autor === 'nota';
+  const ok = await confirmar('Apagar mensagem', nota
+    ? 'A nota interna sai da conversa para todos da equipe.'
+    : 'A mensagem será apagada para todos: some do WhatsApp do cliente e fica "Mensagem apagada" no lugar. No sistema, a equipe continua vendo o texto, marcado como apagado.', 'Apagar', true);
+  if (!ok) return;
+  try { aoApagarMensagem(await api(`/mensagens/${id}`, { method: 'DELETE' })); toast('Mensagem apagada.'); } catch (e) { falhou(e); }
+}
+
+function aoApagarMensagem(m) {
+  if (!E.detalhe) return;
+  let mudou = false;
+  for (const lista of [E.detalhe.mensagens, E.detalhe.historico || []]) {
+    const i = lista.findIndex((x) => x.id === m.id);
+    if (i >= 0) { lista[i] = m; mudou = true; }
+  }
+  if (mudou) desenharMensagens();
+}
+
+// pode apagar: as suas (o gestor, qualquer uma da equipe); para o cliente, só até 2 dias
+function podeApagar(m) {
+  if (m.apagada_em || m.autor === 'cliente') return false;
+  if (!ehGestor() && m.autor_id !== E.eu.usuario.id) return false;
+  if (m.autor === 'nota') return true;
+  return !!m.wa_id && Date.now() - new Date(m.criado_em).getTime() < 48 * 3600 * 1000;
 }
 
 // som de mensagem nova (public/sons/notificacao.mp3); se o navegador bloquear, um bipe curto
@@ -730,7 +761,9 @@ function desenharMensagens(rolar = false) {
         : m.autor === 'sistema' ? 'Mensagem automática'
           : m.autor === 'atendente' ? h(m.autor_nome || 'Atendente')
             : m.autor === 'cliente' && E.detalhe.atendimento.grupo && m.autor_nome ? h(m.autor_nome) : '';
-    return `${sep}<div class="msg ${cls}">${autor ? `<div class="autor">${autor}</div>` : ''}${corpoMensagem(m)}<div class="rod">${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</div></div>`;
+    const apagada = m.apagada_em ? `<div class="aviso-apagada">🚫 ${m.apagada_por === 'Cliente' ? 'O cliente apagou esta mensagem' : `Mensagem apagada${m.apagada_por ? ` por ${h(m.apagada_por)}` : ''}`}</div>` : '';
+    const lixo = podeApagar(m) ? `<button type="button" class="msg-apagar" data-acao="apagar-msg" data-id="${m.id}" title="Apagar mensagem" aria-label="Apagar mensagem">🗑</button>` : '';
+    return `${sep}<div class="msg ${cls}${m.apagada_em ? ' apagada' : ''}">${lixo}${autor ? `<div class="autor">${autor}</div>` : ''}${apagada}${m.apagada_em ? `<div class="txt-apagado">${corpoMensagem(m)}</div>` : corpoMensagem(m)}<div class="rod">${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</div></div>`;
   }).join('') || '<div class="vazio">Nenhuma mensagem ainda. Escreva a primeira.</div>';
   if (!rolar || perto) el.scrollTop = el.scrollHeight;
   $$('img', el).forEach((img) => img.addEventListener('load', () => { if (!rolar || perto) el.scrollTop = el.scrollHeight; }, { once: true }));
