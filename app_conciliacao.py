@@ -431,6 +431,12 @@ def _tela_login() -> None:
                 # _resetar_estado_nao_login pro bug que isso evita.
                 _resetar_estado_nao_login()
                 _popular_sessao(dados, token=token)
+                # todo login abre no Início (todos os aplicativos), mesmo que a
+                # URL ainda tenha ?tela= da última tela antes do logout. F5 e a
+                # reconexão (sem passar por aqui) continuam na tela da URL.
+                st.session_state["tela"] = "home"
+                st.session_state["home_filtro"] = "todos"
+                st.query_params["tela"] = "home"
                 _agendar_cookie_sessao("set", token)
                 st.rerun()
 
