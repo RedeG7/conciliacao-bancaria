@@ -1,8 +1,15 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.12.0';
+export const VERSAO = '1.12.1';
 
 export const NOVIDADES = [
+  {
+    versao: '1.12.1',
+    data: '2026-12-07',
+    itens: [
+      'Correção: os números das abas (Fila, Meus, Em atendimento, Com a IA, Grupos) não zeram mais ao abrir Finalizados, a aba Meus ou fazer uma busca',
+    ],
+  },
   {
     versao: '1.12.0',
     data: '2026-12-07',

@@ -44,7 +44,7 @@ const CORES_AVATAR = ['#2563eb', '#7c3aed', '#0891b2', '#db2777', '#ea580c', '#1
 
 const E = {
   eu: null, setores: [], equipe: [], conexoes: [], respostas: [],
-  lista: [], filtro: (() => { try { return localStorage.getItem('atend.filtro') || 'fila'; } catch { return 'fila'; } })(), busca: '', setorFiltro: '',
+  lista: [], abertos: [], filtro: (() => { try { return localStorage.getItem('atend.filtro') || 'fila'; } catch { return 'fila'; } })(), busca: '', setorFiltro: '',
   atualId: null, detalhe: null, modoCompositor: 'msg', resumoIA: null, mostrarDetalhe: false,
   rel: { de: '', ate: '', setor: '', atendente: '', conexao: '' },
 };
@@ -362,6 +362,10 @@ async function sincronizar() {
 function aoMudarAtendimento(a) {
   const i = E.lista.findIndex((x) => x.id === a.id);
   if (i >= 0) E.lista[i] = a; else E.lista.unshift(a);
+  if (E.lista !== E.abertos) {
+    E.abertos = E.abertos.filter((x) => x.id !== a.id);
+    if (a.status !== 'finalizado') E.abertos.unshift(a);
+  }
   if (E.detalhe?.atendimento?.id === a.id) {
     E.detalhe.atendimento = a;
     if (rotaAtual() === 'atendimentos') { desenharCabecalhoChat(); desenharDetalhe(); desenharFaixa(); }
@@ -374,6 +378,7 @@ function aoMudarAtendimento(a) {
 function aoOcultarAtendimento({ id }) {
   const antes = E.lista.length;
   E.lista = E.lista.filter((x) => x.id !== id);
+  E.abertos = E.abertos.filter((x) => x.id !== id);
   if (E.detalhe?.atendimento?.id === id && rotaAtual() === 'atendimentos') {
     toast('Este atendimento foi para outro setor.');
     location.hash = '#/atendimentos';
@@ -476,17 +481,25 @@ async function telaAtendimentos(id) {
 // Grupos do WhatsApp ficam só na aba Grupos (e em Finalizados), fora da fila
 const FILTROS = [['fila', 'Fila'], ['meus', 'Meus'], ['atendimento', 'Em atendimento'], ['ia', 'Com a IA'], ['grupos', '👥 Grupos'], ['finalizado', 'Finalizados']];
 
+// qual lista a aba precisa: busca (tudo), finalizados ou abertos (as outras abas filtram na tela)
+const tipoLista = () => (E.busca.trim() ? 'todos' : E.filtro === 'finalizado' ? 'finalizado' : 'abertos');
+
 async function carregarLista(silencioso = false) {
   const p = new URLSearchParams();
-  if (E.busca.trim()) p.set('status', 'todos'); // busca: abertos, finalizados e envios em lote
-  else if (E.filtro === 'meus') { p.set('status', 'abertos'); p.set('meus', '1'); } else p.set('status', E.filtro === 'finalizado' ? 'finalizado' : 'abertos');
+  const tipo = tipoLista(); // 'todos' = busca: abertos, finalizados e envios em lote
+  p.set('status', tipo);
   if (E.busca) p.set('busca', E.busca);
   if (E.setorFiltro) p.set('setor', E.setorFiltro);
   try {
-    const lista = await api(`/atendimentos?${p}`);
+    const pa = new URLSearchParams({ status: 'abertos' });
+    if (E.setorFiltro) pa.set('setor', E.setorFiltro);
+    // os números das abas contam sempre os abertos, mesmo em Finalizados ou na busca
+    const [lista, abertos] = await Promise.all([api(`/atendimentos?${p}`), tipo === 'abertos' ? null : api(`/atendimentos?${pa}`)]);
+    E.tipoCarregado = tipo;
     // sincronização: só redesenha se algo mudou (não perde a rolagem à toa)
-    if (silencioso && JSON.stringify(lista) === JSON.stringify(E.lista)) return;
+    if (silencioso && JSON.stringify(lista) === JSON.stringify(E.lista) && (!abertos || JSON.stringify(abertos) === JSON.stringify(E.abertos))) return;
     E.lista = lista;
+    E.abertos = abertos || lista;
     desenharLista();
   } catch (e) { if (!silencioso) falhou(e); }
 }
@@ -505,8 +518,9 @@ function desenharLista() {
   const el = $('#lista');
   if (!el) return;
   if (!FILTROS.some(([k]) => k === E.filtro) || (E.filtro === 'grupos' && !pode('grupos'))) E.filtro = 'fila';
-  const grupos = E.lista.filter((a) => a.grupo && a.status !== 'finalizado');
-  const abertos = E.lista.filter((a) => a.status !== 'finalizado' && !a.grupo);
+  const base = E.tipoCarregado === 'abertos' ? E.lista : E.abertos;
+  const grupos = base.filter((a) => a.grupo && a.status !== 'finalizado');
+  const abertos = base.filter((a) => a.status !== 'finalizado' && !a.grupo);
   const conta = {
     grupos: grupos.length,
     fila: abertos.filter((a) => a.status === 'fila').length,
@@ -520,7 +534,7 @@ function desenharLista() {
     E.filtro = b.dataset.filtro;
     try { localStorage.setItem('atend.filtro', E.filtro); } catch { /* sem armazenamento */ }
     if (E.busca.trim()) { E.busca = ''; $('#busca').value = ''; carregarLista(); } // trocar de aba limpa a busca
-    else if ((antes === 'finalizado') !== (E.filtro === 'finalizado')) carregarLista(); else desenharLista();
+    else if (tipoLista() !== E.tipoCarregado) carregarLista(); else desenharLista();
   });
   const itens = filtrar(E.lista).sort((x, y) => (x.status === 'fila' && y.status === 'fila'
     ? new Date(x.fila_em || x.criado_em) - new Date(y.fila_em || y.criado_em)
