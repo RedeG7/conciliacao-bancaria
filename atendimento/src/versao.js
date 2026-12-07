@@ -1,8 +1,15 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.17.1';
+export const VERSAO = '1.18.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.18.0',
+    data: '2026-12-07',
+    itens: [
+      'Contatos: botão "Adicionar contato" para cadastrar um cliente antes de ele mandar mensagem (WhatsApp, nome, empresa, e-mail, identificadores e observações). Se o número já estiver cadastrado, o sistema abre o cadastro existente em vez de duplicar',
+    ],
+  },
   {
     versao: '1.17.1',
     data: '2026-12-07',

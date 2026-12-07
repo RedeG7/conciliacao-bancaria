@@ -572,8 +572,10 @@ export async function salvarContato(office, { numero, nome }) {
   let digitos = String(numero || '').replace(/\D/g, '');
   if (digitos.length === 10 || digitos.length === 11) digitos = `55${digitos}`;
   if (digitos.length < 12) throw new Error('Informe o número com DDD.');
-  const c = await garantirContato(office, digitos, String(nome || '').trim() || null);
-  if (nome && !c.nome) return um('UPDATE contatos SET nome = $2, nome_manual = TRUE WHERE id = $1 RETURNING *', [c.id, String(nome).trim()]);
+  const existia = !!(await um('SELECT 1 FROM contatos WHERE office = $1 AND telefone = $2', [office, digitos]));
+  const c0 = await garantirContato(office, digitos, String(nome || '').trim() || null);
+  const c = { ...c0, existia };
+  if (nome && !c.nome) return { ...(await um('UPDATE contatos SET nome = $2, nome_manual = TRUE WHERE id = $1 RETURNING *', [c.id, String(nome).trim()])), existia };
   return c;
 }
 

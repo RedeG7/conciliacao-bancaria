@@ -1094,9 +1094,11 @@ function desenharDetalhe() {
 
 function editarContato(c, depois) {
   if (!c) return;
+  const novo = !c.id;
   modal({
-    titulo: 'Editar contato',
+    titulo: novo ? 'Adicionar contato' : 'Editar contato',
     corpo: `<div class="grade-form">
+      ${novo ? '<label class="campo"><span>WhatsApp (com DDD)</span><input class="entrada" id="c-num" placeholder="(62) 99999-9999" inputmode="tel"></label>' : ''}
       <label class="campo"><span>Nome</span><input class="entrada" id="c-nome" value="${h(c.nome || '')}"></label>
       <label class="campo"><span>Empresa</span><input class="entrada" id="c-empresa" value="${h(c.empresa || '')}"></label>
       <label class="campo"><span>E-mail</span><input class="entrada" id="c-email" value="${h(c.email || '')}"></label></div>
@@ -1107,8 +1109,15 @@ function editarContato(c, depois) {
     pe: '<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="c-ok">Salvar</button>',
     aoAbrir: (el, fechar) => {
       montarIdentificadores(el, idsDoContato(c));
+      if (novo) setTimeout(() => $('#c-num', el)?.focus(), 30);
       $('#c-ok', el).onclick = async () => {
         try {
+          if (novo) {
+            if (!$('#c-nome', el).value.trim()) throw new Error('Informe o nome do contato.');
+            const criado = await api('/contatos', { method: 'POST', body: { numero: $('#c-num', el).value, nome: $('#c-nome', el).value } });
+            if (criado.existia) { fechar(); toast('Esse número já está nos contatos. Abri o cadastro dele.', true); editarContato(criado, depois); depois?.(); return; }
+            c.id = criado.id;
+          }
           await api(`/contatos/${c.id}`, { method: 'PUT', body: { nome: $('#c-nome', el).value, empresa: $('#c-empresa', el).value, identificadores: lerIdentificadores(el), email: $('#c-email', el).value, observacoes: $('#c-obs', el).value } });
           fechar(); toast('Contato salvo.'); depois?.();
         } catch (e) { falhou(e); }
@@ -1390,16 +1399,17 @@ function graficoColunas(itens) {
 async function telaContatos() {
   definirTitulo('Contatos');
   const c = $('#conteudo');
-  c.innerHTML = `<div class="cartao"><div class="cab"><div class="busca" style="flex:1;max-width:420px">${ic('busca')}<input class="entrada" id="c-busca" placeholder="Buscar por nome, empresa, número, CPF ou CNPJ"></div></div><div class="corpo" id="c-lista"><div class="spinner" style="margin:20px auto"></div></div></div>`;
+  c.innerHTML = `<div class="cartao"><div class="cab" style="flex-wrap:wrap;gap:10px"><div class="busca" style="flex:1;max-width:420px;min-width:200px">${ic('busca')}<input class="entrada" id="c-busca" placeholder="Buscar por nome, empresa, número, CPF ou CNPJ"></div>${pode('contatos') ? '<button class="btn primario" id="c-novo" style="margin-left:auto">+ Adicionar contato</button>' : ''}</div><div class="corpo" id="c-lista"><div class="spinner" style="margin:20px auto"></div></div></div>`;
   const carregar = async () => {
     const lista = await api(`/contatos?busca=${encodeURIComponent($('#c-busca').value)}`);
     $('#c-lista').innerHTML = lista.length ? `<div style="overflow:auto"><table class="tabela"><thead><tr><th>Contato</th><th>Empresa</th><th>WhatsApp</th><th>Identificadores</th><th class="num">Atendimentos</th><th>Último</th><th></th></tr></thead><tbody>
       ${lista.map((x) => `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(x.nome || x.telefone, 'p')}<b>${h(x.nome || '—')}</b></div></td><td>${h(x.empresa || '—')}</td><td>${h(telefoneBonito(x.telefone))}</td><td style="font-size:12.5px">${h(textoIds(idsDoContato(x)) || '—')}</td><td class="num">${x.atendimentos}</td><td>${x.ultimo ? new Date(x.ultimo).toLocaleDateString('pt-BR') : '—'}</td>
       <td style="white-space:nowrap"><button class="btn p" data-editar="${x.id}">Editar</button> <button class="btn p" data-conversar="${x.id}">Conversar</button></td></tr>`).join('')}
-      </tbody></table></div>` : '<div class="vazio">Nenhum contato ainda. Eles aparecem aqui quando mandam mensagem.</div>';
+      </tbody></table></div>` : '<div class="vazio">Nenhum contato ainda. Eles aparecem aqui quando mandam mensagem, ou clique em "Adicionar contato".</div>';
     $$('[data-editar]').forEach((b) => b.onclick = () => editarContato(lista.find((x) => String(x.id) === b.dataset.editar), carregar));
     $$('[data-conversar]').forEach((b) => b.onclick = () => { const x = lista.find((y) => String(y.id) === b.dataset.conversar); novaConversa(x.telefone.includes('@') ? '' : x.telefone, x.nome || ''); });
   };
+  $('#c-novo')?.addEventListener('click', () => editarContato({}, carregar));
   let t;
   $('#c-busca').addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => carregar().catch(falhou), 250); });
   carregar().catch(falhou);
