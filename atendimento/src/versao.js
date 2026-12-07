@@ -1,8 +1,15 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.14.2';
+export const VERSAO = '1.15.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.15.0',
+    data: '2026-12-07',
+    itens: [
+      'Contato compartilhado no WhatsApp aparece como cartão, com nome e número, e os botões "Enviar mensagem" (abre uma nova conversa com ele) e "Adicionar contato" (salva nos Contatos)',
+    ],
+  },
   {
     versao: '1.14.2',
     data: '2026-12-07',

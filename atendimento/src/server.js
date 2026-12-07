@@ -274,6 +274,10 @@ api.get('/contatos', exigirPermissao('contatos'), r(async (req, res) => {
     [req.office, busca, lotes.normalizar(req.query.busca).length >= 3 ? lotes.normalizar(req.query.busca) : '']
   ));
 }));
+api.post('/contatos', exigirPermissao('contatos'), r(async (req, res) => {
+  res.json(await atend.salvarContato(req.office, { numero: req.body?.numero, nome: req.body?.nome }));
+}));
+
 api.put('/contatos/:id', exigirPermissao('contatos'), r(async (req, res) => {
   const b = req.body || {};
   // valida os identificadores antes de gravar qualquer coisa

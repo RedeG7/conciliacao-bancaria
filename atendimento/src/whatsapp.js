@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
-import { chaveTelefone, jidDaChave, candidatosNumero, chaveComparacao, formatarTelefone, textoDaMensagem, desembrulhar } from './util.js';
+import { chaveTelefone, jidDaChave, candidatosNumero, chaveComparacao, formatarTelefone, textoDaMensagem, desembrulhar, contatosDoVcard } from './util.js';
 
 const DATA_DIR = process.env.DATA_DIR || path.resolve('data');
 export const PASTA_UPLOADS = path.join(DATA_DIR, 'uploads');
@@ -239,6 +239,8 @@ class Conexao {
         });
       }
       if (texto === null && !midia) continue;
+      const vc = contatosDoVcard(conteudo);
+      const contatos = vc.length ? vc : undefined;
       const ts = Number(msg.messageTimestamp) ? Number(msg.messageTimestamp) * 1000 : Date.now();
       if (grupo) {
         // no grupo a conversa é o próprio grupo; quem escreveu vai em "remetente"
@@ -256,6 +258,7 @@ class Conexao {
           waId,
           data: new Date(ts),
           midia,
+          contatos,
         });
         continue;
       }
@@ -270,6 +273,7 @@ class Conexao {
         waId,
         data: new Date(ts),
         midia,
+        contatos,
       });
     }
   }

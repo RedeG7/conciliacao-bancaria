@@ -40,14 +40,14 @@ async function avisarMudanca(office, id) {
   return a;
 }
 
-export async function gravarMensagem({ atendimento, autor, autorId = null, autorNome = null, corpo = '', waId = null, midia = null, data = new Date() }) {
+export async function gravarMensagem({ atendimento, autor, autorId = null, autorNome = null, corpo = '', waId = null, midia = null, data = new Date(), dados = null }) {
   const m = await um(
-    `INSERT INTO mensagens (atendimento_id, office, conexao_id, wa_id, autor, autor_id, autor_nome, corpo, midia_url, midia_tipo, criado_em)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+    `INSERT INTO mensagens (atendimento_id, office, conexao_id, wa_id, autor, autor_id, autor_nome, corpo, midia_url, midia_tipo, criado_em, dados)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
      ON CONFLICT DO NOTHING
      RETURNING *`,
     [atendimento.id, atendimento.office, atendimento.conexao_id, waId, autor, autorId, autorNome, corpo,
-      midia ? urlMidia(midia.arquivo) : null, midia?.tipo || null, data]
+      midia ? urlMidia(midia.arquivo) : null, midia?.tipo || null, data, dados ? JSON.stringify(dados) : null]
   );
   if (!m) return null; // eco repetido
   await q('UPDATE atendimentos SET ultima_mensagem_em = GREATEST(ultima_mensagem_em, $2) WHERE id = $1', [atendimento.id, data]);
@@ -121,7 +121,7 @@ export async function receberMensagem(ev) {
       [conexao.id, ev.chave]
     );
     if (!aberto) return; // sem atendimento aberto: não cria um (pode ser conversa pessoal)
-    await gravarMensagem({ atendimento: aberto, autor: 'atendente', autorNome: 'Pelo celular', corpo: ev.texto || '', waId: ev.waId, midia: ev.midia, data: ev.data });
+    await gravarMensagem({ atendimento: aberto, autor: 'atendente', autorNome: 'Pelo celular', corpo: ev.texto || '', waId: ev.waId, midia: ev.midia, data: ev.data, dados: ev.contatos ? { contatos: ev.contatos } : null });
     if (aberto.status === 'ia' || aberto.status === 'fila') {
       // a assistente sai da conversa: alguém respondeu pelo celular
       await q(`UPDATE atendimentos SET status = 'atendimento', assumido_em = COALESCE(assumido_em, NOW()),
@@ -192,7 +192,7 @@ export async function receberMensagem(ev) {
     textoIA = corpo || `(o cliente mandou um arquivo: ${ev.midia.nomeOriginal || ev.midia.tipo})`;
   }
 
-  const gravada = await gravarMensagem({ atendimento: a, autor: 'cliente', autorNome: grupo ? ev.remetente : ev.nome, corpo, waId: ev.waId, midia: ev.midia, data: ev.data });
+  const gravada = await gravarMensagem({ atendimento: a, autor: 'cliente', autorNome: grupo ? ev.remetente : ev.nome, corpo, waId: ev.waId, midia: ev.midia, data: ev.data, dados: ev.contatos ? { contatos: ev.contatos } : null });
   if (!gravada) return; // repetida
   await q('UPDATE atendimentos SET nao_lidas = nao_lidas + 1 WHERE id = $1', [a.id]);
   a = await avisarMudanca(office, a.id);
@@ -486,6 +486,16 @@ export async function marcarLido(office, id) {
 }
 
 // Atendente inicia a conversa com um número (nada é enviado até ele escrever)
+// "Adicionar contato" (contato compartilhado no WhatsApp): cria ou acha pelo número
+export async function salvarContato(office, { numero, nome }) {
+  let digitos = String(numero || '').replace(/\D/g, '');
+  if (digitos.length === 10 || digitos.length === 11) digitos = `55${digitos}`;
+  if (digitos.length < 12) throw new Error('Informe o número com DDD.');
+  const c = await garantirContato(office, digitos, String(nome || '').trim() || null);
+  if (nome && !c.nome) return um('UPDATE contatos SET nome = $2, nome_manual = TRUE WHERE id = $1 RETURNING *', [c.id, String(nome).trim()]);
+  return c;
+}
+
 export async function iniciarConversa(office, usuario, { conexaoId, numero, nome, setorId }) {
   const conexao = await um('SELECT * FROM conexoes WHERE office = $1 AND id = $2', [office, conexaoId]);
   if (!conexao) throw new Error('Escolha a conexão de WhatsApp.');

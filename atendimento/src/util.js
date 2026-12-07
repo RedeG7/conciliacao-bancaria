@@ -68,10 +68,27 @@ export function textoDaMensagem(m) {
   if (m.audioMessage) return '';
   if (m.stickerMessage) return '[Figurinha]';
   if (m.contactMessage?.displayName) return `[Contato] ${m.contactMessage.displayName}`;
+  if (m.contactsArrayMessage?.contacts?.length) return `[Contatos] ${m.contactsArrayMessage.contacts.map((c) => c.displayName).filter(Boolean).join(', ')}`;
   if (m.locationMessage) return '[Localização]';
   if (m.buttonsResponseMessage?.selectedDisplayText) return m.buttonsResponseMessage.selectedDisplayText;
   if (m.listResponseMessage?.title) return m.listResponseMessage.title;
   return null;
+}
+
+// Contato(s) compartilhado(s): nome e números do vCard (waid = número do WhatsApp)
+export function contatosDoVcard(m) {
+  const lista = m?.contactsArrayMessage?.contacts || (m?.contactMessage ? [m.contactMessage] : []);
+  return lista.map((c) => {
+    const v = String(c?.vcard || '');
+    const fn = /^FN[^:\n]*:(.*)$/mi.exec(v)?.[1]?.trim();
+    const numeros = [];
+    for (const l of v.split(/\r?\n/)) {
+      if (!/^(item\d+\.)?TEL/i.test(l)) continue;
+      const n = /waid=(\d+)/i.exec(l)?.[1] || l.split(':').slice(1).join(':').replace(/\D/g, '');
+      if (n.length >= 8 && !numeros.includes(n)) numeros.push(n);
+    }
+    return { nome: String(c?.displayName || fn || '').trim().slice(0, 120), numeros: numeros.slice(0, 5) };
+  }).filter((c) => c.nome || c.numeros.length).slice(0, 10);
 }
 
 // Mensagens que vêm "embrulhadas" (efêmeras, visualização única)

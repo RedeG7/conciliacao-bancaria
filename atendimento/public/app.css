@@ -496,3 +496,14 @@ h2.secao small { font-size: 12.5px; font-weight: 500; color: var(--text-3); marg
 /* 1.8.0: conexões no cadastro da equipe */
 .bloco-conexoes { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
 @media (max-width: 640px) { .bloco-conexoes { grid-template-columns: 1fr; } }
+
+/* contato compartilhado no WhatsApp (1.15.0) */
+.msg .vcard { min-width: 260px; max-width: 320px; margin: 2px 0 4px; }
+.msg .vcard-topo { display: flex; align-items: center; gap: 10px; padding: 10px; background: var(--surface-3); border-radius: 10px; }
+.msg .vcard-av { width: 40px; height: 40px; border-radius: 50%; background: var(--surface-2); color: var(--text-2); display: grid; place-items: center; font-weight: 700; font-size: 14px; flex: none; }
+.msg .vcard-txt { display: flex; flex-direction: column; min-width: 0; }
+.msg .vcard-txt b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg .vcard-txt small { color: var(--text-3); font-size: 12px; }
+.msg .vcard-acoes { display: flex; border-top: 1px solid var(--border); margin-top: 8px; }
+.msg .vcard-acoes button { flex: 1; white-space: nowrap; background: none; border: 0; padding: 8px 4px 2px; color: var(--accent, #2563eb); font: inherit; font-weight: 600; cursor: pointer; }
+.msg .vcard-acoes button:hover { text-decoration: underline; }

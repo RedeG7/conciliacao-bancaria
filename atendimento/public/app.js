@@ -259,6 +259,12 @@ function aoClicarGlobal(e) {
   if (!b) return;
   const acao = b.dataset.acao;
   if (acao === 'tema') alternarTema();
+  if (acao === 'vc-msg') novaConversa(telefoneBonito(b.dataset.num), b.dataset.nome || '');
+  if (acao === 'vc-add') {
+    api('/contatos', { method: 'POST', body: { numero: b.dataset.num, nome: b.dataset.nome } })
+      .then((c) => { toast('Contato salvo. Complete os dados se quiser.'); editarContato(c, () => {}); })
+      .catch(falhou);
+  }
   if (acao === 'novidades') {
     modal({
       titulo: `Novidades · versão ${E.eu.versao}`,
@@ -675,6 +681,19 @@ function corpoMensagem(m) {
     else if (m.midia_tipo === 'audio') midia = `<audio controls preload="none" src="${url}"></audio>`;
     else if (m.midia_tipo === 'video') midia = `<video controls preload="none" src="${url}" style="max-width:280px;border-radius:10px"></video>`;
     else midia = `<a class="anexo" href="${url}" target="_blank" rel="noopener">${ic('clipe', 'width="16" height="16"')} Abrir arquivo</a>`;
+  }
+  // contato compartilhado: cartão com "Enviar mensagem" e "Adicionar contato"
+  const vcs = m.dados?.contatos;
+  if (Array.isArray(vcs) && vcs.length) {
+    return midia + vcs.map((c) => {
+      const num = (c.numeros || [])[0] || '';
+      const ini = String(c.nome || '?').trim().split(/\s+/).slice(0, 2).map((p) => p[0] || '').join('').toUpperCase();
+      return `<div class="vcard"><div class="vcard-topo"><span class="vcard-av">${h(ini || '?')}</span><div class="vcard-txt"><b>${h(c.nome || 'Contato')}</b>`
+        + `<small>${(c.numeros || []).map((n) => h(telefoneBonito(n))).join(' · ') || 'Sem número'}</small></div></div>`
+        + (num ? `<div class="vcard-acoes"><button type="button" data-acao="vc-msg" data-num="${h(num)}" data-nome="${h(c.nome || '')}">Enviar mensagem</button>`
+          + (pode('contatos') ? `<button type="button" data-acao="vc-add" data-num="${h(num)}" data-nome="${h(c.nome || '')}">Adicionar contato</button>` : '') + '</div>' : '')
+        + '</div>';
+    }).join('');
   }
   return midia + h(m.corpo).replace(/\*([^*\n]+)\*/g, '<b>$1</b>');
 }

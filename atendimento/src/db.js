@@ -252,6 +252,8 @@ CREATE TABLE IF NOT EXISTS agenda (
 );
 -- nome editado no sistema: a agenda não troca mais
 ALTER TABLE contatos ADD COLUMN IF NOT EXISTS nome_manual BOOLEAN NOT NULL DEFAULT FALSE;
+-- 1.15.0: dados extras da mensagem (contato compartilhado: nome e números)
+ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS dados JSONB;
 UPDATE atendimentos SET origem = 'equipe' WHERE origem = 'cliente' AND assumido_em = criado_em AND fila_em = criado_em;
 
 -- 1.6.0: grupo fica sempre aberto e sem dono (só na aba Grupos)
