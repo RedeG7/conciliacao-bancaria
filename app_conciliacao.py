@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import tempfile
+import unicodedata
 import zipfile
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -573,7 +574,24 @@ def _tela_gerenciar_escritorios() -> None:
         st.info("Nenhum escritório cadastrado ainda.")
         return
 
-    for eid, edados in sorted(escritorios.items(), key=lambda kv: kv[1].get("nome", kv[0]).lower()):
+    def _sem_acento_minusculo(texto: str) -> str:
+        return "".join(c for c in unicodedata.normalize("NFD", texto or "")
+                       if unicodedata.category(c) != "Mn").lower()
+
+    busca_esc = st.text_input("Pesquisar escritório", key="busca_escritorio",
+                              placeholder="🔍  Pesquisar escritório pelo nome...", label_visibility="collapsed")
+    termo_esc = _sem_acento_minusculo(busca_esc.strip())
+    encontrados = [
+        (eid, edados) for eid, edados in escritorios.items()
+        if not termo_esc or termo_esc in _sem_acento_minusculo(f"{edados.get('nome', '')} {eid}")
+    ]
+    if termo_esc:
+        st.caption(f"{len(encontrados)} de {len(escritorios)} escritório(s)")
+        if not encontrados:
+            st.info("Nenhum escritório encontrado com esse nome.")
+            return
+
+    for eid, edados in sorted(encontrados, key=lambda kv: kv[1].get("nome", kv[0]).lower()):
         usuarios_do = auth.usuarios_do_escritorio(usuarios, eid)
         # mantem o expander aberto entre reruns enquanto os checkboxes de
         # exclusao estiverem marcados - sem isso, cada clique dentro dele
