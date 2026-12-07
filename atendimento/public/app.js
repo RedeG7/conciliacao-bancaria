@@ -537,6 +537,7 @@ function desenharLista() {
         <div class="l3">
           ${a.grupo && E.filtro !== 'grupos' ? '<span class="etiqueta grupo">👥 Grupo</span>' : ''}
           ${a.setor_nome ? `<span class="etiqueta"><span class="cor-ponto" style="background:${h(a.setor_cor)}"></span>${h(a.setor_nome)}</span>` : ''}
+          ${a.origem === 'celular' ? '<span class="etiqueta">📱 Do celular</span>' : ''}
           ${E.filtro !== a.status ? `<span class="etiqueta ${a.status}">${STATUS[a.status]}</span>` : ''}
           ${a.prioridade === 'alta' ? '<span class="etiqueta alta">Alta</span>' : ''}
           ${a.atendente_nome && a.status === 'atendimento' && E.filtro !== 'meus' ? `<span class="etiqueta">${h(a.atendente_nome.split(' ')[0])}</span>` : ''}
@@ -618,6 +619,7 @@ function desenharFaixa() {
   else if (a.status === 'fila' && a.atendente_id) el.innerHTML = `<div class="faixa fila">⏱ O cliente pediu para falar com ${a.atendente_id === E.eu.usuario.id ? '<b>você</b>' : `<b>${h(a.atendente_nome || 'um atendente')}</b>`} · aguardando há ${duracao(minutosDesde(a.fila_em || a.criado_em))}${a.assunto ? ` · ${h(a.assunto)}` : ''}<button class="btn p primario" data-faixa-assumir>Assumir</button></div>`;
   else if (a.status === 'fila') el.innerHTML = `<div class="faixa fila">⏱ Aguardando atendente há ${duracao(minutosDesde(a.fila_em || a.criado_em))}${a.assunto ? ` · ${h(a.assunto)}` : ''}<button class="btn p primario" data-faixa-assumir>Assumir</button></div>`;
   else if (comOutro(a)) el.innerHTML = `<div class="faixa fila">🔒 <span><b>${h(a.atendente_nome || 'Outra pessoa')}</b> está atendendo este cliente. Você pode ler e deixar nota interna; para conversar com o cliente, peça que transfira o atendimento para você.</span>${pode('transferir') ? '<button class="btn p" data-faixa-transferir>Transferir para mim</button>' : ''}</div>`;
+  else if (a.origem === 'celular' && a.status === 'finalizado') el.innerHTML = `<div class="faixa fim">📱 Conversa importada do celular (últimos 30 dias). Não abriu atendimento; se o cliente escrever, começa um novo.</div>`;
   else if (a.status === 'finalizado') el.innerHTML = `<div class="faixa fim">${ic('check', 'width="18" height="18"')} Finalizado ${a.finalizado_em ? `em ${new Date(a.finalizado_em).toLocaleString('pt-BR')}` : ''}${a.avaliacao ? ` · Nota do cliente: ${'★'.repeat(a.avaliacao)}` : ''}${a.resolvido_por_ia ? ' · resolvido pela IA' : ''}</div>`;
   else el.innerHTML = '';
   $('[data-faixa-assumir]', el)?.addEventListener('click', () => acao('assumir'));
@@ -1497,11 +1499,11 @@ function desenharConexoes() {
       <div class="topo-c"><div class="icone-wa">${ic('wa', 'width="24" height="24"')}</div>
         <div style="flex:1;min-width:0"><b style="font-size:15px">${h(x.nome)}</b><div class="status ${x.status}"><i></i>${txt[x.status] || x.status}</div></div>
         ${ehGestor() ? `<button class="btn fantasma p" data-editar-con="${x.id}">Editar</button>` : ''}</div>
-      <dl class="dados" style="margin-top:12px"><dt>Número</dt><dd>${x.numero ? h(telefoneBonito(x.numero)) : '—'}</dd><dt>Setor padrão</dt><dd>${h(x.setor_nome || 'Nenhum (a IA faz a triagem)')}</dd><dt>Assistente de IA</dt><dd>${x.ia_ativa ? 'Ligada' : 'Desligada nesta conexão'}</dd><dt>Grupos</dt><dd>${x.grupos ? 'Recebe (sem IA)' : 'Não recebe'}</dd></dl>
+      <dl class="dados" style="margin-top:12px"><dt>Número</dt><dd>${x.numero ? h(telefoneBonito(x.numero)) : '—'}</dd><dt>Setor padrão</dt><dd>${h(x.setor_nome || 'Nenhum (a IA faz a triagem)')}</dd><dt>Assistente de IA</dt><dd>${x.ia_ativa ? 'Ligada' : 'Desligada nesta conexão'}</dd><dt>Grupos</dt><dd>${x.grupos ? 'Recebe (sem IA)' : 'Não recebe'}</dd><dt>Histórico do celular</dt><dd>${x.historico_em ? `Importado em ${new Date(x.historico_em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })} · ${x.historico_conversas || 0} conversas · ${x.historico_mensagens || 0} mensagens` : 'Não importado'}</dd></dl>
       ${x.erro && x.status !== 'conectado' ? `<div class="ajuda" style="margin-top:10px">${h(x.erro)}</div>` : ''}
       ${x.status === 'qr' && x.qr ? `<div class="qr-box"><img src="${h(x.qr)}" alt="QR Code"></div><ol class="passos"><li>Abra o WhatsApp no celular deste número</li><li>Toque em <b>Dispositivos conectados › Conectar dispositivo</b></li><li>Aponte a câmera para o código</li></ol>` : ''}
       <div style="display:flex;gap:8px;margin-top:14px">
-        ${!pode('conexoes') ? '' : x.status === 'conectado' ? `<button class="btn perigo" data-desc="${x.id}">Desconectar</button>` : `<button class="btn primario" data-con="${x.id}" ${x.status === 'conectando' ? 'disabled' : ''}>${x.status === 'qr' ? 'Gerar novo QR Code' : 'Conectar'}</button>`}
+        ${!pode('conexoes') ? '' : x.status === 'conectado' ? `<button class="btn perigo" data-desc="${x.id}">Desconectar</button><button class="btn" data-hist="${x.id}">Importar conversas (30 dias)</button>` : `<button class="btn primario" data-con="${x.id}" ${x.status === 'conectando' ? 'disabled' : ''}>${x.status === 'qr' ? 'Gerar novo QR Code' : 'Conectar'}</button>`}
       </div></div></div>`).join('') : `<div class="cartao"><div class="vazio">${ic('wa')}<div>Nenhuma conexão ainda. Clique em <b>Nova conexão</b> e leia o QR Code com o celular.</div></div></div>`;
   $$('[data-con]', el).forEach((b) => b.onclick = async () => { b.disabled = true; try { const st = await api(`/conexoes/${b.dataset.con}/conectar`, { method: 'POST' }); aoMudarConexao({ id: Number(b.dataset.con), ...st }); } catch (e) { falhou(e); b.disabled = false; } });
   $$('[data-desc]', el).forEach((b) => b.onclick = async () => {
@@ -1509,6 +1511,18 @@ function desenharConexoes() {
     try { await api(`/conexoes/${b.dataset.desc}/desconectar`, { method: 'POST' }); await carregarCadastros(); desenharConexoes(); } catch (e) { falhou(e); }
   });
   $$('[data-editar-con]', el).forEach((b) => b.onclick = () => editarConexao(E.conexoes.find((x) => String(x.id) === b.dataset.editarCon)));
+  $$('[data-hist]', el).forEach((b) => b.onclick = async () => {
+    const ok = await confirmar('Importar conversas do celular',
+      'O WhatsApp só manda as conversas antigas quando o QR Code é lido. A conexão vai desconectar e aparece um QR Code novo: leia com o celular deste número (Dispositivos conectados › Conectar dispositivo). O sistema guarda as conversas dos últimos 30 dias como atendimentos já finalizados: aparecem no histórico do cliente e em Finalizados, sem ir para a fila, sem a IA responder e sem mandar nada ao cliente. Enquanto não ler o QR Code, o número fica fora do sistema. Faça de preferência fora do horário de atendimento.',
+      'Desconectar e gerar QR Code');
+    if (!ok) return;
+    try {
+      await api(`/conexoes/${b.dataset.hist}/desconectar`, { method: 'POST' });
+      const st = await api(`/conexoes/${b.dataset.hist}/conectar`, { method: 'POST' });
+      aoMudarConexao({ id: Number(b.dataset.hist), ...st });
+      toast('Leia o QR Code com o celular. As conversas chegam alguns minutos depois de conectar.');
+    } catch (e) { falhou(e); }
+  });
 }
 
 function editarConexao(x = null) {

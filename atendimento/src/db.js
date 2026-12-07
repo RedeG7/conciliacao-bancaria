@@ -236,6 +236,10 @@ CREATE INDEX IF NOT EXISTS lote_itens_lote ON lote_itens (lote_id);
 ALTER TABLE atendimentos ADD COLUMN IF NOT EXISTS origem TEXT NOT NULL DEFAULT 'cliente';
 -- 1.10.0: quando o cliente recebeu o aviso de fora do horário (manda uma vez por período)
 ALTER TABLE atendimentos ADD COLUMN IF NOT EXISTS aviso_horario_em TIMESTAMPTZ;
+-- 1.11.0: histórico do celular importado ao ler o QR Code (últimos 30 dias)
+ALTER TABLE conexoes ADD COLUMN IF NOT EXISTS historico_em TIMESTAMPTZ;
+ALTER TABLE conexoes ADD COLUMN IF NOT EXISTS historico_conversas INTEGER;
+ALTER TABLE conexoes ADD COLUMN IF NOT EXISTS historico_mensagens INTEGER;
 UPDATE atendimentos SET origem = 'equipe' WHERE origem = 'cliente' AND assumido_em = criado_em AND fila_em = criado_em;
 
 -- 1.6.0: grupo fica sempre aberto e sem dono (só na aba Grupos)

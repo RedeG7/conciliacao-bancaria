@@ -18,6 +18,7 @@ import { configIA, rodarIA, MODELOS_PADRAO } from './ia.js';
 import { VERSAO, NOVIDADES } from './versao.js';
 import * as lotes from './lotes.js';
 import { validarHorario } from './horario.js';
+import { importarHistorico } from './historico.js';
 import {
   podeVer, condicaoSQL, pode, podeUsarConexao, PERMISSOES, permissoesPadrao, permissoesEfetivas, limparPermissoes,
 } from './acesso.js';
@@ -542,4 +543,5 @@ ${hub ? `<a href="${hub}" style="display:inline-block;margin-top:12px;color:#256
 // Liga o WhatsApp aos atendimentos
 whatsapp.handler = (ev) => atend.receberMensagem(ev).catch((e) => console.error('[atend] erro ao receber mensagem:', e));
 whatsapp.aoMudar = (office, dados) => emitir(office, 'conexao', dados);
+whatsapp.historico = (ev) => importarHistorico(ev).catch((e) => console.error('[historico] erro ao importar:', e));
 whatsapp.aoConectar = (c, numero) => q('UPDATE conexoes SET numero = $2 WHERE id = $1', [c.id, numero]).catch(() => {});

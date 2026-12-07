@@ -107,6 +107,9 @@ class Conexao {
     this.mudar('conectando');
     try {
       fs.mkdirSync(this.pasta, { recursive: true });
+      // aparelho novo (vai ler o QR Code): se apresenta como WhatsApp Desktop para o
+      // celular mandar o histórico completo; o sistema guarda só os últimos 30 dias
+      const pareando = !this.temSessao();
       const { state, saveCreds } = await useMultiFileAuthState(this.pasta);
       const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined }));
       const sock = makeWASocket({
@@ -114,18 +117,20 @@ class Conexao {
         auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
         printQRInTerminal: false,
         logger,
-        browser: ['Atendimento', 'Chrome', '124.0.0'],
+        browser: pareando ? ['Windows', 'Desktop', '10.0'] : ['Atendimento', 'Chrome', '124.0.0'],
         connectTimeoutMs: 60000,
         defaultQueryTimeoutMs: 60000,
         keepAliveIntervalMs: 30000,
         emitOwnEvents: true,
         markOnlineOnConnect: false,
-        syncFullHistory: false,
+        syncFullHistory: true,
+        shouldSyncHistoryMessage: () => true,
       });
       this.socket = sock;
       sock.ev.on('creds.update', saveCreds);
       sock.ev.on('connection.update', (u) => this.aoMudarConexao(sock, u).catch((e) => console.error('[wa] connection.update:', e)));
       sock.ev.on('messages.upsert', (m) => this.aoReceber(m).catch((e) => console.error('[wa] messages.upsert:', e)));
+      sock.ev.on('messaging-history.set', (h) => this.aoHistorico(h).catch((e) => console.error('[wa] histórico:', e)));
     } catch (err) {
       console.error(`[wa ${this.id}] erro ao iniciar:`, err);
       this.erro = err?.message || String(err);
@@ -263,6 +268,38 @@ class Conexao {
         midia,
       });
     }
+  }
+
+  // Histórico do celular: só texto (mídia antiga quase nunca baixa mais), últimos 30 dias
+  async aoHistorico({ messages = [], chats = [], contacts = [] }) {
+    const desde = Date.now() - 30 * 24 * 3600 * 1000;
+    const nomes = new Map();
+    for (const c of contacts) if (c?.id) nomes.set(c.id, c.name || c.notify || c.verifiedName || null);
+    for (const c of chats) if (c?.id && c.name) nomes.set(c.id, c.name);
+    const itens = [];
+    for (const msg of messages) {
+      const remote = msg.key?.remoteJid;
+      if (!remote || !msg.message) continue;
+      const grupo = remote.endsWith('@g.us');
+      if (grupo ? !this.grupos : !(remote.endsWith('@s.whatsapp.net') || remote.endsWith('@lid'))) continue;
+      const ts = Number(msg.messageTimestamp) * 1000;
+      if (!ts || ts < desde) continue;
+      const c = desembrulhar(msg.message);
+      if (c.protocolMessage || c.reactionMessage) continue;
+      let texto = textoDaMensagem(c);
+      if (c.imageMessage) texto = `[Foto]${texto ? ` ${texto}` : ''}`;
+      else if (c.audioMessage) texto = '[Áudio]';
+      if (!texto) continue;
+      const deMim = !!msg.key.fromMe;
+      const chave = grupo ? remote : this.chaveDoChat(remote, msg.key.remoteJidAlt || msg.key.senderPn);
+      itens.push({
+        chave, grupo, deMim, texto, waId: msg.key.id, data: new Date(ts),
+        nome: deMim || grupo ? null : msg.pushName || nomes.get(remote) || null,
+        nomeGrupo: grupo ? nomes.get(remote) || null : null,
+        remetente: grupo && !deMim ? msg.pushName || null : null,
+      });
+    }
+    if (itens.length) await this.g.historico?.({ conexaoId: this.id, office: this.office, itens });
   }
 
   async baixarMidia(msg, c) {

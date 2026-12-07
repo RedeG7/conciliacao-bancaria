@@ -1,8 +1,15 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.10.0';
+export const VERSAO = '1.11.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.11.0',
+    data: '2026-12-07',
+    itens: [
+      'Conversas do celular dos últimos 30 dias: em Ajustes › Conexões, botão "Importar conversas (30 dias)". Depois de ler o QR Code de novo, as conversas entram como atendimentos já finalizados (marcados "Do celular"): aparecem no histórico do cliente e em Finalizados, sem ir para a fila, sem a IA responder e sem contar nos relatórios',
+    ],
+  },
   {
     versao: '1.10.0',
     data: '2026-12-07',

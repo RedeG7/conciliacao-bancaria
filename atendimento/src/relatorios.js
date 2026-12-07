@@ -25,6 +25,7 @@ export function filtros(office, f = {}, usuario = null) {
   const cond = [
     'a.office = $1',
     'NOT a.grupo',
+    "a.origem <> 'celular'",
     `a.criado_em >= ($2::date)::timestamp AT TIME ZONE ${TZ_SQL}`,
     `a.criado_em < ($3::date + 1)::timestamp AT TIME ZONE ${TZ_SQL}`,
   ];
@@ -142,7 +143,7 @@ export async function agora(office, usuario = null) {
             MAX(${min('fila_em', 'NOW()')}) FILTER (WHERE status = 'fila' AND NOT grupo) AS maior_espera,
             COUNT(*) FILTER (WHERE grupo AND status <> 'finalizado')::int AS grupos_abertos,
             COUNT(*) FILTER (WHERE status = 'finalizado' AND NOT grupo AND finalizado_em >= date_trunc('day', NOW() AT TIME ZONE ${TZ_SQL}) AT TIME ZONE ${TZ_SQL})::int AS finalizados_hoje
-       FROM atendimentos WHERE office = $1${soMeusSetores ? ` AND ${soMeusSetores}` : ''}`,
+       FROM atendimentos WHERE office = $1 AND origem <> 'celular'${soMeusSetores ? ` AND ${soMeusSetores}` : ''}`,
     params
   );
 }
