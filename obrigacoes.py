@@ -61,8 +61,18 @@ log = logging.getLogger(__name__)
 
 # Versão do app, mostrada na tela. A cada atualização: suba VERSAO e
 # acrescente a entrada no topo de NOVIDADES (o teste confere que batem).
-VERSAO = "1.15"
+VERSAO = "1.16"
 NOVIDADES = [
+    ("1.16", "08/12/2026", [
+        "Cadastro de Obrigações no jeito do Acessórias: lista com departamento, quantidade de empresas, "
+        "datas de entrega de cada mês, multa, robô, competência e lembrete. Clicar no nome abre a tela "
+        "de configuração da obrigação.",
+        "Na configuração: departamento e responsável, tempo previsto, data de entrega de cada mês (com "
+        "Copiar para demais meses), lembrar dias antes (úteis ou corridos), dias não úteis, sábado, "
+        "competência (agora também 3 meses antes e mês seguinte), exigir robô, multa, alerta, ativa e "
+        "comentário padrão; abaixo, as empresas que entregam a obrigação, com adicionar e tirar.",
+        "Exigir robô = Sim: a baixa só é dada com o PDF anexado ou recebido pela pasta do robô.",
+    ]),
     ("1.15", "08/12/2026", [
         "Nova Gestão de Obrigações, com controle próprio no Hub: Lista de Entregas (prazos, baixa, "
         "protocolo, dispensa), Cadastro de Empresas (regime, contatos e departamentos), Cadastro de "

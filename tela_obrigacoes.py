@@ -231,6 +231,7 @@ _SECOES = [
 
 def _ir_secao(nome: str) -> None:
     st.session_state["ob_secao"] = nome
+    st.session_state.pop("go_o_edit", None)  # clicar no menu volta para a lista
     if nome == "Dashboard" and st.session_state.pop("ob_filtro_cartao", False):
         # volta ao dashboard completo: tira o filtro que o clique no cartão aplicou
         st.session_state["ob_f_sit"] = []

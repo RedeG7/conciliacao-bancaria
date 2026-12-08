@@ -69,11 +69,13 @@ STATUS_DOC = {DOC_ENVIADO: "Enviado e baixado", DOC_BAIXADO: "Baixado (sem e-mai
 # competência de referência (relativa ao mês do vencimento)
 COMPETENCIAS = {
     "mes_anterior": "Mês anterior",
-    "mesmo_mes": "Mesmo mês",
-    "dois_meses_antes": "Dois meses antes",
+    "dois_meses_antes": "2 meses antes",
+    "tres_meses_antes": "3 meses antes",
     "trimestre_anterior": "Trimestre anterior",
     "ano_anterior": "Ano anterior",
     "ano_atual": "Ano atual",
+    "mesmo_mes": "Mês atual",
+    "mes_seguinte": "Mês seguinte",
 }
 # dia que cai em fim de semana/feriado
 NAO_UTIL = {"antecipar": "Antecipar para o dia útil anterior", "postergar": "Postergar para o próximo dia útil",
@@ -227,6 +229,10 @@ def competencia_de(ref: str, ano: int, mes: int) -> date:
         return base
     if ref == "dois_meses_antes":
         return somar_meses(base, -2)
+    if ref == "tres_meses_antes":
+        return somar_meses(base, -3)
+    if ref == "mes_seguinte":
+        return somar_meses(base, 1)
     if ref == "trimestre_anterior":
         inicio_tri = date(ano, ((mes - 1) // 3) * 3 + 1, 1)
         return somar_meses(inicio_tri, -1)  # último mês do trimestre anterior
@@ -473,6 +479,9 @@ def garantir_schema() -> None:
                 atualizado_em TIMESTAMPTZ NOT NULL DEFAULT now(),
                 UNIQUE (escritorio_id, nome)
             )""")
+        for col in ("tempo_previsto INTEGER NOT NULL DEFAULT 0", "lembrar_uteis BOOLEAN NOT NULL DEFAULT FALSE",
+                    "exigir_robo BOOLEAN NOT NULL DEFAULT FALSE", "alerta_guia BOOLEAN NOT NULL DEFAULT TRUE"):
+            conn.execute(f"ALTER TABLE obg_obrigacoes ADD COLUMN IF NOT EXISTS {col}")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS obg_regime_obrigacoes (
                 regime_id BIGINT NOT NULL REFERENCES obg_regimes(id) ON DELETE CASCADE,
@@ -744,11 +753,13 @@ def listar_obrigacoes(esc: str, so_ativas: bool = False) -> list[dict]:
 
 _CAMPOS_OBRIG = ("nome", "mininome", "departamento", "responsavel", "tipo", "prazos", "competencia_ref", "nao_util",
                  "sabado_util", "lembrar_dias", "multa", "envia_email", "palavras", "alternativas", "excluir",
-                 "caminho", "mininome_arquivo", "comentario_padrao", "ativa")
+                 "caminho", "mininome_arquivo", "comentario_padrao", "ativa", "tempo_previsto", "lembrar_uteis",
+                 "exigir_robo", "alerta_guia")
 
 
 _PADRAO_OBRIG = {"tipo": "O", "prazos": {}, "competencia_ref": "mes_anterior", "nao_util": "antecipar",
-                 "sabado_util": False, "lembrar_dias": 5, "multa": False, "envia_email": True, "ativa": True}
+                 "sabado_util": False, "lembrar_dias": 5, "multa": False, "envia_email": True, "ativa": True,
+                 "tempo_previsto": 0, "lembrar_uteis": False, "exigir_robo": False, "alerta_guia": True}
 
 
 def salvar_obrigacao(esc: str, dados: dict, obrigacao_id: Optional[int] = None) -> int:
@@ -874,6 +885,51 @@ def obrigacoes_da_empresa(conn, esc: str, empresa_ids: Optional[list[int]] = Non
     return saida
 
 
+def qtd_empresas_por_obrigacao(esc: str) -> dict[int, int]:
+    """{obrigacao_id: quantas empresas ativas entregam}."""
+    cont: dict[int, int] = {}
+    with auth.conectar() as conn:
+        for obs in obrigacoes_da_empresa(conn, esc).values():
+            for o in obs:
+                cont[o["id"]] = cont.get(o["id"], 0) + 1
+    return cont
+
+
+def empresas_da_obrigacao(esc: str, obrigacao_id: int) -> list[dict]:
+    """Empresas ativas que entregam a obrigação, com a origem (regime ou avulsa)."""
+    with auth.conectar() as conn:
+        ids = [eid for eid, obs in obrigacoes_da_empresa(conn, esc).items()
+               if any(o["id"] == obrigacao_id for o in obs)]
+        if not ids:
+            return []
+        return [dict(r) for r in conn.execute("""
+            SELECT e.id, e.codigo, e.razao, e.fantasia, e.cnpj, e.cidade, e.uf, r.nome AS regime,
+                   EXISTS (SELECT 1 FROM obg_regime_obrigacoes x WHERE x.regime_id = e.regime_id
+                            AND x.obrigacao_id = %s) AS do_regime
+              FROM obg_empresas e LEFT JOIN obg_regimes r ON r.id = e.regime_id
+             WHERE e.id = ANY(%s) ORDER BY e.razao""", (obrigacao_id, ids)).fetchall()]
+
+
+def vincular_empresa(esc: str, obrigacao_id: int, empresa_id: int, entrega: bool) -> None:
+    """Liga (entrega=True) ou tira a obrigação da empresa, respeitando o regime:
+    se vem do regime, tirar grava a exclusão; se é avulsa, tirar apaga o ajuste."""
+    with auth.conectar() as conn:
+        e = conn.execute("""SELECT e.id, EXISTS (SELECT 1 FROM obg_regime_obrigacoes x WHERE x.regime_id = e.regime_id
+                                   AND x.obrigacao_id = %s) AS do_regime
+                              FROM obg_empresas e WHERE e.id = %s AND e.escritorio_id = %s""",
+                         (obrigacao_id, empresa_id, esc)).fetchone()
+        ok = conn.execute("SELECT 1 FROM obg_obrigacoes WHERE id = %s AND escritorio_id = %s",
+                          (obrigacao_id, esc)).fetchone()
+        if not e or not ok:
+            raise ErroGestao("Empresa ou obrigação não encontrada")
+        conn.execute("DELETE FROM obg_empresa_obrigacoes WHERE empresa_id = %s AND obrigacao_id = %s",
+                     (empresa_id, obrigacao_id))
+        if entrega != e["do_regime"]:
+            conn.execute("INSERT INTO obg_empresa_obrigacoes (empresa_id, obrigacao_id, incluir) VALUES (%s,%s,%s)",
+                         (empresa_id, obrigacao_id, entrega))
+        conn.commit()
+
+
 def feriados_escritorio(conn, esc: str) -> set[date]:
     return {r["data"] for r in conn.execute("SELECT data FROM obg_feriados WHERE escritorio_id = %s",
                                             (esc,)).fetchall()}
@@ -905,7 +961,7 @@ def listar_entregas(esc: str, ini: date, fim: date, status: Optional[list[str]] 
     with auth.conectar() as conn:
         return [dict(r) for r in conn.execute(f"""
             SELECT t.*, e.razao AS empresa, e.cnpj, e.codigo AS empresa_codigo, o.nome AS obrigacao,
-                   o.departamento, o.responsavel, o.multa, d.nome_arquivo
+                   o.departamento, o.responsavel, o.multa, o.exigir_robo, d.nome_arquivo
               FROM obg_entregas t JOIN obg_empresas e ON e.id = t.empresa_id
               JOIN obg_obrigacoes o ON o.id = t.obrigacao_id
               LEFT JOIN obg_documentos d ON d.id = t.documento_id

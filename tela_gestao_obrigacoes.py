@@ -137,6 +137,9 @@ def _baixa(esc: str, usuario: str, e: dict, hoje: date) -> None:
             try:
                 if arq is not None:
                     _anexar(esc, usuario, e, arq)
+                elif e.get("exigir_robo"):
+                    raise go.ErroGestao("Esta obrigação exige o documento: anexe o PDF (ou mande pela pasta do "
+                                        "robô) para dar baixa.")
                 else:
                     go.dar_baixa(esc, e["id"], usuario, protocolo, comentario)
                     _ok("Baixa registrada.")
@@ -377,76 +380,197 @@ def _form_empresa(esc: str, empresa_id, regimes: list[dict]) -> None:
 
 # ---------------------------------------------------------------- obrigações
 
+_POR_PAGINA = 15
+_LEMBRAR = list(range(0, 46)) + list(range(50, 181, 10))
+_SIM_NAO = [True, False]
+
+
+def _sn(b) -> str:
+    return "Sim" if b else "Não"
+
+
+def _data_curta(regra: str, m: int) -> str:
+    """Como no Acessórias: 20/Jan, 5DU/Jan, UDU/Jan."""
+    mes = go.MESES[m - 1][:3]
+    if not regra:
+        return ""
+    tipo, _, n = regra.partition(":")
+    if tipo == "dia":
+        return f"{int(n):02d}/{mes}"
+    if tipo == "du":
+        return f"{n}DU/{mes}"
+    return f"UDU/{mes}"
+
+
+def _datas_html(prazos: dict) -> str:
+    itens = [_data_curta((prazos or {}).get(str(m), ""), m) for m in range(1, 13)]
+    linhas = []
+    for bloco in (itens[:6], itens[6:]):
+        vis = [i for i in bloco if i]
+        if vis:
+            linhas.append(" ".join(vis))
+    return "<br>".join(html.escape(l) for l in linhas) or "<span style='opacity:.5'>—</span>"
+
+
 def _obrigacoes(esc: str, usuario: str, pode_configurar: bool) -> None:
+    edit = st.session_state.get("go_o_edit")
+    if edit:
+        _tela_obrigacao(esc, None if edit == "nova" else int(edit))
+        return
     obs = go.listar_obrigacoes(esc)
-    f1, f2, f3 = st.columns([2.5, 1.4, 1])
-    busca = go.sem_acento(f1.text_input("Filtrar obrigação", key="go_o_busca"))
+    qtd = go.qtd_empresas_por_obrigacao(esc)
+    f1, f2, f3, f4 = st.columns([2.4, 1.4, 1, 1.2])
+    busca = go.sem_acento(f1.text_input("Filtrar obrigação", key="go_o_busca", placeholder="Nome ou mininome"))
     deptos = sorted({o["departamento"] for o in obs if o.get("departamento")})
     depto = f2.selectbox("Departamento", ["Todos"] + deptos, key="go_o_depto")
-    if f3.button("Nova obrigação", icon=":material/add:", use_container_width=True, key="go_o_nova"):
+    situ = f3.selectbox("Situação", ["Ativas", "Inativas", "Todas"], key="go_o_sit")
+    f4.markdown("<div style='height:1.75rem'></div>", unsafe_allow_html=True)
+    if f4.button("Nova obrigação", icon=":material/add_circle:", type="primary", use_container_width=True,
+                 key="go_o_nova"):
         st.session_state["go_o_edit"] = "nova"
-    vis = [o for o in obs if (not busca or busca in go.sem_acento(o["nome"]))
-           and (depto == "Todos" or o.get("departamento") == depto)]
-    st.caption(f"{len(vis)} de {len(obs)} obrigação(ões). Clique numa linha para editar. "
-               "Sem layout = o robô só identifica pela IA ou pela conferência manual.")
-    if st.session_state.get("go_o_edit") == "nova":
-        _form_obrigacao(esc, None, deptos)
-    if not vis:
-        return
-    dados = [{"Obrigação": o["nome"], "Departamento": o.get("departamento") or "",
-              "Responsável": o.get("responsavel") or "",
-              "Datas de entrega": " · ".join(f"{go.MESES[int(m) - 1][:3]}: {go.rotulo_regra(r)}"
-                                             for m, r in sorted((o.get("prazos") or {}).items(), key=lambda x: int(x[0]))
-                                             if r)[:120],
-              "Competência": go.COMPETENCIAS.get(o["competencia_ref"], ""), "Multa": "Sim" if o["multa"] else "Não",
-              "Layout": "Sim" if (o.get("palavras") or o.get("alternativas")) else "—",
-              "Regimes": o.get("regimes") or "", "Ativa": "Sim" if o["ativa"] else "Não"} for o in vis]
-    ev = st.dataframe(dados, hide_index=True, use_container_width=True, height=380, key="go_tab_ob",
-                      on_select="rerun", selection_mode="single-row")
-    sel = _sel(ev, vis)
-    if sel and st.session_state.get("go_o_edit") != "nova":
-        _form_obrigacao(esc, sel["id"], deptos, sel)
+        st.rerun()
+    vis = [o for o in obs if (not busca or busca in go.sem_acento(f"{o['nome']} {o.get('mininome') or ''}"))
+           and (depto == "Todos" or o.get("departamento") == depto)
+           and (situ == "Todas" or o["ativa"] == (situ == "Ativas"))]
+    paginas = max(1, -(-len(vis) // _POR_PAGINA))
+    pag = min(st.session_state.get("go_o_pag", 1), paginas)
+    p1, p2, p3 = st.columns([4, 0.5, 0.5])
+    p1.caption(f"{len(vis)} reg · pág {pag}/{paginas} · clique no nome da obrigação para configurar")
+    if p2.button("", icon=":material/chevron_left:", key="go_o_ant", disabled=pag <= 1, use_container_width=True):
+        st.session_state["go_o_pag"] = pag - 1
+        st.rerun()
+    if p3.button("", icon=":material/chevron_right:", key="go_o_prox", disabled=pag >= paginas,
+                 use_container_width=True):
+        st.session_state["go_o_pag"] = pag + 1
+        st.rerun()
 
-
-def _form_obrigacao(esc: str, oid, deptos: list[str], o: dict | None = None) -> None:
-    o = o or {"prazos": {}, "competencia_ref": "mes_anterior", "nao_util": "antecipar", "lembrar_dias": 5,
-              "envia_email": True, "ativa": True, "tipo": "O"}
-    k = f"go_fo_{oid or 'nova'}"
+    pesos = [3, 3.6, 0.9, 1.3]
+    st.markdown("<style>[class*='st-key-go_o_abrir_'] button p{color:#4aa3df;font-weight:600;text-align:left}"
+                "[class*='st-key-go_o_abrir_'] button{padding:0;min-height:0;justify-content:flex-start}"
+                "[class*='st-key-go_o_lin_']{border-top:1px solid rgba(128,128,128,.25);padding-top:.5rem}</style>",
+                unsafe_allow_html=True)
     with st.container(border=True):
-        st.markdown(f"#### {'Nova obrigação' if not oid else html.escape(o['nome'])}")
-        c = st.columns([2.4, 1, 1.6, 1.4])
+        h = st.columns(pesos)
+        h[0].markdown("**Obrigação** / Departamento / Qtde empresas")
+        h[1].markdown("**Datas para entrega** (DU = dia útil)")
+        h[2].markdown("**Multa?**<br>**Robô?**", unsafe_allow_html=True)
+        h[3].markdown("**Compet.**<br>**Lembrar**", unsafe_allow_html=True)
+        for o in vis[(pag - 1) * _POR_PAGINA: pag * _POR_PAGINA]:
+            c = st.container(key=f"go_o_lin_{o['id']}").columns(pesos, vertical_alignment="center")
+            rot = o["nome"] + ("" if o["ativa"] else "  (inativa)")
+            if c[0].button(rot, key=f"go_o_abrir_{o['id']}", type="tertiary"):
+                st.session_state["go_o_edit"] = o["id"]
+                st.rerun()
+            n = qtd.get(o["id"], 0)
+            c[0].caption(f"{o.get('departamento') or 'Sem departamento'}"
+                         + (f" · {o['responsavel']}" if o.get("responsavel") else "")
+                         + f" · {n} empresa{'s' if n != 1 else ''}")
+            c[1].markdown(f"<div style='font-family:monospace;font-size:.85rem'>{_datas_html(o.get('prazos'))}</div>",
+                          unsafe_allow_html=True)
+            robo = bool(o.get("palavras") or o.get("alternativas"))
+            c[2].markdown(f"{_sn(o['multa'])}<br>{_sn(robo)}", unsafe_allow_html=True)
+            dias = int(o.get("lembrar_dias") or 0)
+            c[3].markdown(f"{go.COMPETENCIAS.get(o['competencia_ref'], '')}<br>{dias} dia{'s' if dias != 1 else ''} "
+                          f"antes", unsafe_allow_html=True)
+        if not vis:
+            st.caption("Nenhuma obrigação com esses filtros.")
+
+
+def _copiar_mes(k: str, m: int) -> None:
+    """Copia a data do mês m para os meses seguintes (como no Acessórias)."""
+    valor = st.session_state.get(f"{k}_m{m}")
+    for seg in range(m + 1, 13):
+        st.session_state[f"{k}_m{seg}"] = valor
+
+
+def _tela_obrigacao(esc: str, oid) -> None:
+    obs = go.listar_obrigacoes(esc)
+    o = next((x for x in obs if x["id"] == oid), None) if oid else None
+    if oid and not o:
+        st.session_state.pop("go_o_edit", None)
+        st.rerun()
+    o = o or {"prazos": {}, **go._PADRAO_OBRIG}
+    k = f"go_fo_{oid or 'nova'}"
+    deptos = sorted({x["departamento"] for x in obs if x.get("departamento")})
+    resps = sorted({x["responsavel"] for x in obs if x.get("responsavel")})
+
+    t1, t2 = st.columns([5, 1])
+    t1.caption("Obrigações › Cadastro de obrigação")
+    if t2.button("Voltar", icon=":material/undo:", key=f"{k}_voltar_top", use_container_width=True):
+        st.session_state.pop("go_o_edit", None)
+        st.rerun()
+
+    with st.container(border=True):
+        c = st.columns([2.4, 1.1, 1.5, 1.5, 0.9])
         nome = c[0].text_input("Nome da obrigação", o.get("nome") or "", key=f"{k}_nome")
-        mininome = c[1].text_input("Mininome", o.get("mininome") or "", key=f"{k}_mini")
-        departamento = c[2].text_input("Departamento", o.get("departamento") or "", key=f"{k}_dep",
-                                       help="Ex.: " + ", ".join(deptos[:6]) if deptos else None)
-        responsavel = c[3].text_input("Responsável", o.get("responsavel") or "", key=f"{k}_resp")
-        st.markdown("**Datas de entrega por mês**")
+        mininome = c[1].text_input("Mininome", o.get("mininome") or "", key=f"{k}_mini",
+                                   help="Nome curto, usado no nome do arquivo e no e-mail.")
+        dep_ops = deptos if not o.get("departamento") or o["departamento"] in deptos else deptos + [o["departamento"]]
+        departamento = c[2].selectbox("Departamento", dep_ops, index=dep_ops.index(o["departamento"])
+                                      if o.get("departamento") in dep_ops else None, accept_new_options=True,
+                                      placeholder="Escolha ou digite", key=f"{k}_dep")
+        resp_ops = resps if not o.get("responsavel") or o["responsavel"] in resps else resps + [o["responsavel"]]
+        responsavel = c[3].selectbox("Responsável", resp_ops, index=resp_ops.index(o["responsavel"])
+                                     if o.get("responsavel") in resp_ops else None, accept_new_options=True,
+                                     placeholder="Escolha ou digite", key=f"{k}_resp")
+        tempo = c[4].number_input("Tempo previsto (min)", 0, 10000, int(o.get("tempo_previsto") or 0), step=5,
+                                  key=f"{k}_tempo")
+
         prazos = {}
-        for linha in (range(0, 6), range(6, 12)):
+        for m in range(1, 13):
+            chave = f"{k}_m{m}"
+            if chave not in st.session_state:
+                atual = (o.get("prazos") or {}).get(str(m), "")
+                st.session_state[chave] = atual if atual in go.OPCOES_REGRA else ""
+        h1, h2 = st.columns([4, 1.2], vertical_alignment="bottom")
+        h1.markdown("**Datas de entrega** (DU = dia útil)")
+        with h2.popover("Copiar para demais meses", icon=":material/keyboard_double_arrow_right:",
+                        use_container_width=True):
+            de = st.selectbox("Copiar a data de", range(1, 12), format_func=lambda m: go.MESES[m - 1],
+                              key=f"{k}_cpde")
+            st.button("Copiar para os meses seguintes", key=f"{k}_cpok", on_click=_copiar_mes, args=(k, de),
+                      use_container_width=True)
+        for linha in (range(1, 7), range(7, 13)):
             cols = st.columns(6)
             for i, m in enumerate(linha):
-                atual = (o.get("prazos") or {}).get(str(m + 1), "")
-                prazos[str(m + 1)] = cols[i].selectbox(
-                    f"Entrega {go.MESES[m]}", go.OPCOES_REGRA,
-                    index=go.OPCOES_REGRA.index(atual) if atual in go.OPCOES_REGRA else 0,
-                    format_func=go.rotulo_regra, key=f"{k}_m{m + 1}")
-        c = st.columns(6)
-        comp = c[0].selectbox("Competências referentes a", list(go.COMPETENCIAS), format_func=go.COMPETENCIAS.get,
-                              index=list(go.COMPETENCIAS).index(o["competencia_ref"]), key=f"{k}_comp")
-        nao_util = c[1].selectbox("Prazos fixos em dias não-úteis", list(go.NAO_UTIL), format_func=go.NAO_UTIL.get,
-                                  index=list(go.NAO_UTIL).index(o["nao_util"]), key=f"{k}_nu")
-        sabado = c[2].selectbox("Sábado é útil?", [False, True], index=int(bool(o.get("sabado_util"))),
-                                format_func=lambda b: "Sim" if b else "Não", key=f"{k}_sab")
-        lembrar = c[3].number_input("Lembrar quantos dias antes", 0, 60, int(o.get("lembrar_dias") or 5),
-                                    key=f"{k}_lem")
-        multa = c[4].selectbox("Passível de multa?", [False, True], index=int(bool(o.get("multa"))),
-                               format_func=lambda b: "Sim" if b else "Não", key=f"{k}_mul")
-        ativa = c[5].selectbox("Ativa?", [True, False], index=0 if o.get("ativa", True) else 1,
-                               format_func=lambda b: "Sim" if b else "Não", key=f"{k}_at")
+                prazos[str(m)] = cols[i].selectbox(f"Entrega {go.MESES[m - 1]}", go.OPCOES_REGRA,
+                                                   format_func=go.rotulo_regra, key=f"{k}_m{m}")
 
-        st.markdown("**Layout de leitura do PDF** — como o robô reconhece esta obrigação (acentos e maiúsculas não "
-                    "importam; uma por linha ou separadas por vírgula). A empresa é achada pelo CNPJ e só as "
-                    "obrigações do regime dela são consideradas.")
+        c = st.columns([2, 1, 2, 1])
+        lem_atual = int(o.get("lembrar_dias") or 0)
+        lem_ops = sorted(set(_LEMBRAR) | {lem_atual})
+        lembrar = c[0].selectbox("Lembrar responsável quantos dias antes?", lem_ops, index=lem_ops.index(lem_atual),
+                                 format_func=lambda d: f"{d} dias antes", key=f"{k}_lem")
+        lembrar_uteis = c[1].selectbox("Tipo dos dias antes", [False, True], index=int(bool(o.get("lembrar_uteis"))),
+                                       format_func=lambda b: "Dias úteis" if b else "Dias corridos", key=f"{k}_lemt")
+        nao_util = c[2].selectbox("Prazos fixos em dias não-úteis", list(go.NAO_UTIL), format_func=go.NAO_UTIL.get,
+                                  index=list(go.NAO_UTIL).index(o["nao_util"]), key=f"{k}_nu",
+                                  help="Vale para 'Todo dia N' que cair em fim de semana ou feriado.")
+        sabado = c[3].selectbox("Sábado é útil?", [False, True], index=int(bool(o.get("sabado_util"))),
+                                format_func=_sn, key=f"{k}_sab")
+
+        c = st.columns([2, 1, 1, 1, 1])
+        comps = list(go.COMPETENCIAS)
+        comp = c[0].selectbox("Competências referentes a", comps, format_func=go.COMPETENCIAS.get,
+                              index=comps.index(o["competencia_ref"]) if o["competencia_ref"] in comps else 0,
+                              key=f"{k}_comp")
+        exigir = c[1].selectbox("Exigir robô?", _SIM_NAO, index=0 if o.get("exigir_robo") else 1, format_func=_sn,
+                                key=f"{k}_exr", help="Sim = a baixa só é dada com o documento (PDF) anexado ou "
+                                                     "recebido pela pasta do robô.")
+        multa = c[2].selectbox("Passível de multa?", _SIM_NAO, index=0 if o.get("multa") else 1, format_func=_sn,
+                               key=f"{k}_mul")
+        alerta = c[3].selectbox("Alerta guia ñ-lida?", _SIM_NAO, index=0 if o.get("alerta_guia", True) else 1,
+                                format_func=_sn, key=f"{k}_alg",
+                                help="Guardado para o alerta de guia não lida pelo cliente.")
+        ativa = c[4].selectbox("Ativa?", _SIM_NAO, index=0 if o.get("ativa", True) else 1, format_func=_sn,
+                               key=f"{k}_at")
+        comentario = st.text_area("Comentário padrão", o.get("comentario_padrao") or "", key=f"{k}_cpad", height=68,
+                                  placeholder="Comentário padrão")
+
+    with st.expander("Robô: leitura do PDF, envio por e-mail e pasta onde salvar",
+                     expanded=not (o.get("palavras") or o.get("alternativas"))):
+        st.caption("Como o robô reconhece esta obrigação no PDF (acentos e maiúsculas não importam; uma por linha ou "
+                   "separadas por vírgula). A empresa é achada pelo CNPJ e só as obrigações do regime dela contam.")
         c = st.columns(3)
         palavras = c[0].text_area("Precisa ter TODAS", o.get("palavras") or "", key=f"{k}_pal", height=90,
                                   help="Ex.: Documento de Arrecadação do Simples Nacional")
@@ -454,10 +578,9 @@ def _form_obrigacao(esc: str, oid, deptos: list[str], o: dict | None = None) -> 
                                       key=f"{k}_alt", height=90, help="Ex.: códigos de receita 2089, 0220")
         excluir = c[2].text_area("NÃO pode ter (opcional)", o.get("excluir") or "", key=f"{k}_exc", height=90,
                                  help="Ex.: RETIFICADORA")
-        st.markdown("**Envio e onde salvar no PC**")
         c = st.columns([1, 2.4, 1.6])
-        envia = c[0].selectbox("Envia e-mail ao cliente?", [True, False], index=0 if o.get("envia_email", True) else 1,
-                               format_func=lambda b: "Sim" if b else "Não", key=f"{k}_env")
+        envia = c[0].selectbox("Envia e-mail ao cliente?", _SIM_NAO, index=0 if o.get("envia_email", True) else 1,
+                               format_func=_sn, key=f"{k}_env")
         caminho = c[1].text_input("Caminho local (pastas para salvar)", o.get("caminho") or "",
                                   placeholder=go.CAMINHO_PADRAO, key=f"{k}_cam",
                                   help="Dentro da pasta de destino do robô. Variáveis: {empresa} {fantasia} "
@@ -466,41 +589,88 @@ def _form_obrigacao(esc: str, oid, deptos: list[str], o: dict | None = None) -> 
         mini_arq = c[2].text_input("Nome do arquivo salvo", o.get("mininome_arquivo") or "",
                                    placeholder="{mininome} {mes}-{ano}", key=f"{k}_marq",
                                    help="Vazio = mantém o nome original do arquivo.")
-        comentario = st.text_input("Comentário padrão", o.get("comentario_padrao") or "", key=f"{k}_cpad")
-
         teste = st.file_uploader("Testar o layout com um PDF", type=["pdf"], key=f"{k}_teste")
         if teste is not None:
             txt = go.extrair_texto_pdf(teste.getvalue())
             pts = go.pontuar_layout(go.sem_acento(f"{teste.name}\n{txt}"),
                                     {"palavras": palavras, "alternativas": alternativas, "excluir": excluir})
             docs = go.documentos_no_texto(txt)
-            comps = go.competencias_no_texto(txt)
+            achadas = go.competencias_no_texto(txt)
             (st.success if pts else st.warning)(
                 f"{'Bate com o layout' if pts else 'NÃO bate com o layout'} · CNPJ/CPF lidos: "
                 f"{', '.join(go.formatar_cnpj(d) for d in docs) or 'nenhum'} · competências: "
-                f"{', '.join(go.competencia_txt(x) for x in comps) or 'nenhuma'}")
-            with st.expander("Texto lido do PDF"):
-                st.code(txt[:6000] or "(sem texto)")
+                f"{', '.join(go.competencia_txt(x) for x in achadas) or 'nenhuma'}")
+            st.code(txt[:6000] or "(sem texto)")
 
-        b1, b2 = st.columns([1, 4])
-        if b1.button("Salvar", type="primary", key=f"{k}_salvar", use_container_width=True):
-            try:
-                go.salvar_obrigacao(esc, {
-                    "nome": nome.strip(), "mininome": mininome.strip() or None, "departamento": departamento.strip(),
-                    "responsavel": responsavel.strip() or None, "tipo": "O", "prazos": prazos,
-                    "competencia_ref": comp, "nao_util": nao_util, "sabado_util": sabado, "lembrar_dias": lembrar,
-                    "multa": multa, "envia_email": envia, "palavras": palavras.strip() or None,
-                    "alternativas": alternativas.strip() or None, "excluir": excluir.strip() or None,
-                    "caminho": caminho.strip() or None, "mininome_arquivo": mini_arq.strip() or None,
-                    "comentario_padrao": comentario.strip() or None, "ativa": ativa}, oid)
-                st.session_state.pop("go_o_edit", None)
-                _ok("Obrigação salva.")
-                st.rerun()
-            except go.ErroGestao as x:
-                st.error(str(x))
-        if not oid and b2.button("Cancelar", key=f"{k}_canc"):
-            st.session_state.pop("go_o_edit", None)
+    b = st.columns(3)
+    if b[0].button("Salvar", icon=":material/save:", type="primary", key=f"{k}_salvar", use_container_width=True):
+        try:
+            novo = go.salvar_obrigacao(esc, {
+                "nome": (nome or "").strip(), "mininome": (mininome or "").strip() or None,
+                "departamento": (departamento or "").strip() or None,
+                "responsavel": (responsavel or "").strip() or None, "tipo": "O", "prazos": prazos,
+                "competencia_ref": comp, "nao_util": nao_util, "sabado_util": sabado, "lembrar_dias": lembrar,
+                "lembrar_uteis": lembrar_uteis, "tempo_previsto": int(tempo), "exigir_robo": exigir,
+                "alerta_guia": alerta, "multa": multa, "envia_email": envia,
+                "palavras": palavras.strip() or None, "alternativas": alternativas.strip() or None,
+                "excluir": excluir.strip() or None, "caminho": caminho.strip() or None,
+                "mininome_arquivo": mini_arq.strip() or None, "comentario_padrao": comentario.strip() or None,
+                "ativa": ativa}, oid)
+            if not oid:
+                for chave in [c for c in st.session_state if str(c).startswith("go_fo_nova")]:
+                    del st.session_state[chave]
+            st.session_state["go_o_edit"] = novo
+            _ok("Obrigação salva.")
             st.rerun()
+        except go.ErroGestao as x:
+            st.error(str(x))
+    if b[1].button("Nova", icon=":material/add_circle:", key=f"{k}_nova", use_container_width=True):
+        for chave in [c for c in st.session_state if str(c).startswith("go_fo_nova")]:
+            del st.session_state[chave]
+        st.session_state["go_o_edit"] = "nova"
+        st.rerun()
+    if b[2].button("Voltar", icon=":material/undo:", key=f"{k}_voltar", use_container_width=True):
+        st.session_state.pop("go_o_edit", None)
+        st.rerun()
+
+    if oid:
+        _empresas_da_obrigacao(esc, oid)
+
+
+def _empresas_da_obrigacao(esc: str, oid: int) -> None:
+    lista = go.empresas_da_obrigacao(esc, oid)
+    with st.container(border=True):
+        st.markdown(f"**Empresas que precisam entregar essa obrigação [{len(lista)} empresa"
+                    f"{'s' if len(lista) != 1 else ''}]**")
+        st.caption("Vêm do regime da empresa (Cadastro de Empresas › Regime) ou foram adicionadas aqui como avulsas.")
+        if lista:
+            dados = [{"Razão social": e["razao"], "Nome fantasia": e.get("fantasia") or "",
+                      "CNPJ": go.formatar_cnpj(e["cnpj"]),
+                      "Cidade": f"{e.get('cidade') or ''}{' [' + e['uf'] + ']' if e.get('uf') else ''}",
+                      "Regime": e.get("regime") or "", "Origem": "Regime" if e["do_regime"] else "Avulsa"}
+                     for e in lista]
+            ev = st.dataframe(dados, hide_index=True, use_container_width=True, key=f"go_eo_tab_{oid}",
+                              height=min(38 + 35 * len(dados), 360), on_select="rerun",
+                              selection_mode="single-row")
+            sel = _sel(ev, lista)
+            if sel and st.button(f"Tirar {sel['razao']} desta obrigação", icon=":material/delete:",
+                                 key=f"go_eo_tirar_{oid}"):
+                go.vincular_empresa(esc, oid, sel["id"], False)
+                _ok("Empresa tirada desta obrigação.")
+                st.rerun()
+        ja = {e["id"] for e in lista}
+        outras = [e for e in go.listar_empresas(esc) if e["ativa"] and e["id"] not in ja]
+        if outras:
+            a, b = st.columns([4, 1], vertical_alignment="bottom")
+            nova = a.selectbox("Adicionar empresa a essa obrigação", [e["id"] for e in outras], index=None,
+                               placeholder="Escolha a empresa",
+                               format_func=lambda i: next(f"{e['razao']} · {go.formatar_cnpj(e['cnpj'])}"
+                                                          for e in outras if e["id"] == i), key=f"go_eo_add_{oid}")
+            if b.button("Adicionar", icon=":material/add:", key=f"go_eo_addb_{oid}", disabled=nova is None,
+                        use_container_width=True):
+                go.vincular_empresa(esc, oid, nova, True)
+                _ok("Empresa adicionada a esta obrigação.")
+                st.rerun()
 
 
 # ---------------------------------------------------------------- regimes

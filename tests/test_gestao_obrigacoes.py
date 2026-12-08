@@ -104,3 +104,10 @@ def test_ia_resultado_validado():
     # IA escolheu obrigação fora do regime -> não aceita
     ia2 = lambda *a: {"cnpj": ALFA, "obrigacao_id": 11, "competencia": "11/2026", "confianca": "alta", "motivo": "x"}
     assert not go._tentar_ia("k", "", "a.pdf", base, empresas, obs, pend, ia2)["ok"]
+
+
+def test_competencias_novas():
+    assert go.competencia_de("tres_meses_antes", 2026, 2) == date(2025, 11, 1)
+    assert go.competencia_de("mes_seguinte", 2026, 12) == date(2027, 1, 1)
+    assert set(go.COMPETENCIAS) >= {"mes_anterior", "dois_meses_antes", "tres_meses_antes", "ano_anterior",
+                                    "ano_atual", "mesmo_mes", "mes_seguinte"}
