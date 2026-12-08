@@ -242,6 +242,10 @@ ALTER TABLE atendimentos ADD COLUMN IF NOT EXISTS aviso_horario_em TIMESTAMPTZ;
 ALTER TABLE conexoes ADD COLUMN IF NOT EXISTS historico_em TIMESTAMPTZ;
 ALTER TABLE conexoes ADD COLUMN IF NOT EXISTS historico_conversas INTEGER;
 ALTER TABLE conexoes ADD COLUMN IF NOT EXISTS historico_mensagens INTEGER;
+-- 1.20.0: mensagem automática com o protocolo quando a conversa vai direto para a fila
+ALTER TABLE conexoes ADD COLUMN IF NOT EXISTS boas_vindas BOOLEAN NOT NULL DEFAULT TRUE;
+-- 1.20.0: mensagem editada (pela equipe ou pelo cliente)
+ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS editada_em TIMESTAMPTZ;
 -- 1.13.0: nomes como estão salvos na agenda do celular (chegam ao ler o QR Code)
 CREATE TABLE IF NOT EXISTS agenda (
   office TEXT NOT NULL,

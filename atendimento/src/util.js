@@ -97,7 +97,7 @@ export function desembrulhar(m) {
   let atual = m;
   for (let i = 0; i < 4 && atual; i++) {
     const dentro = atual.ephemeralMessage?.message || atual.viewOnceMessage?.message
-      || atual.viewOnceMessageV2?.message || atual.documentWithCaptionMessage?.message;
+      || atual.viewOnceMessageV2?.message || atual.editedMessage?.message || atual.documentWithCaptionMessage?.message;
     if (!dentro || atual.documentWithCaptionMessage) break;
     atual = dentro;
   }

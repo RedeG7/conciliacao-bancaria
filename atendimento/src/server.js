@@ -203,6 +203,10 @@ api.post('/mensagens/:id/encaminhar', r(async (req, res) => {
   const b = req.body || {};
   res.json(await atend.encaminhar(req.office, Number(req.params.id), req.usuario, { numero: b.numero, nome: b.nome, conexaoId: b.conexaoId }));
 }));
+api.put('/mensagens/:id', r(async (req, res) => {
+  res.json(await atend.editarMensagem(req.office, Number(req.params.id), req.usuario, req.body?.texto));
+}));
+
 api.delete('/mensagens/:id', r(async (req, res) => {
   res.json(await atend.apagarMensagem(req.office, Number(req.params.id), req.usuario));
 }));
@@ -472,15 +476,15 @@ gestor.delete('/respostas/:id', r(async (req, res) => {
 gestor.post('/conexoes', r(async (req, res) => {
   const b = req.body || {};
   if (!String(b.nome || '').trim()) throw new Error('Dê um nome para a conexão (ex.: "Fiscal").');
-  const c = await um('INSERT INTO conexoes (office, nome, setor_id, ia_ativa, grupos) VALUES ($1, $2, $3, $4, $5) RETURNING *',
-    [req.office, b.nome.trim(), Number(b.setorId) || null, b.iaAtiva !== false, b.grupos === true]);
+  const c = await um('INSERT INTO conexoes (office, nome, setor_id, ia_ativa, grupos, boas_vindas) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
+    [req.office, b.nome.trim(), Number(b.setorId) || null, b.iaAtiva !== false, b.grupos === true, b.boasVindas !== false]);
   whatsapp.definirGrupos(c.id, c.office, c.grupos);
   res.json(c);
 }));
 gestor.put('/conexoes/:id', r(async (req, res) => {
   const b = req.body || {};
-  const c = await um('UPDATE conexoes SET nome = $3, setor_id = $4, ia_ativa = $5, grupos = $6 WHERE office = $1 AND id = $2 RETURNING *',
-    [req.office, Number(req.params.id), String(b.nome || '').trim(), Number(b.setorId) || null, b.iaAtiva !== false, b.grupos === true]);
+  const c = await um('UPDATE conexoes SET nome = $3, setor_id = $4, ia_ativa = $5, grupos = $6, boas_vindas = $7 WHERE office = $1 AND id = $2 RETURNING *',
+    [req.office, Number(req.params.id), String(b.nome || '').trim(), Number(b.setorId) || null, b.iaAtiva !== false, b.grupos === true, b.boasVindas !== false]);
   if (!c) throw new Error('Conexão não encontrada.');
   whatsapp.definirGrupos(c.id, c.office, c.grupos);
   res.json(c);
@@ -593,6 +597,7 @@ ${hub ? `<a href="${hub}" style="display:inline-block;margin-top:12px;color:#256
 whatsapp.handler = (ev) => atend.receberMensagem(ev).catch((e) => console.error('[atend] erro ao receber mensagem:', e));
 whatsapp.aoMudar = (office, dados) => emitir(office, 'conexao', dados);
 whatsapp.historico = (ev) => importarHistorico(ev).catch((e) => console.error('[historico] erro ao importar:', e));
+whatsapp.editada = (ev) => atend.mensagemEditadaNoWhatsApp(ev).catch((e) => console.error('[atend] mensagem editada:', e));
 whatsapp.apagada = (ev) => atend.mensagemApagadaNoWhatsApp(ev).catch((e) => console.error('[atend] mensagem apagada:', e));
 whatsapp.agenda = (ev) => salvarAgenda(ev).catch((e) => console.error('[agenda] erro ao salvar:', e));
 whatsapp.aoConectar = (c, numero) => q('UPDATE conexoes SET numero = $2 WHERE id = $1', [c.id, numero]).catch(() => {});

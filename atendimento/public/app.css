@@ -540,3 +540,9 @@ h2.secao small { font-size: 12.5px; font-weight: 500; color: var(--text-3); marg
 .bloco-foto { display: flex; align-items: center; gap: 16px; margin-bottom: 14px; }
 .botao-avatar { border: 0; background: none; padding: 0; border-radius: 50%; cursor: pointer; }
 .botao-avatar:hover .avatar, .botao-avatar:focus-visible .avatar { box-shadow: 0 0 0 2px var(--accent); }
+
+/* abas dentro do modal não encolhem quando o conteúdo é longo (1.20.0) */
+.modal .corpo > * { flex-shrink: 0; }
+
+/* mensagem editada (1.20.0) */
+.msg .rod .editada { font-style: italic; margin-right: 4px; }

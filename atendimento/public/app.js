@@ -391,6 +391,7 @@ function conectarEventos() {
   ouvir('atendimento', aoMudarAtendimento);
   ouvir('mensagem', aoChegarMensagem);
   ouvir('mensagem-apagada', aoApagarMensagem);
+  ouvir('mensagem-alterada', aoApagarMensagem);
   ouvir('conexao', aoMudarConexao);
   ouvir('oculto', aoOcultarAtendimento);
   fonte.onopen = () => {
@@ -501,6 +502,7 @@ function abrirMenuMensagem(botao, id) {
   if (m.autor !== 'nota' && !m.apagada_em) itens.push(['responder', 'Responder', 'responder']);
   if (String(m.corpo || '').trim()) itens.push(['copiar', 'Copiar', 'copiar']);
   if (m.autor !== 'nota' && (String(m.corpo || '').trim() || m.midia_url)) itens.push(['encaminhar', 'Encaminhar', 'encaminhar']);
+  if (podeEditar(m)) itens.push(['editar', 'Editar', 'lapis']);
   if (podeApagar(m)) itens.push(['apagar', 'Apagar', 'lixo']);
   if (!itens.length) return;
   const menu = document.createElement('div');
@@ -520,6 +522,7 @@ function abrirMenuMensagem(botao, id) {
 
 async function acaoMensagem(op, m) {
   if (op === 'apagar') return apagarMensagem(m.id);
+  if (op === 'editar') return editarMensagem(m);
   if (op === 'copiar') {
     try { await navigator.clipboard.writeText(m.corpo || ''); toast('Mensagem copiada.'); } catch { toast('Não deu para copiar.', true); }
     return;
@@ -592,6 +595,32 @@ function aoApagarMensagem(m) {
     if (i >= 0) { lista[i] = m; mudou = true; }
   }
   if (mudou) desenharMensagens();
+}
+
+// pode editar: texto (sem arquivo) das suas (o gestor, qualquer uma da equipe); para o cliente, só até 15 minutos
+function podeEditar(m) {
+  if (m.apagada_em || m.autor === 'cliente' || m.midia_url || !String(m.corpo || '').trim()) return false;
+  if (!ehGestor() && m.autor_id !== E.eu.usuario.id) return false;
+  if (m.autor === 'nota') return true;
+  return !!m.wa_id && Date.now() - new Date(m.criado_em).getTime() < 15 * 60 * 1000;
+}
+
+function editarMensagem(m) {
+  modal({
+    titulo: 'Editar mensagem',
+    corpo: `<textarea class="entrada" id="ed-texto" rows="4">${h(m.corpo || '')}</textarea>`
+      + `<small style="color:var(--text-3)">${m.autor === 'nota' ? 'A nota muda para toda a equipe.' : 'O cliente vê a mensagem corrigida, marcada como "Editada". O WhatsApp só deixa editar até 15 minutos depois do envio.'}</small>`,
+    pe: '<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="ed-ok">Salvar</button>',
+    aoAbrir: (el, fechar) => {
+      const t = $('#ed-texto', el);
+      setTimeout(() => { t.focus(); t.setSelectionRange(t.value.length, t.value.length); }, 30);
+      const salvar = async () => {
+        try { aoApagarMensagem(await api(`/mensagens/${m.id}`, { method: 'PUT', body: { texto: t.value } })); fechar(); toast('Mensagem editada.'); } catch (e) { falhou(e); }
+      };
+      $('#ed-ok', el).onclick = salvar;
+      t.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); salvar(); } });
+    },
+  });
 }
 
 // pode apagar: as suas (o gestor, qualquer uma da equipe); para o cliente, só até 2 dias
@@ -932,7 +961,7 @@ function desenharMensagens(rolar = false) {
     const apagada = m.apagada_em ? `<div class="aviso-apagada">🚫 ${m.apagada_por === 'Cliente' ? 'O cliente apagou esta mensagem' : `Mensagem apagada${m.apagada_por ? ` por ${h(m.apagada_por)}` : ''}`}</div>` : '';
     const lixo = podeApagar(m) ? `<button type="button" class="msg-apagar" data-acao="apagar-msg" data-id="${m.id}" title="Apagar mensagem" aria-label="Apagar mensagem">${ic('lixo', 'width="16" height="16"')}</button>` : '';
     const seta = m.apagada_em ? '' : `<button type="button" class="msg-seta" data-acao="menu-msg" data-id="${m.id}" title="Mais opções" aria-label="Mais opções da mensagem">${ic('seta-baixo', 'width="16" height="16"')}</button>`;
-    return `${sep}<div class="msg ${cls}${m.apagada_em ? ' apagada' : ''}" data-mid="${m.id}">${lixo}${seta}${autor ? `<div class="autor">${autor}</div>` : ''}${apagada}${citacao}${m.apagada_em ? `<div class="txt-apagado">${corpoMensagem(m)}</div>` : corpoMensagem(m)}<div class="rod">${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</div></div>`;
+    return `${sep}<div class="msg ${cls}${m.apagada_em ? ' apagada' : ''}" data-mid="${m.id}">${lixo}${seta}${autor ? `<div class="autor">${autor}</div>` : ''}${apagada}${citacao}${m.apagada_em ? `<div class="txt-apagado">${corpoMensagem(m)}</div>` : corpoMensagem(m)}<div class="rod">${m.editada_em && !m.apagada_em ? '<span class="editada">Editada</span> ' : ''}${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</div></div>`;
   }).join('') || '<div class="vazio">Nenhuma mensagem ainda. Escreva a primeira.</div>';
   if (!rolar || perto) el.scrollTop = el.scrollHeight;
   $$('img', el).forEach((img) => img.addEventListener('load', () => { if (!rolar || perto) el.scrollTop = el.scrollHeight; }, { once: true }));
@@ -1819,12 +1848,14 @@ function editarConexao(x = null) {
     corpo: `<label class="campo"><span>Nome</span><input class="entrada" id="x-nome" value="${h(x?.nome || '')}" placeholder="Ex.: Fiscal, Departamento Pessoal, Geral"></label>
       <label class="campo"><span>Setor padrão</span><select class="entrada" id="x-setor"><option value="">Nenhum - a IA faz a triagem</option>${E.setores.map((s) => `<option value="${s.id}" ${s.id === x?.setor_id ? 'selected' : ''}>${h(s.nome)}</option>`).join('')}</select><small>As conversas deste número começam neste setor.</small></label>
       <label class="linha-chave" style="border:0;padding:4px 0"><span class="chave"><input type="checkbox" id="x-ia" ${x ? (x.ia_ativa ? 'checked' : '') : 'checked'}><span></span></span><span class="txt"><b>Assistente de IA nesta conexão</b><p>Desligado, as conversas vão direto para a fila.</p></span></label>
+      <label class="linha-chave" style="border:0;padding:4px 0" id="x-bv-linha" ${x ? (x.ia_ativa ? 'hidden' : '') : 'hidden'}><span class="chave"><input type="checkbox" id="x-bv" ${x?.boas_vindas === false ? '' : 'checked'}><span></span></span><span class="txt"><b>Enviar mensagem automática com o protocolo</b><p>Quando o cliente chama, recebe "Recebemos sua mensagem... Seu protocolo é...". Desligado, o cliente não recebe nada até o atendente responder. O texto fica em Ajustes › Mensagens automáticas.</p></span></label>
       <label class="linha-chave" style="border:0;padding:4px 0"><span class="chave"><input type="checkbox" id="x-grupos" ${x?.grupos ? 'checked' : ''}><span></span></span><span class="txt"><b>Receber mensagens de grupos</b><p>As conversas dos grupos em que este número participa entram na fila e podem ser respondidas por aqui. A assistente de IA não participa dos grupos.</p></span></label>`,
     pe: `${x ? '<button class="btn perigo" id="x-del" style="margin-right:auto">Excluir</button>' : ''}<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="x-ok">${x ? 'Salvar' : 'Criar e conectar'}</button>`,
     aoAbrir: (el, fechar) => {
+      $('#x-ia', el).addEventListener('change', (e) => { $('#x-bv-linha', el).hidden = e.target.checked; });
       $('#x-ok', el).onclick = async () => {
         try {
-          const body = { nome: $('#x-nome', el).value, setorId: $('#x-setor', el).value, iaAtiva: $('#x-ia', el).checked, grupos: $('#x-grupos', el).checked };
+          const body = { nome: $('#x-nome', el).value, setorId: $('#x-setor', el).value, iaAtiva: $('#x-ia', el).checked, grupos: $('#x-grupos', el).checked, boasVindas: $('#x-bv', el).checked };
           const r = await api(x ? `/conexoes/${x.id}` : '/conexoes', { method: x ? 'PUT' : 'POST', body });
           fechar();
           if (!x) await api(`/conexoes/${r.id}/conectar`, { method: 'POST' });

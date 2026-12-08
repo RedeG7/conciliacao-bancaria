@@ -1,8 +1,18 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.19.3';
+export const VERSAO = '1.20.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.20.0',
+    data: '2026-12-08',
+    itens: [
+      'Editar mensagem: na setinha da mensagem, "Editar" corrige o texto que você enviou. O cliente vê a mensagem corrigida, marcada como Editada (o WhatsApp só deixa até 15 minutos depois do envio). Nota interna pode ser editada a qualquer hora',
+      'Quando o cliente edita uma mensagem no WhatsApp, o texto novo aparece na conversa, marcado como Editada',
+      'Conexão sem a assistente de IA: nova opção "Enviar mensagem automática com o protocolo". Desligada, o cliente não recebe a mensagem "Recebemos sua mensagem... Seu protocolo é..." quando chama',
+      'Correção: a aba Permissões do cadastro da equipe sumia quando o escritório tinha mais de uma conexão',
+    ],
+  },
   {
     versao: '1.19.3',
     data: '2026-12-08',

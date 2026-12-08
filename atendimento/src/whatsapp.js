@@ -229,6 +229,12 @@ class Conexao {
         await this.g.apagada?.({ conexaoId: this.id, office: this.office, waId: conteudo.protocolMessage.key.id, deMim: !!msg.key.fromMe });
         continue;
       }
+      // mensagem editada no WhatsApp: tipo 14 (MESSAGE_EDIT) com o id da original e o texto novo
+      if (conteudo.protocolMessage && Number(conteudo.protocolMessage.type) === 14 && conteudo.protocolMessage.key?.id) {
+        const novo = textoDaMensagem(desembrulhar(conteudo.protocolMessage.editedMessage || {}));
+        if (novo != null) await this.g.editada?.({ conexaoId: this.id, office: this.office, waId: conteudo.protocolMessage.key.id, texto: novo });
+        continue;
+      }
       if (conteudo.protocolMessage || conteudo.reactionMessage || conteudo.senderKeyDistributionMessage && !textoDaMensagem(conteudo)) continue;
       let texto = textoDaMensagem(conteudo);
       const deMim = !!msg.key.fromMe;
@@ -396,6 +402,13 @@ class Conexao {
     return jidDaChave(candidatosNumero(digitos)[0]);
   }
 
+  // editar uma mensagem de texto que esta conexão enviou
+  async editar(chave, waId, texto) {
+    if (!this.socket || this.status !== 'conectado') throw new Error('Esta conexão de WhatsApp não está conectada.');
+    const jid = chave.endsWith('@g.us') ? chave : await this.jidParaEnvio(chave);
+    await this.socket.sendMessage(jid, { text: texto, edit: { remoteJid: jid, fromMe: true, id: waId } });
+  }
+
   // apagar para todos uma mensagem que esta conexão enviou
   async apagar(chave, waId) {
     if (!this.socket || this.status !== 'conectado') throw new Error('Esta conexão de WhatsApp não está conectada.');
@@ -475,6 +488,12 @@ class Gerenciador {
         c.iniciar();
       }
     }
+  }
+
+  async editar(id, chave, waId, texto) {
+    const c = this.conexoes.get(Number(id));
+    if (!c) throw new Error('Conexão de WhatsApp não encontrada ou desconectada.');
+    return c.editar(chave, waId, texto);
   }
 
   async apagar(id, chave, waId) {

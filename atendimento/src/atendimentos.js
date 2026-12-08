@@ -225,7 +225,7 @@ export async function receberMensagem(ev) {
   } else if (novo) {
     // sem IA: confirma o recebimento com o protocolo (fora do horário, o aviso já traz o protocolo)
     if (fora) await avisarHorario(a, cfg, horario).catch(() => {});
-    else await enviarAoCliente(a, preencher(cfg.msg_sem_ia, valoresMensagem(a))).catch(() => {});
+    else if (conexao.boas_vindas !== false) await enviarAoCliente(a, preencher(cfg.msg_sem_ia, valoresMensagem(a))).catch(() => {});
     await avisarEquipe(a, cfg, 'Novo atendimento na fila').catch(() => {});
   } else if (fora) {
     await avisarHorario(a, cfg, horario).catch(() => {});
@@ -492,6 +492,50 @@ export async function mensagemApagadaNoWhatsApp({ conexaoId, office, waId, deMim
   const m = await um('SELECT * FROM mensagens WHERE conexao_id = $1 AND wa_id = $2 AND apagada_em IS NULL', [conexaoId, waId]);
   if (!m) return;
   await marcarApagada(office, m, deMim ? 'Pelo celular' : 'Cliente');
+}
+
+// Editar mensagem: no WhatsApp do cliente só até 15 minutos depois do envio (regra do WhatsApp);
+// nota interna, a qualquer hora. Mídia não se edita.
+export const PRAZO_EDITAR_MS = 15 * 60 * 1000;
+export async function editarMensagem(office, msgId, usuario, texto) {
+  texto = String(texto || '').trim();
+  if (!texto) throw new Error('Escreva a mensagem.');
+  const m = await um('SELECT * FROM mensagens WHERE office = $1 AND id = $2', [office, msgId]);
+  if (!m) throw new Error('Mensagem não encontrada.');
+  if (m.apagada_em) throw new Error('Esta mensagem foi apagada.');
+  if (m.autor === 'cliente') throw new Error('Mensagem do cliente não pode ser editada.');
+  if (m.midia_url) throw new Error('Arquivo, foto e áudio não podem ser editados.');
+  const gestor = usuario.papel === 'gestor';
+  if (!gestor && m.autor_id !== usuario.id) throw new Error('Você só pode editar as suas mensagens. O gestor pode editar qualquer uma.');
+  if (texto === m.corpo) return m;
+  const a = await buscarAtendimento(office, m.atendimento_id);
+  if (!a) throw new Error('Atendimento não encontrado.');
+  if (!gestor) travar(a, usuario);
+  if (m.autor !== 'nota') {
+    if (!m.wa_id) throw new Error('Esta mensagem não chegou ao WhatsApp do cliente.');
+    if (Date.now() - new Date(m.criado_em).getTime() > PRAZO_EDITAR_MS) throw new Error('O WhatsApp só deixa editar até 15 minutos depois do envio.');
+    // mantém a assinatura ("*Nome:*") como foi enviada
+    const assinado = m.autor === 'atendente' ? await assinatura(office, { nome: m.autor_nome }) : '';
+    await whatsapp.editar(a.conexao_id, a.telefone, m.wa_id, assinado ? `${assinado}\n${texto}` : texto);
+  }
+  return marcarEditada(office, m, texto);
+}
+
+async function marcarEditada(office, m, texto) {
+  const b = await um('UPDATE mensagens SET corpo = $2, editada_em = NOW() WHERE id = $1 RETURNING *', [m.id, texto]);
+  const dono = await um('SELECT id, setor_id, atendente_id, status, grupo, conexao_id FROM atendimentos WHERE id = $1', [b.atendimento_id]);
+  emitir(office, 'mensagem-alterada', b, dono);
+  return b;
+}
+
+// Editada no WhatsApp: pelo cliente, ou pelo celular da conexão
+export async function mensagemEditadaNoWhatsApp({ conexaoId, office, waId, texto }) {
+  const m = await um('SELECT * FROM mensagens WHERE conexao_id = $1 AND wa_id = $2 AND apagada_em IS NULL', [conexaoId, waId]);
+  if (!m) return;
+  // a assinatura volta junto quando a edição foi feita no celular: tira para guardar só o texto
+  const limpo = m.autor === 'atendente' ? String(texto).replace(/^\*[^*\n]+:\*\n/, '') : String(texto);
+  if (limpo === m.corpo) return;
+  await marcarEditada(office, m, limpo);
 }
 
 export async function nota(office, id, usuario, texto) {
