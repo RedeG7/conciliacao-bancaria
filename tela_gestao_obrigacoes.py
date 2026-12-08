@@ -410,7 +410,7 @@ def _tela_empresa(esc: str, empresa_id) -> None:
         cnpj = c[0].text_input("CNPJ / CPF", key=f"{k}_cnpj", placeholder="00.000.000/0000-00")
         c[1].button("", icon=":material/search:", key=f"{k}_buscar", help="Pesquisar o CNPJ na Receita e preencher",
                     on_click=_buscar_cnpj, args=(k, regimes), use_container_width=True)
-        rids = [0] + [r["id"] for r in regimes]  # 0 = indefinido
+        rids = [0] + [r["id"] for r in regimes if r.get("ativo", True) or r["id"] == e.get("regime_id")]
         if st.session_state.get(f"{k}_reg") not in rids:
             st.session_state[f"{k}_reg"] = 0
         regime_id = c[2].selectbox("Regime tributário", rids, key=f"{k}_reg",
@@ -831,37 +831,148 @@ def _empresas_da_obrigacao(esc: str, oid: int) -> None:
 # ---------------------------------------------------------------- regimes
 
 def _regimes(esc: str, usuario: str, pode_configurar: bool) -> None:
+    edit = st.session_state.get("go_r_edit")
+    if edit:
+        _tela_regime(esc, None if edit == "novo" else int(edit))
+        return
     regimes = go.listar_regimes(esc)
+    f1, f2, f3 = st.columns([2.6, 1, 1.2])
+    busca = go.sem_acento(f1.text_input("Filtrar pelo nome", key="go_r_busca"))
+    situ = f2.selectbox("Situação", ["Ativos", "Inativos", "Todos"], key="go_r_sit")
+    f3.markdown("<div style='height:1.75rem'></div>", unsafe_allow_html=True)
+    if f3.button("Novo regime", icon=":material/add_circle:", type="primary", use_container_width=True,
+                 key="go_r_novo_b"):
+        _limpar_prefixo("go_fr_novo_")
+        st.session_state["go_r_edit"] = "novo"
+        st.rerun()
     if not regimes:
         st.info("Nenhum regime cadastrado.")
         if st.button("Criar os regimes padrão (Simples, Presumido, Real, MEI...)", key="go_r_padrao"):
             go.criar_regimes_padrao(esc)
             st.rerun()
         return
-    st.caption("Cada regime tem a sua lista de obrigações. A empresa recebe as obrigações do regime dela "
-               "(no cadastro da empresa dá para desligar alguma ou acrescentar avulsas).")
-    st.dataframe([{"Regime": r["nome"], "Obrigações": r["qtd_obrigacoes"], "Empresas": r["qtd_empresas"]}
-                  for r in regimes], hide_index=True, use_container_width=True)
-    c1, c2 = st.columns([2, 1])
-    rid = c1.selectbox("Configurar o regime", [r["id"] for r in regimes],
-                       format_func=lambda i: next(r["nome"] for r in regimes if r["id"] == i), key="go_r_sel")
-    with c2.popover("Novo regime"):
-        novo = st.text_input("Nome do regime", key="go_r_novo")
-        if st.button("Criar", key="go_r_criar") and novo.strip():
-            from gestao_obrigacoes import auth
-            with auth.conectar() as conn:
-                go.garantir_regime(conn, esc, novo)
-                conn.commit()
-            st.rerun()
-    todas = go.listar_obrigacoes(esc, so_ativas=True)
-    atuais = set(go.obrigacoes_do_regime(esc, rid))
-    nomes = {o["id"]: f"{o['nome']} [{o.get('departamento') or '-'}]" for o in todas}
-    escolhidas = st.multiselect("Obrigações do regime", list(nomes), default=[i for i in nomes if i in atuais],
-                                format_func=nomes.get, key=f"go_r_obs_{rid}")
-    if st.button("Salvar obrigações do regime", type="primary", key="go_r_salvar"):
-        go.salvar_regime_obrigacoes(esc, rid, escolhidas)
-        _ok("Regime salvo.")
+    vis = [r for r in regimes if (not busca or busca in go.sem_acento(r["nome"]))
+           and (situ == "Todos" or bool(r.get("ativo", True)) == (situ == "Ativos"))]
+    st.caption(f"{len(vis)} registro(s) · clique no regime para ver as obrigações dele por departamento. A empresa "
+               "recebe as obrigações do regime dela.")
+    pesos = [4, 1.2, 1.2, 0.8]
+    st.markdown("<style>[class*='st-key-go_r_abrir_'] button p{color:#4aa3df;font-weight:600;text-align:left}"
+                "[class*='st-key-go_r_abrir_'] button{padding:0;min-height:0;justify-content:flex-start}"
+                "[class*='st-key-go_r_lin_']{border-top:1px solid rgba(128,128,128,.25);padding-top:.4rem}</style>",
+                unsafe_allow_html=True)
+    with st.container(border=True):
+        h = st.columns(pesos)
+        for col, t in zip(h, ["**Regime tributário**", "**Obrigações**", "**Empresas**", "**Ativo?**"]):
+            col.markdown(t)
+        for r in vis:
+            c = st.container(key=f"go_r_lin_{r['id']}").columns(pesos, vertical_alignment="center")
+            if c[0].button(r["nome"], key=f"go_r_abrir_{r['id']}", type="tertiary"):
+                st.session_state["go_r_edit"] = r["id"]
+                st.rerun()
+            c[1].markdown(str(r["qtd_obrigacoes"]))
+            c[2].markdown(str(r["qtd_empresas"]))
+            c[3].markdown(_sn(r.get("ativo", True)))
+        if not vis:
+            st.caption("Nenhum regime com esse filtro.")
+
+
+def _limpar_prefixo(prefixo: str) -> None:
+    for chave in [c for c in st.session_state if str(c).startswith(prefixo)]:
+        del st.session_state[chave]
+
+
+def _tempo_regime(esc: str, rid: int, oid: int, chave: str) -> None:
+    v = st.session_state.get(chave)
+    go.tempo_no_regime(esc, rid, oid, int(v) if v is not None else None)
+
+
+def _tela_regime(esc: str, rid) -> None:
+    regimes = go.listar_regimes(esc)
+    r = next((x for x in regimes if x["id"] == rid), None) if rid else {"nome": "", "ativo": True}
+    if rid and not r:
+        st.session_state.pop("go_r_edit", None)
         st.rerun()
+    k = f"go_fr_{rid or 'novo'}"
+    t1, t2 = st.columns([5, 1])
+    t1.caption("Regimes tributários › Cadastro de regime tributário")
+    if t2.button("Voltar", icon=":material/undo:", key=f"{k}_voltar_top", use_container_width=True):
+        st.session_state.pop("go_r_edit", None)
+        st.rerun()
+    with st.container(border=True):
+        c = st.columns([3, 1, 1, 1, 1], vertical_alignment="bottom")
+        nome = c[0].text_input("Nome do regime", r.get("nome") or "", key=f"{k}_nome")
+        ativo = c[1].selectbox("Ativo?", [True, False], index=0 if r.get("ativo", True) else 1, format_func=_sn,
+                               key=f"{k}_ativo")
+        if c[2].button("Salvar", icon=":material/save:", type="primary", key=f"{k}_salvar", use_container_width=True):
+            try:
+                novo = go.salvar_regime(esc, nome, ativo, rid)
+                _limpar_prefixo(f"{k}_")
+                st.session_state["go_r_edit"] = novo
+                _ok("Regime salvo." if rid else "Regime criado. Agora adicione as obrigações dele.")
+                st.rerun()
+            except go.ErroGestao as x:
+                st.error(str(x))
+        if c[3].button("Novo", icon=":material/add_circle:", key=f"{k}_novo", use_container_width=True):
+            _limpar_prefixo("go_fr_novo_")
+            st.session_state["go_r_edit"] = "novo"
+            st.rerun()
+        if c[4].button("Voltar", icon=":material/undo:", key=f"{k}_voltar", use_container_width=True):
+            st.session_state.pop("go_r_edit", None)
+            st.rerun()
+    if not rid:
+        st.caption("Salve o regime para depois adicionar as obrigações dele.")
+        return
+
+    lista = go.obrigacoes_regime_detalhe(esc, rid)
+    with st.container(border=True):
+        st.markdown("**Obrigações que devem ser entregues nesse regime** — :violet[as empresas desse regime recebem "
+                    "estas obrigações automaticamente (no cadastro da empresa dá para desligar alguma).]")
+        ja = {x["id"] for x in lista}
+        opcoes = [o for o in go.listar_obrigacoes(esc, so_ativas=True) if o["id"] not in ja]
+        a, b = st.columns([5, 1], vertical_alignment="bottom")
+        nova = a.selectbox("Adicionar obrigação", [o["id"] for o in opcoes], index=None, placeholder="Selecione...",
+                           label_visibility="collapsed",
+                           format_func=lambda i: next(f"{o['nome']} [{o.get('departamento') or 'sem departamento'}]"
+                                                      for o in opcoes if o["id"] == i), key=f"{k}_add")
+        if b.button("Adicionar", icon=":material/add_circle:", type="primary", key=f"{k}_addb", disabled=nova is None,
+                    use_container_width=True):
+            go.vincular_regime(esc, rid, nova, True)
+            _ok("Obrigação adicionada ao regime.")
+            st.rerun()
+        if not lista:
+            st.caption("Nenhuma obrigação neste regime ainda.")
+        grupos: dict[str, list[dict]] = {}
+        for x in lista:
+            grupos.setdefault(x.get("departamento") or "Sem departamento", []).append(x)
+        for depto, itens in grupos.items():
+            with st.expander(f"**{depto}** · {len(itens)} obrigação(ões)"):
+                h = st.columns([4, 1.4, 1.2])
+                h[1].caption("Tempo previsto (min)")
+                for x in itens:
+                    c = st.columns([4, 1.4, 1.2], vertical_alignment="center")
+                    c[0].button(x["nome"] + ("" if x["ativa"] else "  (inativa)"), key=f"{k}_ab_{x['id']}",
+                                type="tertiary", on_click=_abrir_obrigacao, args=(x["id"],),
+                                help="Abrir a configuração da obrigação")
+                    chave = f"{k}_tempo_{x['id']}"
+                    st.session_state[chave] = int(x["tempo"] or 0)
+                    c[1].number_input("Tempo previsto (min)", 0, 10000, step=5, key=chave,
+                                      label_visibility="collapsed", on_change=_tempo_regime,
+                                      args=(esc, rid, x["id"], chave))
+                    if c[2].button("Remover", icon=":material/delete:", key=f"{k}_rm_{x['id']}",
+                                   use_container_width=True):
+                        go.vincular_regime(esc, rid, x["id"], False)
+                        _ok(f"{x['nome']} saiu deste regime.")
+                        st.rerun()
+
+    empresas = [e for e in go.listar_empresas(esc) if e.get("regime_id") == rid]
+    with st.expander(f"Empresas que estão nesse regime [{len(empresas)} empresa{'s' if len(empresas) != 1 else ''}]"):
+        if empresas:
+            st.dataframe([{"Código": e.get("codigo") or "", "Razão social": e["razao"],
+                           "Nome fantasia": e.get("fantasia") or "", "CNPJ": go.formatar_cnpj(e["cnpj"]),
+                           "Ativa": _sn(e["ativa"])} for e in empresas],
+                         hide_index=True, use_container_width=True, height=min(38 + 35 * len(empresas), 420))
+        else:
+            st.caption("Nenhuma empresa neste regime.")
 
 
 # ---------------------------------------------------------------- robô e e-mail

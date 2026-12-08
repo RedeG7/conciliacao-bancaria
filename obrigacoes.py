@@ -61,8 +61,16 @@ log = logging.getLogger(__name__)
 
 # Versão do app, mostrada na tela. A cada atualização: suba VERSAO e
 # acrescente a entrada no topo de NOVIDADES (o teste confere que batem).
-VERSAO = "1.17"
+VERSAO = "1.18"
 NOVIDADES = [
+    ("1.18", "08/12/2026", [
+        "Regimes no jeito do Acessórias: lista com quantas obrigações e empresas cada regime tem e se está "
+        "ativo; clicar no regime abre o cadastro dele.",
+        "No cadastro do regime: nome, ativo, Salvar/Novo/Voltar; as obrigações do regime agrupadas por "
+        "departamento (abre e fecha), com tempo previsto de cada uma no regime e Remover; Adicionar para "
+        "incluir outra; e as empresas que estão no regime.",
+        "Regime inativo não aparece para escolher no cadastro de novas empresas.",
+    ]),
     ("1.17", "08/12/2026", [
         "Menu lateral: os grupos Controle de Obrigações e Gestão de Obrigações minimizam e aumentam ao "
         "clicar no título.",

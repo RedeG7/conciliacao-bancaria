@@ -482,12 +482,14 @@ def garantir_schema() -> None:
         for col in ("tempo_previsto INTEGER NOT NULL DEFAULT 0", "lembrar_uteis BOOLEAN NOT NULL DEFAULT FALSE",
                     "exigir_robo BOOLEAN NOT NULL DEFAULT FALSE", "alerta_guia BOOLEAN NOT NULL DEFAULT TRUE"):
             conn.execute(f"ALTER TABLE obg_obrigacoes ADD COLUMN IF NOT EXISTS {col}")
+        conn.execute("ALTER TABLE obg_regimes ADD COLUMN IF NOT EXISTS ativo BOOLEAN NOT NULL DEFAULT TRUE")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS obg_regime_obrigacoes (
                 regime_id BIGINT NOT NULL REFERENCES obg_regimes(id) ON DELETE CASCADE,
                 obrigacao_id BIGINT NOT NULL REFERENCES obg_obrigacoes(id) ON DELETE CASCADE,
                 PRIMARY KEY (regime_id, obrigacao_id)
             )""")
+        conn.execute("ALTER TABLE obg_regime_obrigacoes ADD COLUMN IF NOT EXISTS tempo_previsto INTEGER")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS obg_empresas (
                 id BIGSERIAL PRIMARY KEY,
@@ -723,6 +725,63 @@ def criar_regimes_padrao(esc: str) -> None:
         conn.commit()
 
 
+def salvar_regime(esc: str, nome: str, ativo: bool = True, regime_id: Optional[int] = None) -> int:
+    nome = (nome or "").strip()
+    if not nome:
+        raise ErroGestao("Informe o nome do regime")
+    with auth.conectar() as conn:
+        try:
+            if regime_id:
+                linha = conn.execute("UPDATE obg_regimes SET nome = %s, ativo = %s WHERE id = %s AND escritorio_id = %s "
+                                     "RETURNING id", (nome, bool(ativo), regime_id, esc)).fetchone()
+            else:
+                linha = conn.execute("INSERT INTO obg_regimes (escritorio_id, nome, ativo) VALUES (%s,%s,%s) RETURNING id",
+                                     (esc, nome, bool(ativo))).fetchone()
+        except Exception as e:  # noqa: BLE001
+            if "unique" in str(e).lower():
+                raise ErroGestao("Já existe um regime com esse nome") from None
+            raise
+        if not linha:
+            raise ErroGestao("Regime não encontrado")
+        conn.commit()
+    return linha["id"]
+
+
+def obrigacoes_regime_detalhe(esc: str, regime_id: int) -> list[dict]:
+    """Obrigações do regime com departamento e tempo previsto (o do regime ou o da obrigação)."""
+    with auth.conectar() as conn:
+        return [dict(r) for r in conn.execute("""
+            SELECT o.id, o.nome, o.departamento, o.ativa, x.tempo_previsto AS tempo_regime,
+                   COALESCE(x.tempo_previsto, o.tempo_previsto, 0) AS tempo
+              FROM obg_regime_obrigacoes x JOIN obg_obrigacoes o ON o.id = x.obrigacao_id
+              JOIN obg_regimes r ON r.id = x.regime_id
+             WHERE x.regime_id = %s AND r.escritorio_id = %s
+             ORDER BY o.departamento NULLS LAST, o.nome""", (regime_id, esc)).fetchall()]
+
+
+def vincular_regime(esc: str, regime_id: int, obrigacao_id: int, incluir: bool) -> None:
+    with auth.conectar() as conn:
+        if not conn.execute("SELECT 1 FROM obg_regimes WHERE id = %s AND escritorio_id = %s",
+                            (regime_id, esc)).fetchone():
+            raise ErroGestao("Regime não encontrado")
+        if incluir:
+            conn.execute("""INSERT INTO obg_regime_obrigacoes (regime_id, obrigacao_id)
+                            SELECT %s, id FROM obg_obrigacoes WHERE id = %s AND escritorio_id = %s
+                            ON CONFLICT DO NOTHING""", (regime_id, obrigacao_id, esc))
+        else:
+            conn.execute("DELETE FROM obg_regime_obrigacoes WHERE regime_id = %s AND obrigacao_id = %s",
+                         (regime_id, obrigacao_id))
+        conn.commit()
+
+
+def tempo_no_regime(esc: str, regime_id: int, obrigacao_id: int, minutos: Optional[int]) -> None:
+    with auth.conectar() as conn:
+        conn.execute("""UPDATE obg_regime_obrigacoes x SET tempo_previsto = %s FROM obg_regimes r
+                         WHERE r.id = x.regime_id AND r.escritorio_id = %s AND x.regime_id = %s
+                           AND x.obrigacao_id = %s""", (minutos, esc, regime_id, obrigacao_id))
+        conn.commit()
+
+
 def obrigacoes_do_regime(esc: str, regime_id: int) -> list[int]:
     with auth.conectar() as conn:
         return [r["obrigacao_id"] for r in conn.execute(
@@ -944,7 +1003,10 @@ def obrigacoes_cadastro_empresa(esc: str, empresa_id: int, hoje: date) -> list[d
             ), ajuste AS (
                 SELECT obrigacao_id, incluir FROM obg_empresa_obrigacoes WHERE empresa_id = %(e)s
             )
-            SELECT o.id, o.nome, o.mininome, o.departamento, o.responsavel, o.tempo_previsto, o.ativa AS obrig_ativa,
+            SELECT o.id, o.nome, o.mininome, o.departamento, o.responsavel, o.ativa AS obrig_ativa,
+                   COALESCE((SELECT x.tempo_previsto FROM obg_regime_obrigacoes x JOIN obg_empresas e
+                              ON e.regime_id = x.regime_id WHERE e.id = %(e)s AND x.obrigacao_id = o.id),
+                            o.tempo_previsto) AS tempo_previsto,
                    (o.id IN (SELECT obrigacao_id FROM regime)) AS do_regime,
                    COALESCE((SELECT incluir FROM ajuste a WHERE a.obrigacao_id = o.id), TRUE) AS ativa
               FROM obg_obrigacoes o
