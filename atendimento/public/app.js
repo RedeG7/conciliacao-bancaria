@@ -288,7 +288,7 @@ function montarLayout() {
     ['atendimentos', 'chat', 'Atender'],
     ...(pode('painel') ? [['painel', 'painel', 'Painel']] : []),
     ...(pode('contatos') ? [['contatos', 'contatos', 'Contatos']] : []),
-    ...(pode('envio_lote') ? [['lotes', 'lote', 'Lotes']] : []),
+    ...(pode('envio_lote') ? [['lotes', 'lote', 'Envio']] : []),
     ...(pode('relatorios') ? [['relatorios', 'relatorios', 'Relatórios']] : []),
     ...(ehGestor() || pode('conexoes') ? [['config', 'config', 'Ajustes']] : []),
   ];

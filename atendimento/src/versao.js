@@ -1,8 +1,15 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.19.0';
+export const VERSAO = '1.19.1';
 
 export const NOVIDADES = [
+  {
+    versao: '1.19.1',
+    data: '2026-12-08',
+    itens: [
+      'O menu "Lotes" passou a se chamar "Envio"',
+    ],
+  },
   {
     versao: '1.19.0',
     data: '2026-12-07',
