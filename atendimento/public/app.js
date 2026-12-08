@@ -481,6 +481,17 @@ function aoChegarMensagem(m) {
     if (m.autor === 'cliente' && document.hasFocus()) api(`/atendimentos/${m.atendimento_id}/lido`, { method: 'POST' }).catch(() => {});
   }
   if (m.autor === 'cliente') avisarNova(m);
+  // a conversa sobe na lista assim que chega ou sai mensagem
+  if (m.autor === 'nota') return;
+  let mudou = false;
+  for (const item of [...(E.lista || []), ...(E.abertos || [])].filter((x) => x.id === m.atendimento_id)) {
+    if (new Date(m.criado_em) <= new Date(item.ultima_mensagem_em || 0)) continue;
+    item.ultima_mensagem_em = m.criado_em;
+    item.ultima_mensagem = m.corpo;
+    item.ultima_midia = m.midia_tipo;
+    mudou = true;
+  }
+  if (mudou) desenharLista();
 }
 
 const msgDoDetalhe = (id) => [...(E.detalhe?.mensagens || []), ...(E.detalhe?.historico || [])].find((x) => x.id === id);
@@ -783,7 +794,8 @@ function desenharLista() {
     if (E.busca.trim()) { E.busca = ''; $('#busca').value = ''; carregarLista(); } // trocar de aba limpa a busca
     else if (tipoLista() !== E.tipoCarregado) carregarLista(); else desenharLista();
   });
-  const itens = filtrar(E.lista).sort((x, y) => (x.status === 'fila' && y.status === 'fila'
+  // fila: quem chegou primeiro em cima; grupos e o resto: última mensagem em cima
+  const itens = filtrar(E.lista).sort((x, y) => (x.status === 'fila' && y.status === 'fila' && !x.grupo && !y.grupo
     ? new Date(x.fila_em || x.criado_em) - new Date(y.fila_em || y.criado_em)
     : new Date(y.ultima_mensagem_em) - new Date(x.ultima_mensagem_em)));
   if (!itens.length) {

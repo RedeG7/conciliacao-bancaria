@@ -1,8 +1,16 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.20.0';
+export const VERSAO = '1.20.1';
 
 export const NOVIDADES = [
+  {
+    versao: '1.20.1',
+    data: '2026-12-08',
+    itens: [
+      'Grupos: o grupo com mensagem mais recente sobe para o topo da lista, como no WhatsApp (antes ficava na ordem em que o grupo chegou). Na Fila continua quem chegou primeiro em cima',
+      'A conversa sobe na lista na hora em que chega ou sai uma mensagem',
+    ],
+  },
   {
     versao: '1.20.0',
     data: '2026-12-08',
