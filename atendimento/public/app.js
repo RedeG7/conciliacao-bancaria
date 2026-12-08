@@ -890,7 +890,9 @@ function corpoMensagem(m) {
         + '</div>';
     }).join('');
   }
-  return midia + h(m.corpo).replace(/\*([^*\n]+)\*/g, '<b>$1</b>');
+  // com o arquivo na tela, o rótulo [Documento]/[Vídeo] sobra: fica só o nome e a legenda
+  const texto = m.midia_url ? String(m.corpo || '').replace(/^\[(Documento|Vídeo)\]\s*/, '') : m.corpo;
+  return midia + h(texto).replace(/\*([^*\n]+)\*/g, '<b>$1</b>');
 }
 
 function desenharMensagens(rolar = false) {
