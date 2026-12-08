@@ -21,6 +21,7 @@ Remove-Item -Force (Join-Path $PSScriptRoot "dist\obrigacoes_agente.exe") -Error
     --specpath "$PSScriptRoot" `
     --paths "$PSScriptRoot" `
     --add-data "$versaoPath;." `
+    --add-data "$iconePath;." `
     --hidden-import obrigacoes_agente `
     "$PSScriptRoot\gui_obrigacoes.py"
 

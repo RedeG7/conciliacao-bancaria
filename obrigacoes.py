@@ -61,8 +61,13 @@ log = logging.getLogger(__name__)
 
 # Versão do app, mostrada na tela. A cada atualização: suba VERSAO e
 # acrescente a entrada no topo de NOVIDADES (o teste confere que batem).
-VERSAO = "1.20"
+VERSAO = "1.21"
 NOVIDADES = [
+    ("1.21", "08/12/2026", [
+        "Agente de Obrigações (programa do PC) 1.1: abre com uma tela de login (usuário e senha do Hub, "
+        "Lembrar minha senha, Conectar/Cancelar), como o e-Contínuo do Acessórias. A senha lembrada fica "
+        "cifrada pelo Windows. Na janela do agente: 'Trocar usuário'. Os agentes instalados se atualizam sozinhos.",
+    ]),
     ("1.20", "08/12/2026", [
         "Cadastro de Empresas: clicar no nome da empresa abre o cadastro (antes só abria marcando a caixinha "
         "da linha). Lista com 15 por página, como em Obrigações.",
