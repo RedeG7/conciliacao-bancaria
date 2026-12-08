@@ -12,6 +12,7 @@ import streamlit as st
 
 import auth
 import obrigacoes as ob
+import tela_gestao_obrigacoes as tgo
 
 _MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro",
           "outubro", "novembro", "dezembro"]
@@ -139,6 +140,10 @@ def render(cabecalho: Callable, pode_configurar: bool, eh_global: bool = False) 
 
     secoes = [s for s in _SECOES if pode_configurar or s[0] != "Integração"]
     secao = st.session_state.get("ob_secao", "Dashboard")
+    if secao in tgo.NOMES:  # Gestão de Obrigações do próprio Hub
+        st.markdown(f"### {secao}")
+        tgo.render(secao, esc, usuario, pode_configurar)
+        return
     if secao not in [s[0] for s in secoes]:
         secao = "Dashboard"
     if not cfg["ultima_sinc_ok"] and not rodando and secao != "Integração":
@@ -243,6 +248,12 @@ def menu_lateral(pode_configurar: bool) -> None:
         if nome == "Integração" and not pode_configurar:
             continue
         st.button(nome, key=f"nav_ob_{i}", icon=icone, use_container_width=True,
+                  type="primary" if nome == atual else "secondary", on_click=_ir_secao, args=(nome,))
+    st.markdown('<div class="hh-sep"></div><div class="hh-sec">Gestão de Obrigações</div>', unsafe_allow_html=True)
+    for i, (nome, icone) in enumerate(tgo.SECOES):
+        if nome == "Robô e e-mail" and not pode_configurar:
+            continue
+        st.button(nome, key=f"nav_go_{i}", icon=icone, use_container_width=True,
                   type="primary" if nome == atual else "secondary", on_click=_ir_secao, args=(nome,))
     st.markdown('<div class="hh-sep"></div>', unsafe_allow_html=True)
 

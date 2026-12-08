@@ -36,12 +36,20 @@ jobs:
           python -m pip install "anthropic>=2.8,<3" "openai>=1.100,<3" pyautogui
           ./attended_worker/build_admissoes.ps1 -Python python
 
+      # agente da pasta monitorada da Gestao de Obrigacoes (attended_worker/gui_obrigacoes.py)
+      - name: Montar obrigacoes_agente.exe
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          ./attended_worker/build_obrigacoes.ps1 -Python python
+
       - uses: actions/upload-artifact@v4
         with:
           name: nfgo-attended-exe
           path: |
             attended_worker/dist/nfgo_attended.exe
             attended_worker/dist/admissoes_agente.exe
+            attended_worker/dist/obrigacoes_agente.exe
           retention-days: 7
 
   build-and-push:

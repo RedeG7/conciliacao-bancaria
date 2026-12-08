@@ -61,8 +61,19 @@ log = logging.getLogger(__name__)
 
 # Versão do app, mostrada na tela. A cada atualização: suba VERSAO e
 # acrescente a entrada no topo de NOVIDADES (o teste confere que batem).
-VERSAO = "1.14"
+VERSAO = "1.15"
 NOVIDADES = [
+    ("1.15", "08/12/2026", [
+        "Nova Gestão de Obrigações, com controle próprio no Hub: Lista de Entregas (prazos, baixa, "
+        "protocolo, dispensa), Cadastro de Empresas (regime, contatos e departamentos), Cadastro de "
+        "Obrigações (prazo de cada mês, layout de leitura, caminho das pastas) e Regimes.",
+        "Documentos recebidos: o PDF é lido, o Hub identifica a empresa (CNPJ), a obrigação (layout das "
+        "obrigações do regime da empresa) e a competência, envia ao e-mail do cliente e dá baixa. "
+        "Em dúvida, fica para conferir.",
+        "Robô e e-mail: SMTP do escritório, leitura com IA, importação do Acessórias e feriados.",
+        "Agente de Obrigações (programa para o PC): olha a pasta a cada 5 segundos, manda os PDFs ao Hub "
+        "e move cada arquivo para o caminho da obrigação, mantendo a estrutura de pastas.",
+    ]),
     ("1.14", "07/12/2026", [
         "Tela de login do Hub: novo item Atendimento, Gestão de atendimento (IA), na lista de departamentos.",
     ]),

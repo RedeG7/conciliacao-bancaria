@@ -29,7 +29,8 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from fastapi import Cookie, FastAPI, Header, HTTPException
+from fastapi import Cookie, FastAPI, Header, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
@@ -37,6 +38,7 @@ import admissoes
 import admissoes_canais
 import auth
 import financeiro
+import gestao_obrigacoes
 import obrigacoes
 import soc_acompanhamento
 import societario
@@ -54,6 +56,9 @@ _VERSAO_NFGO_PATH = _RAIZ / "attended_worker" / "VERSION_NFGO"
 _EXE_NFGO_PATH = _RAIZ / "attended_worker" / "dist" / "nfgo_attended.exe"
 # agente de admissões da sessão RDS (attended_worker/gui_admissoes.py)
 _VERSAO_ADMISSOES_PATH = _RAIZ / "attended_worker" / "VERSION_ADMISSOES"
+# agente da pasta monitorada da Gestão de Obrigações (attended_worker/gui_obrigacoes.py)
+_EXE_OBRIGACOES_PATH = _RAIZ / "attended_worker" / "dist" / "obrigacoes_agente.exe"
+_VERSAO_OBRIGACOES_PATH = _RAIZ / "attended_worker" / "VERSION_OBRIGACOES"
 _EXE_ADMISSOES_PATH = _RAIZ / "attended_worker" / "dist" / "admissoes_agente.exe"
 
 
@@ -68,6 +73,7 @@ def _startup() -> None:
     admissoes.garantir_schema()
     admissoes_canais.garantir_schema()
     obrigacoes.garantir_schema()
+    gestao_obrigacoes.garantir_schema()
     financeiro.garantir_schema()
     societario.garantir_schema()
     soc_acompanhamento.garantir_schema()
@@ -731,6 +737,78 @@ def attended_admissoes_download_zip():
         _ZIP_ADMISSOES_CACHE.clear()
         _ZIP_ADMISSOES_CACHE[chave] = destino
     return FileResponse(destino, media_type="application/zip", filename="admissoes_agente.zip")
+
+
+# ---------------------------------------------------------------------------
+# Gestão de Obrigações: agente da pasta monitorada (attended_worker/gui_obrigacoes.py)
+# O agente manda cada PDF (corpo cru da requisição, nome no header) e recebe
+# para onde mover o arquivo; os que ficaram para conferir ele consulta depois.
+# ---------------------------------------------------------------------------
+
+_APP_OBRIGACOES = "obrigacoes"
+
+
+def _agente_obrigacoes(authorization: Optional[str]) -> dict:
+    usuario = _usuario_autenticado(authorization)
+    if not _app_permitido(usuario, _APP_OBRIGACOES):
+        raise HTTPException(status_code=403, detail="Usuário sem acesso ao app Controle de Obrigações")
+    return usuario
+
+
+@app.post("/api/obrigacoes/documentos")
+async def obrigacoes_receber_documento(request: Request, authorization: Optional[str] = Header(None),
+                                       x_arquivo: Optional[str] = Header(None),
+                                       x_caminho: Optional[str] = Header(None)):
+    from urllib.parse import unquote
+    usuario = _agente_obrigacoes(authorization)
+    corpo = await request.body()
+    nome = unquote(x_arquivo or "documento.pdf")[:300]
+    try:
+        r = await run_in_threadpool(gestao_obrigacoes.receber_documento, usuario["escritorio_id"], nome, corpo,
+                                    usuario["usuario"], "agente", unquote(x_caminho or ""))
+    except gestao_obrigacoes.ErroGestao as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return {**r, "status_texto": gestao_obrigacoes.STATUS_DOC.get(r["status"], r["status"])}
+
+
+@app.post("/api/obrigacoes/documentos/destinos")
+def obrigacoes_destinos(body: dict, authorization: Optional[str] = Header(None)):
+    """Para os documentos que estavam em Conferir: destino de quem já foi
+    resolvido na tela (null = ainda não; "descartado" = descartado)."""
+    usuario = _agente_obrigacoes(authorization)
+    ids = [int(i) for i in (body.get("ids") or [])][:500]
+    saida = {}
+    for i in ids:
+        saida[str(i)] = gestao_obrigacoes.destino_do_documento(usuario["escritorio_id"], i)
+    return {"destinos": saida}
+
+
+@app.get("/api/attended-obrigacoes/versao")
+def attended_obrigacoes_versao():
+    caminho = _VERSAO_OBRIGACOES_PATH
+    return {"versao": caminho.read_text(encoding="utf-8").strip() if caminho.exists() else "0.0"}
+
+
+@app.get("/api/attended-obrigacoes/download")
+def attended_obrigacoes_download():
+    if not _EXE_OBRIGACOES_PATH.exists():
+        raise HTTPException(status_code=404, detail="Executável não encontrado")
+    return FileResponse(_EXE_OBRIGACOES_PATH, media_type="application/octet-stream",
+                        filename="obrigacoes_agente.exe")
+
+
+@app.get("/api/attended-obrigacoes/download-zip")
+def attended_obrigacoes_download_zip():
+    if not _EXE_OBRIGACOES_PATH.exists():
+        raise HTTPException(status_code=404, detail="Executável não encontrado")
+    import tempfile
+    import zipfile
+    chave = _EXE_OBRIGACOES_PATH.stat().st_mtime_ns
+    destino = Path(tempfile.gettempdir()) / f"obrigacoes_agente_{chave}.zip"
+    if not destino.exists():
+        with zipfile.ZipFile(destino, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.write(_EXE_OBRIGACOES_PATH, arcname="obrigacoes_agente.exe")
+    return FileResponse(str(destino), media_type="application/zip", filename="obrigacoes_agente.zip")
 
 
 _SSO_VALIDADE_S = 60

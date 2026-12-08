@@ -37,6 +37,7 @@ import admissoes_canais
 import calculadora_rtc
 import calculadora_rtc_sn
 import gerador_danfse
+import gestao_obrigacoes
 import obrigacoes
 import tela_obrigacoes
 import tela_nfse_adn
@@ -120,6 +121,7 @@ def _garantir_schema_extra() -> bool:
     admissoes.garantir_schema()
     admissoes_canais.garantir_schema()
     obrigacoes.garantir_schema()
+    gestao_obrigacoes.garantir_schema()
     societario.garantir_schema()
     soc_acompanhamento.garantir_schema()
     nfse_banco.garantir_schema()
