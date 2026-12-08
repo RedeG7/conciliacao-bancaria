@@ -175,3 +175,29 @@ def test_identificar_pela_base():
     assert not go.identificar(texto, "a.pdf", empresas, obs_sem_layout, pend)["ok"]
     r = go.identificar_pela_base(texto, "a.pdf", empresas, obs_sem_layout, pend, base)
     assert r["ok"] and r["entrega_id"] == 101 and r["base"].startswith("[FEDERAL]")
+
+
+def test_proximo_envio_por_departamento():
+    from datetime import datetime
+    f = go.FUSO
+    agora = datetime(2026, 12, 8, 10, 25, tzinfo=f)  # terça
+    assert go.proximo_envio("hora", agora) == datetime(2026, 12, 8, 11, 0, tzinfo=f)
+    assert go.proximo_envio("proximo_dia", agora) == datetime(2026, 12, 9, 8, 0, tzinfo=f)
+    assert go.proximo_envio("sem_0", agora) == datetime(2026, 12, 14, 8, 0, tzinfo=f)  # segunda
+    assert go.proximo_envio("sem_1", agora) == datetime(2026, 12, 15, 8, 0, tzinfo=f)  # terça já passou das 8h
+    assert go.proximo_envio("du_1", agora) == datetime(2027, 1, 4, 8, 0, tzinfo=f)  # 1/1 feriado, 2-3 fim de semana
+    assert go.proximo_envio("du_10", agora) == datetime(2026, 12, 14, 8, 0, tzinfo=f)
+    assert go.proximo_envio("manual", agora) is None
+
+
+def test_modelos_com_variaveis_do_acessorias():
+    v = {"empresa": "Alfa Ltda", "obrigacao": "DAS", "mininome": "DAS", "vencimento": "20/12/2026",
+         "competencia": "11/2026", "arquivo": "das.pdf", "comentario": "", "departamento": "Fiscal",
+         "nome_cli": "Ana", "responsavel": "Cleiton", "escritorio": "CWD"}
+    assert go.preencher("Guia pgto [ObrMininome] - Vencimento: [VctoDoc] {empresa} [Outro]", v) == \
+        "Guia pgto DAS - Vencimento: 20/12/2026 Alfa Ltda [Outro]"
+    v2 = {**v, "obrigacao": "FGTS", "vencimento": "07/12/2026", "arquivo": "fgts.pdf"}
+    corpo = go.preencher_agrupado("Olá [NomeCli]\nDocumentos da [EmpresaCli]:\n- [ObrNome] venc. [VctoDoc] [LinkDoc]\n[Office]",
+                                  [v, v2])
+    assert corpo == ("Olá Ana\nDocumentos da Alfa Ltda:\n- DAS venc. 20/12/2026 das.pdf\n"
+                     "- FGTS venc. 07/12/2026 fgts.pdf\nCWD")

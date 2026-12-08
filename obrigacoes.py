@@ -61,8 +61,27 @@ log = logging.getLogger(__name__)
 
 # Versão do app, mostrada na tela. A cada atualização: suba VERSAO e
 # acrescente a entrada no topo de NOVIDADES (o teste confere que batem).
-VERSAO = "1.22"
+VERSAO = "1.23"
 NOVIDADES = [
+    ("1.23", "08/12/2026", [
+        "Departamentos (como em Sistema > Departamentos do Acessórias): cada departamento escolhe quando o e-mail "
+        "sai: na hora (um e-mail por documento), de hora em hora, no próximo dia, num dia da semana, no N° dia útil "
+        "ou só manual. Nos agendados vai um e-mail por empresa com todos os documentos do departamento anexos.",
+        "Modelos de e-mail por departamento: individual (título com e sem vencimento) e agrupado, com as variáveis "
+        "do Acessórias ([NomeCli], [EmpresaCli], [VctoDoc], [CompDoc], [ObrNome], [LinkDoc]...), 'Responder para' "
+        "e gestores. A baixa é dada quando o documento chega; o e-mail segue o agendamento.",
+        "Fila do departamento com 'Enviar agora', e o filtro 'E-mail agendado' em Documentos recebidos.",
+        "Lista de Entregas no jeito do Acessórias: linhas com Obrigação / Empresa [código | final do CNPJ], prazo "
+        "com o selo 'Atrasada!' em vermelho, Dpto - Resp., competência e protocolo; ícones para dispensar (X) e "
+        "entregar (joinha) em cada linha; filtros Pendentes / Entregues / Dispensadas, competência de/até, prazo "
+        "de/até, data da baixa, departamento, obrigação e responsável; 20 por página.",
+        "As entregas são geradas sozinhas todo dia para o mês corrente e o próximo (não precisa mais clicar em "
+        "'Gerar entregas'; o botão ficou só para forçar depois de mudar cadastros).",
+        "Agente de Obrigações 1.3: menu Arquivo (pasta de entrada, pasta de destino, pastas monitoradas, abrir "
+        "_Erro/_Conferir/log), Deslogar, usuário/escritório/pastas no topo e o 'Histórico das ações realizadas' "
+        "colorido: erros em vermelho, avisos em laranja e envios em verde. Arquivos que não são PDF aparecem como "
+        "'ignorado: extensão não permitida' e o erro do e-mail mostra o motivo.",
+    ]),
     ("1.22", "08/12/2026", [
         "Agente de Obrigações 1.2: ícone do Hub (a peça de quebra-cabeça verde) no lugar da pena, no programa, "
         "na barra de tarefas e no topo da tela de login.",

@@ -203,12 +203,30 @@ class Login:
         self.raiz.destroy()
 
 
+_VERDE, _VERMELHO, _LARANJA, _CINZA = "#1f9d55", "#c0392b", "#d35400", "#555"
+# palavras que dão a cor da linha no histórico
+_ERRO = ("erro", "recusad", "falhou", "parado", "sem conexão")
+_AVISO = ("ignorado", "para conferir", "já enviado", "sem e-mail")
+_OK = ("enviado", "baixa", "baixado", "conferido", "iniciado")
+
+
+def nivel_da_mensagem(msg: str) -> str:
+    m = msg.lower()
+    if any(p in m for p in _ERRO):
+        return "erro"
+    if any(p in m for p in _AVISO):
+        return "aviso"
+    if any(p in m for p in _OK):
+        return "ok"
+    return "info"
+
+
 class Janela:
     def __init__(self, raiz: tk.Tk, hub, dados: dict):
         self.raiz = raiz
         self.hub, self.dados = hub, dados
         raiz.title(f"{NOME_APP} v{VERSAO_ATUAL}")
-        raiz.geometry("760x520")
+        raiz.geometry("900x580")
         try:
             raiz.iconbitmap(str(_PASTA_DADOS / "icon_hub.ico"))
         except Exception:  # noqa: BLE001
@@ -216,41 +234,102 @@ class Janela:
         cfg = _ler_cfg()
         self.v_entrada = tk.StringVar(value=cfg.get("entrada", ""))
         self.v_destino = tk.StringVar(value=cfg.get("destino", ""))
+        self.v_so_erros = tk.BooleanVar(value=False)
         self.rodando = False
         self.trocar = False
         self.thread = None
+        self._linhas: list[tuple[str, str]] = []
 
-        f = ttk.Frame(raiz, padding=12)
+        menu = tk.Menu(raiz)
+        arq = tk.Menu(menu, tearoff=0)
+        arq.add_command(label="Pasta de entrada (upload)...", command=lambda: self._escolher(self.v_entrada))
+        arq.add_command(label="Pasta de destino (download)...", command=lambda: self._escolher(self.v_destino))
+        arq.add_command(label="Pastas monitoradas", command=self.pastas_monitoradas)
+        arq.add_separator()
+        arq.add_command(label=f"Abrir pasta {agente.PASTA_ERRO} (arquivos com erro)",
+                        command=lambda: self._abrir(Path(self.v_entrada.get()) / agente.PASTA_ERRO))
+        arq.add_command(label=f"Abrir pasta {agente.PASTA_CONFERIR} (para conferir no Hub)",
+                        command=lambda: self._abrir(Path(self.v_entrada.get()) / agente.PASTA_CONFERIR))
+        arq.add_command(label="Abrir o arquivo de log", command=lambda: self._abrir(_PASTA_APP / "obrigacoes_agente.log"))
+        arq.add_separator()
+        arq.add_command(label="Sair", command=self.fechar)
+        menu.add_cascade(label="Arquivo", menu=arq)
+        menu.add_command(label="Deslogar", command=self.trocar_usuario)
+        raiz.config(menu=menu)
+
+        f = tk.Frame(raiz, padx=14, pady=10)
         f.pack(fill="both", expand=True)
-        topo = ttk.Frame(f)
-        topo.grid(row=0, column=0, columnspan=3, sticky="we", pady=(0, 8))
-        ttk.Label(topo, text=f"Conectado como {dados.get('nome') or cfg.get('usuario')} · {hub.base[:-4]}").pack(
-            side="left")
-        ttk.Button(topo, text="Trocar usuário", command=self.trocar_usuario).pack(side="right")
-        linhas = [("Pasta de entrada (monitorada)", self.v_entrada, "dir"),
-                  ("Pasta de destino (onde salvar)", self.v_destino, "dir")]
-        for i, (rot, var, tipo) in enumerate(linhas, start=1):
-            ttk.Label(f, text=rot).grid(row=i, column=0, sticky="w", pady=3)
-            e = ttk.Entry(f, textvariable=var, width=62, show="*" if tipo == "*" else "")
-            e.grid(row=i, column=1, sticky="we", pady=3)
-            if tipo == "dir":
-                ttk.Button(f, text="...", width=3, command=lambda v=var: self._escolher(v)).grid(row=i, column=2)
-        f.columnconfigure(1, weight=1)
-        bt = ttk.Frame(f)
-        bt.grid(row=len(linhas) + 1, column=0, columnspan=3, sticky="w", pady=8)
+        cab = tk.Frame(f)
+        cab.pack(fill="x")
+        fonte, negrito = ("Segoe UI", 10), ("Segoe UI", 10, "bold")
+        info = [("Usuário:", dados.get("nome") or cfg.get("usuario") or "", None),
+                ("Escritório:", dados.get("escritorio_id") or "", None),
+                ("Pasta de entrada (upload):", None, self.v_entrada),
+                ("Pasta de destino (download):", None, self.v_destino)]
+        self._rot_pastas = []
+        for i, (rot, txt, var) in enumerate(info):
+            tk.Label(cab, text=rot, font=negrito).grid(row=i, column=0, sticky="w", pady=1)
+            lb = tk.Label(cab, text=txt, font=fonte, anchor="w")
+            lb.grid(row=i, column=1, sticky="w", padx=6)
+            if var is not None:
+                self._rot_pastas.append((lb, var))
+                var.trace_add("write", lambda *_a: self._mostrar_pastas())
+        self._mostrar_pastas()
+
+        bt = tk.Frame(f)
+        bt.pack(fill="x", pady=(10, 6))
         self.b_ini = ttk.Button(bt, text="Iniciar", command=self.iniciar)
         self.b_ini.pack(side="left")
         self.b_par = ttk.Button(bt, text="Parar", command=self.parar, state="disabled")
         self.b_par.pack(side="left", padx=6)
-        self.status = ttk.Label(bt, text="Parado")
+        self.status = tk.Label(bt, text="● Parado", fg=_CINZA, font=negrito)
         self.status.pack(side="left", padx=12)
-        self.txt = tk.Text(f, height=20, wrap="word")
-        self.txt.grid(row=len(linhas) + 2, column=0, columnspan=3, sticky="nsew")
-        f.rowconfigure(len(linhas) + 2, weight=1)
+        ttk.Checkbutton(bt, text="Mostrar só erros e avisos", variable=self.v_so_erros,
+                        command=self._redesenhar).pack(side="right")
+        ttk.Button(bt, text="Limpar", command=self._limpar).pack(side="right", padx=6)
+
+        tk.Label(f, text="Histórico das ações realizadas", font=("Segoe UI", 11, "bold")).pack(anchor="w", pady=(6, 2))
+        caixa = tk.Frame(f)
+        caixa.pack(fill="both", expand=True)
+        self.txt = tk.Text(caixa, wrap="word", font=("Consolas", 10), relief="solid", bd=1, padx=6, pady=4)
+        rol = ttk.Scrollbar(caixa, command=self.txt.yview)
+        self.txt.config(yscrollcommand=rol.set)
+        rol.pack(side="right", fill="y")
+        self.txt.pack(side="left", fill="both", expand=True)
+        self.txt.tag_config("erro", foreground=_VERMELHO, background="#fdecea")
+        self.txt.tag_config("aviso", foreground=_LARANJA)
+        self.txt.tag_config("ok", foreground=_VERDE)
+        self.txt.tag_config("info", foreground="#333")
+        self.txt.config(state="disabled")
+        self.n_erros = tk.Label(f, text="", fg=_VERMELHO, font=("Segoe UI", 9))
+        self.n_erros.pack(anchor="w", pady=(4, 0))
+        self._erros = 0
         raiz.protocol("WM_DELETE_WINDOW", self.fechar)
 
+    def _mostrar_pastas(self) -> None:
+        for lb, var in self._rot_pastas:
+            v = var.get().strip()
+            lb.config(text=v or "não definida (menu Arquivo)", fg=_VERDE if v and Path(v).is_dir() else _VERMELHO)
+
+    def pastas_monitoradas(self) -> None:
+        messagebox.showinfo(NOME_APP, f"Pasta de entrada (monitorada):\n{self.v_entrada.get() or '—'}\n\n"
+                                      f"Pasta de destino:\n{self.v_destino.get() or '—'}\n\n"
+                                      f"Arquivos com erro vão para {agente.PASTA_ERRO} e os que o Hub não "
+                                      f"identificou para {agente.PASTA_CONFERIR}, dentro da pasta de entrada.\n\n"
+                                      + ("Monitorando agora." if self.rodando else "Parado."))
+
+    def _abrir(self, caminho: Path) -> None:
+        if not caminho.exists():
+            messagebox.showinfo(NOME_APP, f"Ainda não existe:\n{caminho}")
+            return
+        try:
+            import os
+            os.startfile(str(caminho))  # noqa: S606 - abre no Explorer
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(NOME_APP, str(e))
+
     def trocar_usuario(self) -> None:
-        if self.rodando and not messagebox.askyesno(NOME_APP, "O agente está monitorando. Parar e trocar de usuário?"):
+        if self.rodando and not messagebox.askyesno(NOME_APP, "O agente está monitorando. Parar e deslogar?"):
             return
         self.rodando = False
         _gravar_cfg(senha_guardada=None)
@@ -258,18 +337,49 @@ class Janela:
         self.raiz.destroy()
 
     def _escolher(self, var) -> None:
-        d = filedialog.askdirectory()
+        if self.rodando:
+            messagebox.showinfo(NOME_APP, "Pare o monitoramento antes de trocar a pasta.")
+            return
+        d = filedialog.askdirectory(initialdir=var.get() or None)
         if d:
             var.set(d)
+            _gravar_cfg(entrada=self.v_entrada.get(), destino=self.v_destino.get())
+
+    def _escrever(self, linha: str, nivel: str) -> None:
+        if self.v_so_erros.get() and nivel not in ("erro", "aviso"):
+            return
+        self.txt.config(state="normal")
+        self.txt.insert("end", linha, nivel)
+        self.txt.config(state="disabled")
+        self.txt.see("end")
+
+    def _redesenhar(self) -> None:
+        self.txt.config(state="normal")
+        self.txt.delete("1.0", "end")
+        self.txt.config(state="disabled")
+        for linha, nivel in self._linhas:
+            self._escrever(linha, nivel)
+
+    def _limpar(self) -> None:
+        self._linhas.clear()
+        self._erros = 0
+        self.n_erros.config(text="")
+        self._redesenhar()
 
     def log(self, msg: str) -> None:
-        linha = f"{time.strftime('%d/%m %H:%M:%S')}  {msg}\n"
+        linha = f"{time.strftime('%d/%m/%Y %H:%M:%S')}  {msg}\n"
+        nivel = nivel_da_mensagem(msg)
 
         def _f():
-            self.txt.insert("end", linha)
-            if int(self.txt.index("end-1c").split(".")[0]) > 2000:
-                self.txt.delete("1.0", "200.0")
-            self.txt.see("end")
+            self._linhas.append((linha, nivel))
+            if len(self._linhas) > 2000:
+                del self._linhas[:200]
+                self._redesenhar()
+            self._escrever(linha, nivel)
+            if nivel == "erro":
+                self._erros += 1
+                self.n_erros.config(text=f"{self._erros} erro(s) nesta sessão - veja as linhas em vermelho "
+                                         f"(e a pasta {agente.PASTA_ERRO}).")
         self.raiz.after(0, _f)
         try:
             with open(_PASTA_APP / "obrigacoes_agente.log", "a", encoding="utf-8") as fp:
@@ -279,8 +389,8 @@ class Janela:
 
     def iniciar(self) -> None:
         entrada, destino = Path(self.v_entrada.get()), Path(self.v_destino.get())
-        if not entrada.is_dir() or not self.v_destino.get():
-            messagebox.showerror(NOME_APP, "Escolha a pasta de entrada e a pasta de destino.")
+        if not self.v_entrada.get() or not entrada.is_dir() or not self.v_destino.get():
+            messagebox.showerror(NOME_APP, "Escolha a pasta de entrada e a pasta de destino no menu Arquivo.")
             return
         if entrada.resolve() == destino.resolve():
             messagebox.showerror(NOME_APP, "A pasta de destino precisa ser diferente da pasta de entrada.")
@@ -291,7 +401,7 @@ class Janela:
         self.rodando = True
         self.b_ini.config(state="disabled")
         self.b_par.config(state="normal")
-        self.status.config(text=f"Monitorando ({dados.get('nome')}) - a cada {agente.INTERVALO_S} s")
+        self.status.config(text=f"● Monitorando a cada {agente.INTERVALO_S} s", fg=_VERDE)
         self.log(f"Iniciado. Entrada: {entrada} · Destino: {destino}")
         self.thread = threading.Thread(target=self._laco, daemon=True)
         self.thread.start()
@@ -301,7 +411,7 @@ class Janela:
             try:
                 self.ag.uma_volta()
             except agente.ErroHub as e:
-                self.log(f"Hub recusou o acesso: {e}. Parado.")
+                self.log(f"Erro: o Hub recusou o acesso ({e}). Parado - faça login de novo.")
                 self.raiz.after(0, self.parar)
                 return
             except Exception as e:  # noqa: BLE001 - não derruba o laço
@@ -312,7 +422,7 @@ class Janela:
         self.rodando = False
         self.b_ini.config(state="normal")
         self.b_par.config(state="disabled")
-        self.status.config(text="Parado")
+        self.status.config(text="● Parado", fg=_CINZA)
 
     def fechar(self) -> None:
         self.rodando = False

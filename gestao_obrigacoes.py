@@ -62,7 +62,9 @@ DOC_CONFERIR = "conferir"          # não deu para identificar com segurança
 DOC_ERRO_ENVIO = "erro_envio"      # identificado, mas o e-mail falhou (sem baixa)
 DOC_DUPLICADO = "duplicado"        # mesmo arquivo já recebido
 DOC_DESCARTADO = "descartado"
+DOC_AGENDADO = "agendado"          # identificado e baixa dada; o e-mail sai no envio agrupado do departamento
 STATUS_DOC = {DOC_ENVIADO: "Enviado e baixado", DOC_BAIXADO: "Baixado (sem e-mail)",
+              DOC_AGENDADO: "Baixado, e-mail agendado",
               DOC_CONFERIR: "Conferir", DOC_ERRO_ENVIO: "Erro no e-mail", DOC_DUPLICADO: "Duplicado",
               DOC_DESCARTADO: "Descartado"}
 
@@ -93,6 +95,33 @@ CORPO_PADRAO = ("Olá,\n\nSegue em anexo {obrigacao} da empresa {empresa} (CNPJ 
                 "{vencimento_txt}.\n\nQualquer dúvida, estamos à disposição.\n\n{escritorio}")
 
 CAMINHO_PADRAO = r"{empresa_codigo} - {empresa}\{departamento}\{ano}\{mes}"
+
+
+# envio dos e-mails por departamento (como no Acessórias)
+_DIAS_SEMANA = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"]
+ENVIOS = {"imediato": "Na hora (um e-mail por documento)", "hora": "De hora em hora (agrupado)",
+          "proximo_dia": "No próximo dia (agrupado)",
+          **{f"sem_{i}": f"Toda {d}" if i < 5 else f"Todo {d}" for i, d in enumerate(_DIAS_SEMANA)},
+          **{f"du_{n}": f"{n}° dia útil do mês" for n in range(1, 21)},
+          "manual": "Somente envio manual"}
+HORA_ENVIO = 8  # envios agendados por dia saem às 8h
+TITULO_VENC_PADRAO = "Guia pgto [ObrMininome] - [EmpresaCli] - Vencimento: [VctoDoc]"
+TITULO_SEM_VENC_PADRAO = "Documento [ObrMininome] - [EmpresaCli] - competência [CompDoc]"
+TITULO_AGRUPADO_PADRAO = "Documentos do dpto [NomeDpto] - [EmpresaCli]"
+CORPO_AGRUPADO_PADRAO = ("Olá [NomeCli], sou [NomeResp] da [Office], tudo bem?\n\n"
+                         "Segue em anexo a lista de documentos da empresa [EmpresaCli] do [NomeDpto]:\n\n"
+                         "- [ObrNome] · competência [CompDoc] · vencimento [VctoDoc] · [LinkDoc] [Cmts]\n\n"
+                         "Qualquer dúvida, por favor entre em contato.\nAtenciosamente, [NomeResp] | [Office]\n\n"
+                         "[SigMail]")
+# variáveis no jeito do Acessórias: [Var] -> chave de variaveis()
+VARIAVEIS_COLCHETE = {
+    "NomeCli": "nome_cli", "NomeCompCli": "nome_comp_cli", "NomeResp": "responsavel", "NCompResp": "responsavel",
+    "Office": "escritorio", "NomeDpto": "departamento", "EmpresaCli": "empresa", "EmpresaID": "empresa_codigo",
+    "EmpresaCNPJ": "cnpj", "EmpresaGrupo": "grupo", "EmpresaFantasia": "fantasia", "VctoDoc": "vencimento",
+    "PgtoDoc": "vencimento", "CompDoc": "competencia", "LinkDoc": "arquivo", "Cmts": "comentario",
+    "LogoEmpresa": "vazio", "SigMail": "assinatura", "ObrNome": "obrigacao", "ObrMininome": "mininome"}
+_POR_DOCUMENTO = ("VctoDoc", "PgtoDoc", "CompDoc", "LinkDoc", "Cmts", "ObrNome", "ObrMininome", "{obrigacao}",
+                  "{mininome}", "{competencia}", "{vencimento}", "{arquivo}", "{comentario}")
 
 
 class ErroGestao(Exception):
@@ -400,7 +429,9 @@ def variaveis(empresa: dict, obrigacao: dict, competencia: Optional[date], prazo
         "departamento": obrigacao.get("departamento") or "", "competencia": competencia_txt(comp),
         "ano": f"{comp.year}", "mes": f"{comp.month:02d}", "mes_nome": MESES[comp.month - 1],
         "vencimento": data_br(prazo), "vencimento_txt": f", vencimento {data_br(prazo)}" if prazo else "",
-        "escritorio": escritorio,
+        "escritorio": escritorio, "responsavel": obrigacao.get("responsavel") or "",
+        "comentario": obrigacao.get("comentario_padrao") or "", "grupo": empresa.get("grupo") or "",
+        "nome_cli": "", "nome_comp_cli": "", "arquivo": "", "assinatura": escritorio, "vazio": "",
     }
 
 
@@ -410,7 +441,25 @@ class _Seguro(dict):
 
 
 def preencher(modelo: str, vars_: dict) -> str:
-    return (modelo or "").format_map(_Seguro(vars_))
+    """Troca {variavel} e também as variáveis do Acessórias em colchetes ([EmpresaCli]...)."""
+    t = re.sub(r"\[([A-Za-z]+)\]", lambda m: str(vars_.get(VARIAVEIS_COLCHETE[m.group(1)], "")) if m.group(1) in
+               VARIAVEIS_COLCHETE else m.group(0), modelo or "")
+    try:
+        return t.format_map(_Seguro(vars_))
+    except (ValueError, IndexError):  # chave solta no texto: deixa como está
+        return t
+
+
+def preencher_agrupado(modelo: str, vars_docs: list[dict]) -> str:
+    """Corpo agrupado: as linhas com variável do documento ([VctoDoc],
+    [LinkDoc], [ObrNome]...) repetem uma vez para cada documento."""
+    saida = []
+    for linha in (modelo or "").split("\n"):
+        if any(v in linha for v in _POR_DOCUMENTO):
+            saida.extend(preencher(linha, v).rstrip() for v in vars_docs)
+        else:
+            saida.append(preencher(linha, vars_docs[0]))
+    return "\n".join(saida)
 
 
 def destino_relativo(obrigacao: dict, vars_: dict, nome_arquivo: str) -> str:
@@ -607,6 +656,24 @@ def garantir_schema() -> None:
                 atualizado_em TIMESTAMPTZ NOT NULL DEFAULT now()
             )""")
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS obg_departamentos (
+                id BIGSERIAL PRIMARY KEY,
+                escritorio_id TEXT NOT NULL REFERENCES escritorios(id),
+                nome TEXT NOT NULL,
+                envio TEXT NOT NULL DEFAULT 'imediato',
+                responder_para TEXT,
+                gestores TEXT,
+                titulo_venc TEXT,
+                titulo_sem_venc TEXT,
+                corpo_individual TEXT,
+                titulo_agrupado TEXT,
+                corpo_agrupado TEXT,
+                atualizado_por TEXT,
+                atualizado_em TIMESTAMPTZ NOT NULL DEFAULT now(),
+                UNIQUE (escritorio_id, nome)
+            )""")
+        conn.execute("ALTER TABLE obg_documentos ADD COLUMN IF NOT EXISTS envio_previsto TIMESTAMPTZ")
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS obg_base_conhecimento (
                 id BIGSERIAL PRIMARY KEY,
                 escritorio_id TEXT NOT NULL REFERENCES escritorios(id),
@@ -676,7 +743,7 @@ def _senha_smtp(esc: str) -> str:
 
 
 def enviar_email(esc: str, para: list[str], assunto: str, corpo: str, anexos: list[tuple[str, bytes]],
-                 cfg: Optional[dict] = None, _smtp=None) -> str:
+                 cfg: Optional[dict] = None, _smtp=None, responder_para: str = "") -> str:
     """Envia pelo SMTP do escritório. Devolve o Message-ID."""
     cfg = cfg or obter_config(esc)
     if not cfg.get("smtp_host") or not cfg.get("remetente_email"):
@@ -690,6 +757,9 @@ def enviar_email(esc: str, para: list[str], assunto: str, corpo: str, anexos: li
     if copia:
         msg["Cc"] = ", ".join(copia)
     msg["Subject"] = assunto
+    rp = [c.strip() for c in re.split(r"[;,\s]+", responder_para or "") if "@" in c]
+    if rp:
+        msg["Reply-To"] = ", ".join(rp)
     msg["Message-ID"] = make_msgid()
     msg.set_content(corpo)
     for nome, dados in anexos:
@@ -718,6 +788,200 @@ def enviar_email(esc: str, para: list[str], assunto: str, corpo: str, anexos: li
     except (smtplib.SMTPException, OSError) as e:
         raise ErroGestao(f"Falha no envio do e-mail: {type(e).__name__}: {str(e)[:200]}") from None
     return msg["Message-ID"]
+
+
+# ---------------------------------------------------------------- departamentos (envio dos e-mails)
+
+def _depto_padrao(nome: str) -> dict:
+    return {"id": None, "nome": nome, "envio": "imediato", "responder_para": "", "gestores": "", "titulo_venc": "",
+            "titulo_sem_venc": "", "corpo_individual": "", "titulo_agrupado": "", "corpo_agrupado": ""}
+
+
+def obter_departamento(esc: str, nome: str) -> dict:
+    with auth.conectar() as conn:
+        r = conn.execute("SELECT * FROM obg_departamentos WHERE escritorio_id = %s AND lower(nome) = lower(%s)",
+                         (esc, (nome or "").strip())).fetchone()
+    return {**_depto_padrao(nome), **{k: v for k, v in dict(r).items() if v is not None}} if r else _depto_padrao(nome)
+
+
+def listar_departamentos(esc: str) -> list[dict]:
+    """Os departamentos das obrigações (e os já configurados), com quantas
+    obrigações e quantos e-mails na fila cada um tem."""
+    with auth.conectar() as conn:
+        cfgs = {r["nome"].lower(): dict(r) for r in conn.execute(
+            "SELECT * FROM obg_departamentos WHERE escritorio_id = %s", (esc,)).fetchall()}
+        qtd = {(r["departamento"] or "").lower(): (r["departamento"], r["n"]) for r in conn.execute(
+            """SELECT departamento, COUNT(*) AS n FROM obg_obrigacoes WHERE escritorio_id = %s AND ativa
+               AND COALESCE(departamento, '') <> '' GROUP BY departamento""", (esc,)).fetchall()}
+        fila = {(r["departamento"] or "").lower(): r["n"] for r in conn.execute(
+            """SELECT o.departamento, COUNT(*) AS n FROM obg_documentos d JOIN obg_obrigacoes o ON o.id = d.obrigacao_id
+               WHERE d.escritorio_id = %s AND d.status = %s GROUP BY o.departamento""", (esc, DOC_AGENDADO)).fetchall()}
+    nomes = {k: v[0] for k, v in qtd.items()} | {k: v["nome"] for k, v in cfgs.items()}
+    saida = []
+    for k, nome in sorted(nomes.items(), key=lambda x: sem_acento(x[1])):
+        d = {**_depto_padrao(nome), **{a: b for a, b in cfgs.get(k, {}).items() if b is not None}}
+        d.update(qtd_obrigacoes=qtd.get(k, (nome, 0))[1], na_fila=fila.get(k, 0))
+        saida.append(d)
+    return saida
+
+
+def salvar_departamento(esc: str, usuario: str, dados: dict) -> None:
+    nome = (dados.get("nome") or "").strip()
+    if not nome:
+        raise ErroGestao("Informe o nome do departamento")
+    if dados.get("envio", "imediato") not in ENVIOS:
+        raise ErroGestao("Escolha quando o e-mail sai")
+    campos = ["envio", "responder_para", "gestores", "titulo_venc", "titulo_sem_venc", "corpo_individual",
+              "titulo_agrupado", "corpo_agrupado"]
+    vals = [(dados.get(c) or "").strip() or None for c in campos]
+    vals[0] = vals[0] or "imediato"
+    with auth.conectar() as conn:
+        conn.execute(f"""
+            INSERT INTO obg_departamentos (escritorio_id, nome, {', '.join(campos)}, atualizado_por)
+            VALUES (%s, %s, {', '.join(['%s'] * len(campos))}, %s)
+            ON CONFLICT (escritorio_id, nome) DO UPDATE SET {', '.join(f'{c} = EXCLUDED.{c}' for c in campos)},
+                atualizado_por = EXCLUDED.atualizado_por, atualizado_em = now()""", (esc, nome, *vals, usuario))
+        # o que já estava na fila passa a seguir o envio novo
+        conn.execute("""UPDATE obg_documentos d SET envio_previsto = %s FROM obg_obrigacoes o
+                        WHERE o.id = d.obrigacao_id AND d.escritorio_id = %s AND d.status = %s
+                        AND lower(o.departamento) = lower(%s)""",
+                     (proximo_envio(vals[0]) if vals[0] != "imediato" else _agora(), esc, DOC_AGENDADO, nome))
+        conn.commit()
+
+
+def _agora() -> datetime:
+    return datetime.now(FUSO)
+
+
+def proximo_envio(envio: str, agora: Optional[datetime] = None) -> Optional[datetime]:
+    """Quando sai o próximo e-mail agrupado. None = só manual."""
+    agora = agora or _agora()
+    if envio == "manual":
+        return None
+    if envio in ("imediato", "hora"):
+        return (agora + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0) if envio == "hora" else agora
+    as8 = lambda d: datetime(d.year, d.month, d.day, HORA_ENVIO, tzinfo=FUSO)  # noqa: E731
+    hoje = agora.date()
+    if envio == "proximo_dia":
+        return as8(hoje + timedelta(days=1))
+    if envio.startswith("sem_"):
+        alvo = int(envio[4:])
+        d = hoje + timedelta(days=(alvo - hoje.weekday()) % 7)
+        return as8(d) if as8(d) > agora else as8(d + timedelta(days=7))
+    if envio.startswith("du_"):
+        n = int(envio[3:])
+        ano, mes = hoje.year, hoje.month
+        for _ in range(2):
+            uteis = [date(ano, mes, dd) for dd in range(1, _ultimo_dia(ano, mes) + 1)
+                     if dia_util(date(ano, mes, dd), feriados_nacionais(ano))]
+            d = uteis[min(n, len(uteis)) - 1]
+            if as8(d) > agora:
+                return as8(d)
+            ano, mes = (ano + 1, 1) if mes == 12 else (ano, mes + 1)
+        return as8(d)
+    return agora
+
+
+def modelo_individual(dep: dict, cfg: dict, tem_vencimento: bool) -> tuple[str, str]:
+    """Assunto e corpo do e-mail de um documento: os do departamento, ou os
+    gerais do escritório (Robô e e-mail) quando o departamento não tem."""
+    titulo = dep.get("titulo_venc") if tem_vencimento else dep.get("titulo_sem_venc")
+    return (titulo or cfg["assunto"]), (dep.get("corpo_individual") or cfg["corpo"])
+
+
+def _vars_contato(vars_: dict, contatos: list[dict], para: list[str], cfg: dict, dep: Optional[dict] = None) -> None:
+    c = next((c for c in contatos if any(p.lower() in (c.get("email") or "").lower() for p in para)), None)
+    nome = (c or {}).get("nome") or ""
+    vars_["nome_comp_cli"] = nome
+    vars_["nome_cli"] = nome.split()[0].title() if nome else ""
+    vars_["assinatura"] = cfg.get("remetente_nome") or vars_.get("escritorio") or ""
+    if not vars_.get("responsavel"):  # obrigação sem responsável: gestor do departamento, senão o remetente
+        gestor = next((g.strip() for g in ((dep or {}).get("gestores") or "").split(",") if g.strip()), "")
+        vars_["responsavel"] = gestor or cfg.get("remetente_nome") or ""
+
+
+def enviar_agendados(esc: str, ids: Optional[list[int]] = None, agora: Optional[datetime] = None,
+                     _smtp=None) -> dict:
+    """Manda os e-mails agrupados que já chegaram na hora (ou os ids
+    pedidos, para 'Enviar agora'): um e-mail por empresa + departamento +
+    destinatários, com todos os PDFs anexos."""
+    agora = agora or _agora()
+    cfg = obter_config(esc)
+    with auth.conectar() as conn:
+        if ids:
+            docs = conn.execute("SELECT * FROM obg_documentos WHERE escritorio_id = %s AND status = %s AND id = ANY(%s)",
+                                (esc, DOC_AGENDADO, list(ids))).fetchall()
+        else:
+            docs = conn.execute("""SELECT * FROM obg_documentos WHERE escritorio_id = %s AND status = %s
+                                   AND envio_previsto IS NOT NULL AND envio_previsto <= %s ORDER BY id""",
+                                (esc, DOC_AGENDADO, agora)).fetchall()
+        if not docs:
+            return {"emails": 0, "documentos": 0, "erros": 0}
+        empresas, obs, _ = _contexto(conn, esc)
+        nome_esc = (conn.execute("SELECT nome FROM escritorios WHERE id = %s", (esc,)).fetchone() or {}).get("nome", "")
+    grupos: dict[tuple, list] = {}
+    for d in docs:
+        ob = next((o for o in obs.get(d["empresa_id"], []) if o["id"] == d["obrigacao_id"]), None)
+        emp = next((e for e in empresas if e["id"] == d["empresa_id"]), None)
+        if not ob or not emp:
+            continue
+        chave = (d["empresa_id"], (ob.get("departamento") or "").lower(), d["email_para"] or "")
+        grupos.setdefault(chave, []).append((d, ob, emp))
+    emails = erros = n_docs = 0
+    for (eid, _dep, para_txt), itens in grupos.items():
+        emp, ob0 = itens[0][2], itens[0][1]
+        dep = obter_departamento(esc, ob0.get("departamento") or "")
+        with auth.conectar() as conn:
+            contatos = [dict(c) for c in conn.execute("SELECT * FROM obg_contatos WHERE empresa_id = %s",
+                                                      (eid,)).fetchall()]
+            prazos = {r["id"]: r["prazo"] for r in conn.execute(
+                "SELECT id, prazo FROM obg_entregas WHERE id = ANY(%s)",
+                ([d["entrega_id"] for d, _o, _e in itens if d["entrega_id"]],)).fetchall()}
+        para = [p.strip() for p in para_txt.split(",") if "@" in p] or destinatarios(contatos, ob0.get("departamento") or "")
+        vars_docs, anexos = [], []
+        for d, ob, _e in itens:
+            v = variaveis(emp, ob, d["competencia"], prazos.get(d["entrega_id"]), nome_esc)
+            _vars_contato(v, contatos, para, cfg, dep)
+            v["arquivo"] = (d["destino"] or d["nome_arquivo"]).rsplit("\\", 1)[-1]
+            vars_docs.append(v)
+            anexos.append((v["arquivo"], bytes(_conteudo(d["id"]))))
+        assunto = preencher(dep.get("titulo_agrupado") or TITULO_AGRUPADO_PADRAO, vars_docs[0])
+        corpo = preencher_agrupado(dep.get("corpo_agrupado") or CORPO_AGRUPADO_PADRAO, vars_docs)
+        ids_grupo = [d["id"] for d, _o, _e in itens]
+        try:
+            enviar_email(esc, para, assunto, corpo, anexos, cfg, _smtp=_smtp,
+                         responder_para=dep.get("responder_para") or "")
+            emails += 1
+            n_docs += len(ids_grupo)
+            with auth.conectar() as conn:
+                conn.execute("""UPDATE obg_documentos SET status = %s, email_para = %s, email_erro = NULL
+                                WHERE id = ANY(%s)""", (DOC_ENVIADO, ", ".join(para), ids_grupo))
+                conn.execute("""UPDATE obg_entregas SET email_para = %s, email_enviado_em = now()
+                                WHERE id = ANY(%s)""", (", ".join(para), [d["entrega_id"] for d, _o, _e in itens
+                                                                          if d["entrega_id"]]))
+                conn.commit()
+        except ErroGestao as e:
+            erros += 1
+            with auth.conectar() as conn:  # tenta de novo na próxima hora
+                conn.execute("""UPDATE obg_documentos SET email_erro = %s, envio_previsto = %s WHERE id = ANY(%s)""",
+                             (str(e)[:500], agora + timedelta(hours=1), ids_grupo))
+                conn.commit()
+    return {"emails": emails, "documentos": n_docs, "erros": erros}
+
+
+def enviar_agendados_todos() -> int:
+    """Laço da API: manda o que venceu em todos os escritórios."""
+    with auth.conectar() as conn:
+        escs = [r["escritorio_id"] for r in conn.execute(
+            "SELECT DISTINCT escritorio_id FROM obg_documentos WHERE status = %s AND envio_previsto <= now()",
+            (DOC_AGENDADO,)).fetchall()]
+    total = 0
+    for esc in escs:
+        try:
+            total += enviar_agendados(esc)["emails"]
+        except Exception as e:  # noqa: BLE001 - um escritório não derruba os outros
+            log.warning("envio agendado falhou (%s): %s", esc, e)
+    return total
 
 
 # ---------------------------------------------------------------- cadastros
@@ -1184,6 +1448,59 @@ def gerar_entregas(esc: str, ano: int, mes: int) -> int:
                 criadas += r.rowcount or 0
         conn.commit()
     return criadas
+
+
+MESES_GERADOS_A_FRENTE = 1  # além do mês corrente
+
+
+def garantir_entregas(esc: str, hoje: Optional[date] = None) -> int:
+    """Geração automática: cria (sem duplicar) as entregas do mês corrente e
+    do próximo. Chamada pelo laço da API e ao abrir a Lista de Entregas."""
+    base = (hoje or datetime.now(FUSO).date()).replace(day=1)
+    return sum(gerar_entregas(esc, m.year, m.month)
+               for m in (somar_meses(base, i) for i in range(MESES_GERADOS_A_FRENTE + 1)))
+
+
+def garantir_entregas_todos(hoje: Optional[date] = None) -> int:
+    """Laço da API: gera as entregas do mês em todos os escritórios."""
+    with auth.conectar() as conn:
+        escs = [r["escritorio_id"] for r in conn.execute(
+            "SELECT DISTINCT escritorio_id FROM obg_empresas WHERE ativa").fetchall()]
+    total = 0
+    for esc in escs:
+        try:
+            total += garantir_entregas(esc, hoje)
+        except Exception as e:  # noqa: BLE001 - um escritório não derruba os outros
+            log.warning("geração automática de entregas falhou (%s): %s", esc, e)
+    return total
+
+
+def buscar_entregas(esc: str, prazo_ini: Optional[date] = None, prazo_fim: Optional[date] = None,
+                    comp_ini: Optional[date] = None, comp_fim: Optional[date] = None,
+                    status: Optional[list[str]] = None, baixa_ini: Optional[date] = None,
+                    baixa_fim: Optional[date] = None, empresa_id: Optional[int] = None) -> list[dict]:
+    """Lista de Entregas com os filtros do Acessórias (todos opcionais)."""
+    cond, par = ["t.escritorio_id = %s"], [esc]
+    for campo, op, v in (("t.prazo", ">=", prazo_ini), ("t.prazo", "<=", prazo_fim),
+                         ("t.competencia", ">=", comp_ini), ("t.competencia", "<=", comp_fim),
+                         ("(t.entregue_em AT TIME ZONE 'America/Sao_Paulo')::date", ">=", baixa_ini),
+                         ("(t.entregue_em AT TIME ZONE 'America/Sao_Paulo')::date", "<=", baixa_fim),
+                         ("t.empresa_id", "=", empresa_id)):
+        if v is not None:
+            cond.append(f"{campo} {op} %s")
+            par.append(v)
+    if status:
+        cond.append("t.status = ANY(%s)")
+        par.append(list(status))
+    with auth.conectar() as conn:
+        return [dict(r) for r in conn.execute(f"""
+            SELECT t.*, e.razao AS empresa, e.cnpj, e.codigo AS empresa_codigo, o.nome AS obrigacao,
+                   o.departamento, o.responsavel, o.multa, o.exigir_robo, d.nome_arquivo
+              FROM obg_entregas t JOIN obg_empresas e ON e.id = t.empresa_id
+              JOIN obg_obrigacoes o ON o.id = t.obrigacao_id
+              LEFT JOIN obg_documentos d ON d.id = t.documento_id
+             WHERE {' AND '.join(cond)}
+             ORDER BY t.prazo NULLS LAST, e.razao, o.nome""", par).fetchall()]
 
 
 def listar_entregas(esc: str, ini: date, fim: date, status: Optional[list[str]] = None) -> list[dict]:
@@ -1857,7 +2174,7 @@ def processar_documento(esc: str, doc_id: int, usuario: str, manual: Optional[di
 
     empresa = next((e for e in empresas if e["id"] == res.get("empresa_id")), None)
     obrig = next((o for o in obs.get(res.get("empresa_id"), []) if o["id"] == res.get("obrigacao_id")), None)
-    status, destino, email_para, email_erro = DOC_CONFERIR, None, "", None
+    status, destino, email_para, email_erro, envio_previsto = DOC_CONFERIR, None, "", None, None
     if res.get("ok") and empresa and obrig:
         with auth.conectar() as conn:
             ent = conn.execute("SELECT * FROM obg_entregas WHERE id = %s", (res["entrega_id"],)).fetchone()
@@ -1869,10 +2186,18 @@ def processar_documento(esc: str, doc_id: int, usuario: str, manual: Optional[di
         destino = destino_relativo(obrig, vars_, doc["nome_arquivo"])
         para = destinatarios(contatos, obrig.get("departamento") or "")
         enviar = obrig.get("envia_email", True) and cfg.get("enviar_automatico", True)
-        if enviar and para:
+        dep = obter_departamento(esc, obrig.get("departamento") or "")
+        if enviar and para and dep["envio"] != "imediato":
+            status, email_para = DOC_AGENDADO, ", ".join(para)
+            envio_previsto = proximo_envio(dep["envio"])
+        elif enviar and para:
+            _vars_contato(vars_, contatos, para, cfg, dep)
+            vars_["arquivo"] = destino.rsplit("\\", 1)[-1]
+            assunto, corpo = modelo_individual(dep, cfg, bool(ent and ent["prazo"]))
             try:
-                enviar_email(esc, para, preencher(cfg["assunto"], vars_), preencher(cfg["corpo"], vars_),
-                             [(destino.rsplit("\\", 1)[-1], bytes(_conteudo(doc_id)))], cfg, _smtp=_smtp)
+                enviar_email(esc, para, preencher(assunto, vars_), preencher(corpo, vars_),
+                             [(vars_["arquivo"], bytes(_conteudo(doc_id)))], cfg, _smtp=_smtp,
+                             responder_para=dep.get("responder_para") or "")
                 email_para = ", ".join(para)
                 status = DOC_ENVIADO
             except ErroGestao as e:
@@ -1881,17 +2206,21 @@ def processar_documento(esc: str, doc_id: int, usuario: str, manual: Optional[di
             status = DOC_BAIXADO
             if enviar and not para:
                 email_erro = "Empresa sem contato com e-mail para o departamento " + (obrig.get("departamento") or "")
-        if status in (DOC_ENVIADO, DOC_BAIXADO):
+        if status in (DOC_ENVIADO, DOC_BAIXADO, DOC_AGENDADO):
             dar_baixa(esc, res["entrega_id"], f"{usuario} (robô)" if not manual else usuario,
-                      comentario=f"Documento {doc['nome_arquivo']}", documento_id=doc_id, email_para=email_para)
+                      comentario=f"Documento {doc['nome_arquivo']}", documento_id=doc_id,
+                      email_para=email_para if status == DOC_ENVIADO else "")
     with auth.conectar() as conn:
         conn.execute("""UPDATE obg_documentos SET status = %s, metodo = %s, motivo = %s, empresa_id = %s,
                         obrigacao_id = %s, competencia = %s, entrega_id = %s, destino = %s, email_para = %s,
-                        email_erro = %s, processado_em = now() WHERE id = %s""",
+                        email_erro = %s, envio_previsto = %s, processado_em = now() WHERE id = %s""",
                      (status, metodo if res.get("ok") else None, res.get("motivo"), res.get("empresa_id"),
                       res.get("obrigacao_id"), res.get("competencia"), res.get("entrega_id"), destino,
-                      email_para or None, email_erro, doc_id))
+                      email_para or None, email_erro, envio_previsto, doc_id))
         conn.commit()
+    if status == DOC_AGENDADO:
+        res["motivo"] = ("E-mail agendado: " + (ENVIOS.get(dep["envio"], dep["envio"]).lower()
+                         + (f", previsto para {data_br(envio_previsto)}" if envio_previsto else "")))
     return {"id": doc_id, "status": status, "motivo": email_erro or res.get("motivo"), "destino": destino,
             "empresa": empresa["razao"] if empresa else None, "obrigacao": obrig["nome"] if obrig else None,
             "competencia": competencia_txt(res.get("competencia"))}
@@ -2005,6 +2334,7 @@ def listar_documentos(esc: str, status: Optional[list[str]] = None, limite: int 
         return [dict(r) for r in conn.execute(f"""
             SELECT d.id, d.nome_arquivo, d.caminho_origem, d.recebido_em, d.status, d.metodo, d.motivo, d.competencia,
                    d.destino, d.email_para, d.email_erro, d.enviado_por, d.empresa_id, d.obrigacao_id,
+                   d.envio_previsto, o.departamento,
                    e.razao AS empresa, e.cnpj, o.nome AS obrigacao
               FROM obg_documentos d LEFT JOIN obg_empresas e ON e.id = d.empresa_id
               LEFT JOIN obg_obrigacoes o ON o.id = d.obrigacao_id

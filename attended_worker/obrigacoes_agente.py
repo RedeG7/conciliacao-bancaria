@@ -104,6 +104,7 @@ class Agente:
         self.hub, self.entrada, self.destino = hub, Path(entrada), Path(destino)
         self.estado_path, self.log, self.relogio = estado_path, log, relogio
         self._vistos: dict[str, tuple] = {}
+        self._ignorados: set[str] = set()
         self._ultimo_conferir = 0.0
         self.estado = self._ler_estado()
 
@@ -123,10 +124,17 @@ class Agente:
         """PDFs parados há pelo menos uma volta."""
         prontos, agora = [], {}
         for p in sorted(self.entrada.rglob("*")):
-            if not p.is_file() or p.suffix.lower() != ".pdf":
+            if not p.is_file():
                 continue
             rel = p.relative_to(self.entrada)
             if rel.parts[0] in (PASTA_CONFERIR, PASTA_ERRO):
+                continue
+            if p.suffix.lower() != ".pdf":
+                # avisa uma vez por arquivo (arquivos temporários do Office/Windows não)
+                temporario = p.name.startswith(("~$", ".")) or p.name.lower() in ("desktop.ini", "thumbs.db")
+                if str(p) not in self._ignorados and not temporario:
+                    self._ignorados.add(str(p))
+                    self.log(f"Arquivo {rel} ignorado: extensão não permitida (só PDF).")
                 continue
             try:
                 st = p.stat()
@@ -154,7 +162,8 @@ class Agente:
             return "erro"
         if r.get("destino"):
             final = mover(arq, caminho_seguro(self.destino, r["destino"]))
-            self.log(f"{r.get('status_texto')}: {rel} -> {final}  [{r.get('obrigacao')} · {r.get('empresa')} · "
+            motivo = f" ({r['motivo']})" if r.get("motivo") else ""
+            self.log(f"{r.get('status_texto')}{motivo}: {rel} -> {final}  [{r.get('obrigacao')} · {r.get('empresa')} · "
                      f"{r.get('competencia')}]")
             return "ok"
         if r.get("status") == "duplicado":

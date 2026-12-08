@@ -144,6 +144,28 @@ def _laco_sinc_obrigacoes() -> None:
 def _iniciar_sinc_obrigacoes() -> None:
     if _OBR_INTERVALO_S > 0:
         threading.Thread(target=_laco_sinc_obrigacoes, name="obrigacoes-sinc", daemon=True).start()
+        threading.Thread(target=_laco_envio_obrigacoes, name="obrigacoes-envio", daemon=True).start()
+
+
+# Gestão de Obrigações: e-mails agrupados por departamento (de hora em hora,
+# no próximo dia, dia da semana, N° dia útil) saem quando chega a hora.
+def _laco_envio_obrigacoes() -> None:
+    import gestao_obrigacoes
+    ultimo_dia = None
+    while True:
+        time.sleep(120)
+        try:
+            gestao_obrigacoes.enviar_agendados_todos()
+        except Exception as e:  # noqa: BLE001 - o laço nunca pode morrer
+            print(f"[obrigacoes] envio agendado falhou: {type(e).__name__}", flush=True)
+        # Entregas do mês (e do próximo) geradas sozinhas, uma vez por dia.
+        hoje = gestao_obrigacoes.datetime.now(gestao_obrigacoes.FUSO).date()
+        if hoje != ultimo_dia:
+            try:
+                gestao_obrigacoes.garantir_entregas_todos(hoje)
+                ultimo_dia = hoje
+            except Exception as e:  # noqa: BLE001
+                print(f"[obrigacoes] geração de entregas falhou: {type(e).__name__}", flush=True)
 
 
 # NFS-e Nacional (ADN): depois da primeira sincronização feita na tela, o

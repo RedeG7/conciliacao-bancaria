@@ -6,6 +6,7 @@ recebidos, Robô e e-mail."""
 
 from __future__ import annotations
 
+import hashlib
 import html
 from datetime import date, datetime, timedelta
 
@@ -19,6 +20,7 @@ SECOES = [
     ("Cadastro de Empresas", ":material/business:"),
     ("Cadastro de Obrigações", ":material/rule:"),
     ("Regimes", ":material/account_tree:"),
+    ("Departamentos", ":material/forward_to_inbox:"),
     ("Base de conhecimento", ":material/menu_book:"),
     ("Consultar documentos", ":material/plagiarism:"),
     ("Robô e e-mail", ":material/smart_toy:"),
@@ -61,113 +63,223 @@ def render(secao: str, esc: str, usuario: str, pode_configurar: bool) -> None:
         st.info("Só o administrador do escritório acessa esta tela.")
         return
     {"Lista de Entregas": _lista, "Documentos recebidos": _documentos, "Cadastro de Empresas": _empresas,
-     "Cadastro de Obrigações": _obrigacoes, "Regimes": _regimes, "Base de conhecimento": _base,
+     "Cadastro de Obrigações": _obrigacoes, "Regimes": _regimes, "Departamentos": _departamentos,
+     "Base de conhecimento": _base,
      "Consultar documentos": _consultar, "Robô e e-mail": _robo}[secao](esc, usuario, pode_configurar)
 
 
 # ---------------------------------------------------------------- lista de entregas
 
+_POR_PAGINA_ENT = 20
+_SIT_CHECK = [("Pendentes", go.PENDENTE), ("Entregues", go.ENTREGUE), ("Dispensadas", go.DISPENSADA)]
+_COR_SIT = {"Atrasada": ("#fff", "#d9534f", "Atrasada!"), "Vence hoje": ("#fff", "#f0ad4e", "Vence hoje"),
+            "Pendente": ("#3c763d", "transparent", ""), "Entregue": ("#fff", "#5cb85c", "Entregue"),
+            "Entregue com atraso": ("#fff", "#8a9a3b", "Entregue c/ atraso"),
+            "Dispensada": ("#fff", "#999", "Dispensada")}
+
+
+def _mes_txt(d) -> str:
+    return f"{go.MESES[d.month - 1][:3]}/{d.year}" if d else ""
+
+
+def _final_cnpj(cnpj: str) -> str:
+    d = go.so_digitos(cnpj)
+    return d[-6:-2] + "-" + d[-2:] if len(d) == 14 else d
+
+
+def _acao_entrega(eid: int, modo: str) -> None:
+    st.session_state["go_l_acao"] = (eid, modo)
+
+
 def _lista(esc: str, usuario: str, pode_configurar: bool) -> None:
     hoje = datetime.now(go.FUSO).date()
+    # Entregas geradas sozinhas (mês corrente e próximo); a API também gera todo dia.
+    if st.session_state.get("go_l_auto") != (esc, hoje):
+        try:
+            go.garantir_entregas(esc, hoje)
+        except Exception:  # noqa: BLE001 - a lista abre mesmo assim
+            pass
+        st.session_state["go_l_auto"] = (esc, hoje)
     r = go.resumo(esc, hoje)
-    c = st.columns(5)
-    c[0].metric("Pendentes no prazo", r["pendentes"])
-    c[1].metric("Atrasadas", r["atrasadas"])
-    c[2].metric("Vencem em 5 dias", r["vencem_5d"])
-    c[3].metric("Entregues no mês", r["entregues_mes"])
-    c[4].metric("Documentos para conferir", r["conferir"])
+    st.markdown(
+        "<div style='display:flex;gap:1.4rem;flex-wrap:wrap;font-size:.9rem;margin-bottom:.3rem'>"
+        f"<span>Pendentes no prazo: <b>{r['pendentes']}</b></span>"
+        f"<span style='color:#d9534f'>Atrasadas: <b>{r['atrasadas']}</b></span>"
+        f"<span style='color:#e08e0b'>Vencem em 5 dias: <b>{r['vencem_5d']}</b></span>"
+        f"<span style='color:#3c763d'>Entregues no mês: <b>{r['entregues_mes']}</b></span>"
+        f"<span>Documentos para conferir: <b>{r['conferir']}</b></span></div>", unsafe_allow_html=True)
 
-    f = st.columns([1, 1, 1.4, 1.4, 2])
-    meses = [go.somar_meses(hoje.replace(day=1), i) for i in range(-6, 4)]
-    mes = f[0].selectbox("Vencimento", meses, index=6, format_func=lambda d: f"{go.MESES[d.month - 1][:3]}/{d.year}",
-                         key="go_l_mes")
-    sit = f[1].selectbox("Situação", ["Pendentes", "Atrasadas", "Entregues", "Dispensadas", "Todas"],
-                         key="go_l_sit")
-    entregas = go.listar_entregas(esc, mes, go.somar_meses(mes, 1) - timedelta(days=1))
-    deptos = sorted({e["departamento"] or "Sem departamento" for e in entregas})
-    depto = f[2].selectbox("Departamento", ["Todos"] + deptos, key="go_l_depto")
-    resps = sorted({e["responsavel"] for e in entregas if e.get("responsavel")})
-    resp = f[3].selectbox("Responsável", ["Todos"] + resps, key="go_l_resp")
-    busca = go.sem_acento(f[4].text_input("Buscar", placeholder="Empresa, CNPJ ou obrigação", key="go_l_busca"))
+    ini_padrao = go.somar_meses(hoje.replace(day=1), -1)
+    fim_padrao = go.somar_meses(hoje.replace(day=1), 1) - timedelta(days=1)
+    f = st.columns([3, 0.9, 0.9, 0.9, 0.9])
+    busca = go.sem_acento(f[0].text_input("Filtrar por Empresa", placeholder="Nome, código, CNPJ ou obrigação",
+                                          key="go_l_busca"))
+    marc = [s for (rot, s), c in zip(_SIT_CHECK, f[1:4])
+            if c.checkbox(rot, value=(s == go.PENDENTE), key=f"go_l_ck_{s}")]
+    so_atraso = f[4].checkbox("Só atrasadas", key="go_l_ck_atr")
+    with st.expander("Filtros", icon=":material/filter_list:"):
+        a = st.columns(4)
+        meses = [None] + [go.somar_meses(hoje.replace(day=1), i) for i in range(-24, 13)]
+        comp_de = a[0].selectbox("Competência de", meses, format_func=lambda d: _mes_txt(d) or "—", key="go_l_cde")
+        comp_ate = a[1].selectbox("Competência até", meses, format_func=lambda d: _mes_txt(d) or "—", key="go_l_cate")
+        prazo = a[2].date_input("Prazo de / até", (ini_padrao, fim_padrao), format="DD/MM/YYYY", key="go_l_prazo")
+        baixa = a[3].date_input("Entregue/dispensada de / até", (), format="DD/MM/YYYY", key="go_l_baixa")
+    p_ini, p_fim = (tuple(prazo) + (None, None))[:2] if prazo else (None, None)
+    b_ini, b_fim = (tuple(baixa) + (None, None))[:2] if baixa else (None, None)
+    entregas = go.buscar_entregas(esc, p_ini, p_fim or p_ini, comp_de, comp_ate, marc or None,
+                                  b_ini, b_fim or b_ini) if marc else []
+    with st.expander("Departamento, obrigação e responsável", expanded=False, icon=":material/tune:") as _x:
+        b = st.columns(3)
+        deptos = b[0].multiselect("Dpto", sorted({e["departamento"] or "Sem departamento" for e in entregas}),
+                                  key="go_l_dep", placeholder="Todos")
+        obrs = b[1].multiselect("Obrigação", sorted({e["obrigacao"] for e in entregas}), key="go_l_obr",
+                                placeholder="Todas")
+        resps = b[2].multiselect("Responsável", sorted({e["responsavel"] for e in entregas if e.get("responsavel")}),
+                                 key="go_l_resp", placeholder="Todos")
+        if pode_configurar and st.button("Gerar agora as entregas que faltam", type="tertiary", key="go_gerar",
+                                         help="As entregas do mês e do próximo já são geradas sozinhas todo dia; "
+                                              "use depois de mudar empresas, regimes ou prazos."):
+            _ok(f"{go.garantir_entregas(esc, hoje)} entrega(s) criada(s).")
+            st.rerun()
 
     def passa(e):
-        s = go.situacao_entrega(e, hoje)
-        if sit == "Pendentes" and s != "Pendente" or sit == "Atrasadas" and s != "Atrasada":
+        if so_atraso and go.situacao_entrega(e, hoje) != "Atrasada":
             return False
-        if sit == "Entregues" and not s.startswith("Entregue") or sit == "Dispensadas" and s != "Dispensada":
+        if deptos and (e["departamento"] or "Sem departamento") not in deptos:
             return False
-        if depto != "Todos" and (e["departamento"] or "Sem departamento") != depto:
+        if obrs and e["obrigacao"] not in obrs or resps and e.get("responsavel") not in resps:
             return False
-        if resp != "Todos" and e.get("responsavel") != resp:
-            return False
-        return not busca or busca in go.sem_acento(f"{e['empresa']} {e['cnpj']} {e['obrigacao']}")
+        return not busca or busca in go.sem_acento(
+            f"{e['empresa']} {e.get('empresa_codigo') or ''} {e['cnpj']} {go.formatar_cnpj(e['cnpj'])} {e['obrigacao']}")
     vis = [e for e in entregas if passa(e)]
-
-    b1, b2 = st.columns([1, 3])
-    if b1.button(f"Gerar entregas de {go.MESES[mes.month - 1]}", key="go_gerar", use_container_width=True,
-                 help="Cria as entregas do mês para cada empresa ativa, conforme as obrigações do regime dela "
-                      "(não duplica as que já existem)."):
-        n = go.gerar_entregas(esc, mes.year, mes.month)
-        _ok(f"{n} entrega(s) criada(s) para {go.MESES[mes.month - 1]}/{mes.year}.")
-        st.rerun()
-    b2.caption(f"{len(vis)} de {len(entregas)} entrega(s) com vencimento em {go.MESES[mes.month - 1]}/{mes.year}. "
-               "Clique numa linha para dar baixa, anexar o documento ou dispensar.")
-    if not vis:
+    if not marc:
+        st.info("Marque Pendentes, Entregues ou Dispensadas.")
         return
-    dados = [{"Obrigação": e["obrigacao"], "Empresa": e["empresa"], "CNPJ": go.formatar_cnpj(e["cnpj"]),
-              "Competência": go.competencia_txt(e["competencia"]), "Prazo": go.data_br(e["prazo"]),
-              "Situação": go.situacao_entrega(e, hoje), "Departamento": e["departamento"] or "",
-              "Responsável": e.get("responsavel") or "", "Entregue em": go.data_br(e.get("entregue_em")),
-              "E-mail para": e.get("email_para") or "", "Protocolo": e.get("protocolo") or ""} for e in vis]
-    ev = st.dataframe(dados, hide_index=True, use_container_width=True, height=440, key="go_tab_ent",
-                      on_select="rerun", selection_mode="single-row")
-    sel = _sel(ev, vis)
-    if sel:
-        _baixa(esc, usuario, sel, hoje)
+    if not vis:
+        st.info("Nenhuma entrega com esses filtros.")
+        return
+
+    paginas = max(1, -(-len(vis) // _POR_PAGINA_ENT))
+    pag = min(st.session_state.get("go_l_pag", 1), paginas)
+    st.markdown(
+        "<style>[class*='st-key-go_l_obr_'] button p{color:#c9302c;font-weight:600;text-align:left}"
+        "[class*='st-key-go_l_obr_'] button{padding:0;min-height:0;justify-content:flex-start}"
+        "[class*='st-key-go_l_lin_']{border-top:1px solid rgba(128,128,128,.25);padding-top:.35rem;gap:.2rem}"
+        "[class*='st-key-go_l_lin_'] p{margin-bottom:0}"
+        ".go-cab{font-size:.8rem;font-weight:700;opacity:.75}"
+        ".go-sel{padding:1px 7px;border-radius:4px;font-size:.78rem;font-weight:700;white-space:nowrap}</style>",
+        unsafe_allow_html=True)
+    larg = [4, 1.9, 2.2, 1.1, 1.3, 0.45, 0.45]
+    cab = st.columns(larg)
+    for c, t in zip(cab, ["Obrigação / Empresa", "Prazo", "Dpto - Resp.", "Compet.", "Protocolo", "", ""]):
+        c.markdown(f"<span class='go-cab'>{t}</span>", unsafe_allow_html=True)
+    for e in vis[(pag - 1) * _POR_PAGINA_ENT: pag * _POR_PAGINA_ENT]:
+        sit = go.situacao_entrega(e, hoje)
+        if sit == "Pendente" and e.get("prazo") == hoje:
+            sit = "Vence hoje"
+        cor, fundo, rotulo = _COR_SIT.get(sit, ("#333", "transparent", sit))
+        with st.container(key=f"go_l_lin_{e['id']}"):
+            c = st.columns(larg, vertical_alignment="center")
+            c[0].button(e["obrigacao"], key=f"go_l_obr_{e['id']}", type="tertiary", on_click=_acao_entrega,
+                        args=(e["id"], "ver"), help="Abrir a entrega")
+            cod = e.get("empresa_codigo") or ""
+            c[0].markdown(f"<span style='font-size:.85rem'>{html.escape(e['empresa'])} "
+                          f"<span style='opacity:.6'>[{html.escape(str(cod)) + ' | ' if cod else ''}"
+                          f"{_final_cnpj(e['cnpj'])}]</span></span>", unsafe_allow_html=True)
+            selo = f" <span class='go-sel' style='color:{cor};background:{fundo}'>{rotulo}</span>" if rotulo else ""
+            c[1].markdown(f"{go.data_br(e['prazo'])}{selo}", unsafe_allow_html=True)
+            dr = " - ".join(x for x in (e["departamento"] or "", e.get("responsavel") or "") if x) or "—"
+            c[2].markdown(f"<span style='font-size:.85rem'>{html.escape(dr)}</span>", unsafe_allow_html=True)
+            ccomp = "#c9302c" if sit == "Atrasada" else "inherit"
+            c[3].markdown(f"<span style='color:{ccomp};font-size:.85rem'>{_mes_txt(e['competencia'])}</span>",
+                          unsafe_allow_html=True)
+            extra = (e.get("protocolo") or "") + (" 💬" if e.get("comentario") or e.get("justificativa") else "") \
+                + (" 📎" if e.get("nome_arquivo") else "")
+            c[4].markdown(f"<span style='font-size:.8rem'>{html.escape(extra.strip()) or '—'}</span>",
+                          unsafe_allow_html=True)
+            if e["status"] == go.PENDENTE:
+                c[5].button("", icon=":material/close:", key=f"go_l_disp_{e['id']}", help="Dispensar",
+                            on_click=_acao_entrega, args=(e["id"], "dispensar"))
+                c[6].button("", icon=":material/thumb_up:", key=f"go_l_ent_{e['id']}", help="Entregar (dar baixa)",
+                            on_click=_acao_entrega, args=(e["id"], "entregar"))
+            else:
+                c[6].button("", icon=":material/undo:", key=f"go_l_reab_{e['id']}", help="Reabrir",
+                            on_click=_acao_entrega, args=(e["id"], "ver"))
+    n1, n2, n3 = st.columns([1, 2, 1])
+    if n1.button("‹ Anterior", disabled=pag <= 1, key="go_l_ant", use_container_width=True):
+        st.session_state["go_l_pag"] = pag - 1
+        st.rerun()
+    n2.markdown(f"<div style='text-align:center;padding-top:.4rem'>Página {pag} de {paginas} · "
+                f"{len(vis)} entrega(s)</div>", unsafe_allow_html=True)
+    if n3.button("Próxima ›", disabled=pag >= paginas, key="go_l_prox", use_container_width=True):
+        st.session_state["go_l_pag"] = pag + 1
+        st.rerun()
+
+    acao = st.session_state.pop("go_l_acao", None)
+    if acao:
+        sel = next((x for x in vis if x["id"] == acao[0]), None)
+        if sel:
+            _dialogo_entrega(esc, usuario, sel, hoje, acao[1])
 
 
-def _baixa(esc: str, usuario: str, e: dict, hoje: date) -> None:
-    with st.container(border=True):
-        st.markdown(f"**{html.escape(e['obrigacao'])}** — {html.escape(e['empresa'])} · competência "
-                    f"{go.competencia_txt(e['competencia'])} · prazo {go.data_br(e['prazo'])} · "
-                    f"{go.situacao_entrega(e, hoje)}")
-        if e["status"] != go.PENDENTE:
-            st.caption(f"Por {e.get('entregue_por') or '—'} em {go.data_br(e.get('entregue_em'))}"
-                       + (f" · justificativa: {e['justificativa']}" if e.get("justificativa") else "")
-                       + (f" · arquivo: {e['nome_arquivo']}" if e.get("nome_arquivo") else ""))
-            if st.button("Reabrir", key=f"go_reabrir_{e['id']}"):
-                go.reabrir(esc, e["id"])
-                _ok("Entrega reaberta.")
-                st.rerun()
-            return
-        c1, c2 = st.columns(2)
-        protocolo = c1.text_input("Número do protocolo da entrega", key=f"go_prot_{e['id']}")
-        arq = c2.file_uploader("Anexar o documento (PDF) — envia ao cliente e dá baixa", type=["pdf"],
-                               key=f"go_arq_{e['id']}")
-        comentario = st.text_input("Comentário", key=f"go_com_{e['id']}")
-        b1, b2, b3 = st.columns([1, 1, 2])
-        if b1.button("OK - Salvar", type="primary", key=f"go_ok_{e['id']}", use_container_width=True):
-            try:
-                if arq is not None:
-                    _anexar(esc, usuario, e, arq)
-                elif e.get("exigir_robo"):
-                    raise go.ErroGestao("Esta obrigação exige o documento: anexe o PDF (ou mande pela pasta do "
-                                        "robô) para dar baixa.")
-                else:
-                    go.dar_baixa(esc, e["id"], usuario, protocolo, comentario)
-                    _ok("Baixa registrada.")
-                st.rerun()
-            except go.ErroGestao as x:
-                st.error(str(x))
-        just = b3.text_input("Justificativa da dispensa", key=f"go_just_{e['id']}", label_visibility="collapsed",
-                             placeholder="Justificativa (para dispensar)")
-        if b2.button("Dispensar", key=f"go_disp_{e['id']}", use_container_width=True):
+@st.dialog("Entrega", width="large")
+def _dialogo_entrega(esc: str, usuario: str, e: dict, hoje: date, modo: str) -> None:
+    _baixa(esc, usuario, e, hoje, modo)
+
+
+def _baixa(esc: str, usuario: str, e: dict, hoje: date, modo: str = "entregar") -> None:
+    st.markdown(f"**{html.escape(e['obrigacao'])}**  \n{html.escape(e['empresa'])} · "
+                f"{go.formatar_cnpj(e['cnpj'])}")
+    st.caption(f"Competência {go.competencia_txt(e['competencia'])} · prazo {go.data_br(e['prazo'])} · "
+               f"{go.situacao_entrega(e, hoje)}"
+               + (f" · {e['departamento']}" if e.get("departamento") else "")
+               + (f" · resp. {e['responsavel']}" if e.get("responsavel") else ""))
+    if e["status"] != go.PENDENTE:
+        st.write(f"Por {e.get('entregue_por') or '—'} em {go.data_br(e.get('entregue_em'))}"
+                 + (f" · protocolo {e['protocolo']}" if e.get("protocolo") else "")
+                 + (f" · e-mail para {e['email_para']}" if e.get("email_para") else ""))
+        for rot, campo in (("Justificativa", "justificativa"), ("Comentário", "comentario"),
+                           ("Arquivo", "nome_arquivo")):
+            if e.get(campo):
+                st.write(f"{rot}: {e[campo]}")
+        if st.button("Reabrir", key=f"go_reabrir_{e['id']}", icon=":material/undo:"):
+            go.reabrir(esc, e["id"])
+            _ok("Entrega reaberta.")
+            st.rerun()
+        return
+    if modo == "dispensar":
+        just = st.text_area("Justificativa da dispensa", key=f"go_just_{e['id']}")
+        if st.button("Dispensar", type="primary", key=f"go_disp_{e['id']}", icon=":material/close:"):
             try:
                 go.dispensar(esc, e["id"], usuario, just)
                 _ok("Entrega dispensada.")
                 st.rerun()
             except go.ErroGestao as x:
                 st.error(str(x))
+        return
+    c1, c2 = st.columns(2)
+    protocolo = c1.text_input("Número do protocolo da entrega", key=f"go_prot_{e['id']}")
+    comentario = c2.text_input("Comentário", key=f"go_com_{e['id']}")
+    arq = st.file_uploader("Anexar o documento (PDF) — envia ao cliente e dá baixa", type=["pdf"],
+                           key=f"go_arq_{e['id']}")
+    b1, b2 = st.columns([1, 1])
+    if b1.button("OK - Salvar", type="primary", key=f"go_ok_{e['id']}", use_container_width=True,
+                 icon=":material/thumb_up:"):
+        try:
+            if arq is not None:
+                _anexar(esc, usuario, e, arq)
+            elif e.get("exigir_robo"):
+                raise go.ErroGestao("Esta obrigação exige o documento: anexe o PDF (ou mande pela pasta do "
+                                    "robô) para dar baixa.")
+            else:
+                go.dar_baixa(esc, e["id"], usuario, protocolo, comentario)
+                _ok("Baixa registrada.")
+            st.rerun()
+        except go.ErroGestao as x:
+            st.error(str(x))
+    if b2.button("Dispensar…", key=f"go_ir_disp_{e['id']}", use_container_width=True):
+        st.session_state["go_l_acao"] = (e["id"], "dispensar")
+        st.rerun()
 
 
 def _anexar(esc: str, usuario: str, e: dict, arq) -> None:
@@ -202,10 +314,12 @@ def _texto_resultado(r: dict) -> str:
 
 def _documentos(esc: str, usuario: str, pode_configurar: bool) -> None:
     f1, f2 = st.columns([1.3, 3])
-    filtro = f1.selectbox("Mostrar", ["Para conferir", "Todos", "Enviados", "Com erro no e-mail", "Duplicados"],
+    filtro = f1.selectbox("Mostrar", ["Para conferir", "Todos", "Enviados", "E-mail agendado", "Com erro no e-mail",
+                                      "Duplicados"],
                           key="go_d_filtro")
     status = {"Para conferir": [go.DOC_CONFERIR, go.DOC_ERRO_ENVIO], "Enviados": [go.DOC_ENVIADO, go.DOC_BAIXADO],
-              "Com erro no e-mail": [go.DOC_ERRO_ENVIO], "Duplicados": [go.DOC_DUPLICADO]}.get(filtro)
+              "Com erro no e-mail": [go.DOC_ERRO_ENVIO], "Duplicados": [go.DOC_DUPLICADO],
+              "E-mail agendado": [go.DOC_AGENDADO]}.get(filtro)
     docs = go.listar_documentos(esc, status)
     with f2.expander("Enviar PDF pela tela (o mesmo que soltar na pasta do robô)"):
         arqs = st.file_uploader("PDFs", type=["pdf"], accept_multiple_files=True, key="go_d_up")
@@ -1081,6 +1195,144 @@ def _tela_regime(esc: str, rid) -> None:
 
 
 # ---------------------------------------------------------------- robô e e-mail
+
+# ---------------------------------------------------------------- departamentos (envio)
+
+_LEGENDA = ("**Variáveis** (as mesmas do Acessórias): [NomeCli] primeiro nome do cliente · [NomeCompCli] nome completo "
+            "· [NomeResp] responsável pela obrigação · [Office] escritório · [NomeDpto] departamento · [EmpresaCli] "
+            "razão social · [EmpresaFantasia] · [EmpresaCNPJ] · [EmpresaID] código · [EmpresaGrupo] · [VctoDoc] "
+            "vencimento · [CompDoc] competência · [LinkDoc] nome do PDF anexo · [Cmts] comentário padrão da "
+            "obrigação · [ObrNome] · [ObrMininome] · [SigMail] assinatura (nome do remetente).")
+
+
+def _departamentos(esc: str, usuario: str, pode_configurar: bool) -> None:
+    deps = go.listar_departamentos(esc)
+    edit = st.session_state.get("go_dp_edit")
+    if edit:
+        _tela_departamento(esc, usuario, next((d for d in deps if d["nome"] == edit), go._depto_padrao(edit)))
+        return
+    st.caption("Como cada departamento manda os documentos ao cliente: **na hora** (um e-mail por documento) ou "
+               "**agrupado** (um e-mail com todos os documentos da empresa naquele departamento, no horário "
+               "escolhido). A baixa da entrega é dada quando o documento chega; o e-mail segue o agendamento.")
+    c = st.columns([3, 1.2], vertical_alignment="bottom")
+    novo = c[0].text_input("Novo departamento", key="go_dp_novo", placeholder="Ex.: DEPTO_FISCAL")
+    if c[1].button("Novo", icon=":material/add_circle:", type="primary", key="go_dp_novo_b", disabled=not novo.strip(),
+                   use_container_width=True):
+        st.session_state["go_dp_edit"] = novo.strip()
+        st.rerun()
+    if not deps:
+        st.info("Nenhum departamento ainda. Eles aparecem aqui a partir do campo Departamento das obrigações.")
+        return
+    pesos = [3, 1.2, 2.6, 1.3]
+    st.markdown("<style>[class*='st-key-go_dp_abrir_'] button p{color:#4aa3df;font-weight:600;text-align:left}"
+                "[class*='st-key-go_dp_abrir_'] button{padding:0;min-height:0;justify-content:flex-start}"
+                "[class*='st-key-go_dp_lin_']{border-top:1px solid rgba(128,128,128,.25);padding-top:.4rem}</style>",
+                unsafe_allow_html=True)
+    with st.container(border=True):
+        h = st.columns(pesos)
+        for col, t in zip(h, ["**Departamento**", "**Obrigações**", "**Envio dos e-mails**", "**Na fila**"]):
+            col.markdown(t)
+        for i, d in enumerate(deps):
+            c = st.container(key=f"go_dp_lin_{i}").columns(pesos, vertical_alignment="center")
+            if c[0].button(d["nome"], key=f"go_dp_abrir_{i}", type="tertiary"):
+                st.session_state["go_dp_edit"] = d["nome"]
+                st.rerun()
+            n = d["qtd_obrigacoes"]
+            c[1].markdown(f"{n} obrigaç{'ões' if n != 1 else 'ão'}")
+            c[2].markdown(go.ENVIOS.get(d["envio"], d["envio"]))
+            c[3].markdown(f"{d['na_fila']} documento(s)" if d["na_fila"] else "-")
+
+
+def _modelos_padrao(k: str) -> None:
+    for suf, padrao in (("tv", go.TITULO_VENC_PADRAO), ("ts", go.TITULO_SEM_VENC_PADRAO),
+                        ("ta", go.TITULO_AGRUPADO_PADRAO), ("ca", go.CORPO_AGRUPADO_PADRAO)):
+        if not (st.session_state.get(f"{k}_{suf}") or "").strip():
+            st.session_state[f"{k}_{suf}"] = padrao
+    if not (st.session_state.get(f"{k}_ci") or "").strip():
+        st.session_state[f"{k}_ci"] = go.CORPO_AGRUPADO_PADRAO.replace(
+            "a lista de documentos", "o documento").replace("- [ObrNome]", "[ObrNome]")
+
+
+def _tela_departamento(esc: str, usuario: str, d: dict) -> None:
+    k = "go_fdp_" + hashlib.md5(d["nome"].encode()).hexdigest()[:10]
+    t1, t2 = st.columns([5, 1])
+    t1.caption("Departamentos › Envio dos e-mails do departamento")
+    if t2.button("Voltar", icon=":material/undo:", key=f"{k}_voltar_top", use_container_width=True):
+        st.session_state.pop("go_dp_edit", None)
+        st.rerun()
+    cfg = go.obter_config(esc)
+    with st.container(border=True):
+        c = st.columns([2, 2, 2])
+        c[0].text_input("Nome do departamento", d["nome"], disabled=True, key=f"{k}_nome")
+        opcoes = list(go.ENVIOS)
+        envio = c[1].selectbox("Envio dos e-mails agrupados / agendados", opcoes,
+                               index=opcoes.index(d["envio"]) if d["envio"] in opcoes else 0,
+                               format_func=go.ENVIOS.get, key=f"{k}_envio",
+                               help="Na hora: um e-mail por documento, assim que ele é reconhecido. Os outros "
+                                    "juntam os documentos da empresa no departamento e mandam um e-mail só (às 8h "
+                                    "nos envios por dia). Somente manual: fica na fila até clicar em Enviar agora.")
+        resp = c[2].text_input("Endereço de 'Responder para'", d.get("responder_para") or "", key=f"{k}_resp",
+                               placeholder="fiscal@seuescritorio.com.br",
+                               help="Quando o cliente clicar em Responder, a resposta vai para este e-mail.")
+        gest = st.text_input("Usuários gestores do departamento", d.get("gestores") or "", key=f"{k}_gest",
+                             placeholder="Nomes separados por vírgula")
+        if envio not in ("imediato", "manual"):
+            prox = go.proximo_envio(envio)
+            st.caption(f"Próximo envio agrupado: **{go.data_br(prox)}**")
+
+        st.markdown("##### E-mail individual (um documento por e-mail)")
+        st.caption(_LEGENDA)
+        c = st.columns(2)
+        tv = c[0].text_input("Título ao enviar documento COM vencimento", d.get("titulo_venc") or "",
+                             key=f"{k}_tv", placeholder=f"Vazio = {cfg['assunto']}")
+        ts = c[1].text_input("Título ao enviar documento SEM vencimento", d.get("titulo_sem_venc") or "",
+                             key=f"{k}_ts", placeholder=f"Vazio = {cfg['assunto']}")
+        ci = st.text_area("Corpo do e-mail individual", d.get("corpo_individual") or "", key=f"{k}_ci", height=150,
+                          placeholder="Vazio = o modelo geral de Robô e e-mail:\n" + cfg["corpo"])
+
+        st.markdown("##### E-mail agrupado / agendado (vários documentos num e-mail)")
+        st.caption("As linhas que têm variável do documento ([ObrNome], [VctoDoc], [LinkDoc], [CompDoc], [Cmts]...) "
+                   "repetem uma vez para cada documento; os PDFs vão todos anexos.")
+        ta = st.text_input("Título do e-mail agrupado", d.get("titulo_agrupado") or "", key=f"{k}_ta",
+                           placeholder=f"Padrão: {go.TITULO_AGRUPADO_PADRAO}")
+        ca = st.text_area("Corpo do e-mail agrupado", d.get("corpo_agrupado") or "", key=f"{k}_ca", height=200,
+                          placeholder=go.CORPO_AGRUPADO_PADRAO)
+        st.button("Preencher os modelos padrão para editar", key=f"{k}_padrao", icon=":material/edit_note:",
+                  on_click=_modelos_padrao, args=(k,))
+
+    b = st.columns([1, 1, 1.6, 2.4])
+    if b[0].button("Salvar", icon=":material/save:", type="primary", key=f"{k}_salvar", use_container_width=True):
+        try:
+            go.salvar_departamento(esc, usuario, {"nome": d["nome"], "envio": envio, "responder_para": resp,
+                                                  "gestores": gest, "titulo_venc": tv, "titulo_sem_venc": ts,
+                                                  "corpo_individual": ci, "titulo_agrupado": ta, "corpo_agrupado": ca})
+            _limpar_prefixo(f"{k}_")
+            _ok(f"Departamento {d['nome']} salvo: {go.ENVIOS[envio].lower()}.")
+            st.rerun()
+        except go.ErroGestao as x:
+            st.error(str(x))
+    if b[1].button("Voltar", icon=":material/undo:", key=f"{k}_voltar", use_container_width=True):
+        st.session_state.pop("go_dp_edit", None)
+        st.rerun()
+    fila = [x for x in go.listar_documentos(esc, [go.DOC_AGENDADO])
+            if go.sem_acento(x.get("departamento") or "") == go.sem_acento(d["nome"])]
+    if fila and b[2].button(f"Enviar agora ({len(fila)} na fila)", icon=":material/send:", key=f"{k}_agora",
+                            use_container_width=True):
+        try:
+            r = go.enviar_agendados(esc, [x["id"] for x in fila])
+            _ok(f"{r['emails']} e-mail(s) enviado(s) com {r['documentos']} documento(s)"
+                + (f"; {r['erros']} com erro (tenta de novo em 1 hora)" if r["erros"] else "") + ".")
+        except go.ErroGestao as x:
+            _ok(str(x))
+        st.rerun()
+    if fila:
+        st.markdown("**Na fila deste departamento**")
+        st.dataframe([{"Empresa": x.get("empresa") or "", "Obrigação": x.get("obrigacao") or "",
+                       "Competência": go.competencia_txt(x.get("competencia")), "Para": x.get("email_para") or "",
+                       "Previsto": go.data_br(x.get("envio_previsto")) if x.get("envio_previsto") else "Manual",
+                       "Erro": x.get("email_erro") or ""} for x in fila],
+                     hide_index=True, use_container_width=True, height=min(38 + 35 * len(fila), 360))
+
 
 # ---------------------------------------------------------------- base de conhecimento
 

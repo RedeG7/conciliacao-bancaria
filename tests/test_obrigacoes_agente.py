@@ -59,3 +59,25 @@ def test_caminho_seguro(tmp_path):
     assert ag.caminho_seguro(tmp_path, r"..\..\a\b.pdf") == tmp_path / "a" / "b.pdf"
     (tmp_path / "f.pdf").write_bytes(b"1")
     assert ag._livre(tmp_path / "f.pdf").name == "f (2).pdf"
+
+
+def test_avisa_arquivo_que_nao_e_pdf_uma_vez(tmp_path):
+    import obrigacoes_agente as ag
+    (tmp_path / "ent").mkdir()
+    (tmp_path / "ent" / "ferias.jpeg").write_bytes(b"x")
+    (tmp_path / "ent" / "~$temp.docx").write_bytes(b"x")
+    msgs = []
+    a = ag.Agente(None, tmp_path / "ent", tmp_path / "dest", tmp_path / "estado.json", log=msgs.append)
+    a.candidatos()
+    a.candidatos()
+    assert msgs == ["Arquivo ferias.jpeg ignorado: extensão não permitida (só PDF)."]
+
+
+def test_cor_do_historico():
+    import pytest
+    pytest.importorskip("tkinter")
+    import gui_obrigacoes as g
+    assert g.nivel_da_mensagem("Erro no e-mail (SMTP): a.pdf") == "erro"
+    assert g.nivel_da_mensagem("Arquivo x.jpeg ignorado: extensão não permitida") == "aviso"
+    assert g.nivel_da_mensagem("Enviado e baixado: a.pdf") == "ok"
+    assert g.nivel_da_mensagem("Recusado pelo Hub (x): a.pdf -> _Erro") == "erro"
