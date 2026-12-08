@@ -1,7 +1,8 @@
 """Telas da Gestão de Obrigações do Hub (dados em gestao_obrigacoes.py).
 Chamadas por tela_obrigacoes.render quando a seção escolhida no menu
 lateral é uma destas: Lista de Entregas, Cadastro de Empresas, Cadastro de
-Obrigações, Regimes, Documentos recebidos, Robô e e-mail."""
+Obrigações, Regimes, Base de conhecimento, Consultar documentos, Documentos
+recebidos, Robô e e-mail."""
 
 from __future__ import annotations
 
@@ -18,6 +19,8 @@ SECOES = [
     ("Cadastro de Empresas", ":material/business:"),
     ("Cadastro de Obrigações", ":material/rule:"),
     ("Regimes", ":material/account_tree:"),
+    ("Base de conhecimento", ":material/menu_book:"),
+    ("Consultar documentos", ":material/plagiarism:"),
     ("Robô e e-mail", ":material/smart_toy:"),
 ]
 NOMES = [s[0] for s in SECOES]
@@ -58,8 +61,8 @@ def render(secao: str, esc: str, usuario: str, pode_configurar: bool) -> None:
         st.info("Só o administrador do escritório acessa esta tela.")
         return
     {"Lista de Entregas": _lista, "Documentos recebidos": _documentos, "Cadastro de Empresas": _empresas,
-     "Cadastro de Obrigações": _obrigacoes, "Regimes": _regimes,
-     "Robô e e-mail": _robo}[secao](esc, usuario, pode_configurar)
+     "Cadastro de Obrigações": _obrigacoes, "Regimes": _regimes, "Base de conhecimento": _base,
+     "Consultar documentos": _consultar, "Robô e e-mail": _robo}[secao](esc, usuario, pode_configurar)
 
 
 # ---------------------------------------------------------------- lista de entregas
@@ -222,7 +225,7 @@ def _documentos(esc: str, usuario: str, pode_configurar: bool) -> None:
     dados = [{"Recebido": go.data_br(d["recebido_em"]), "Arquivo": d["nome_arquivo"],
               "Situação": go.STATUS_DOC.get(d["status"], d["status"]), "Empresa": d.get("empresa") or "",
               "Obrigação": d.get("obrigacao") or "", "Competência": go.competencia_txt(d.get("competencia")),
-              "Como": {"regra": "Layout", "ia": "IA", "manual": "Conferido"}.get(d.get("metodo") or "", ""),
+              "Como": go.METODOS.get(d.get("metodo") or "", ""),
               "Motivo / erro": d.get("email_erro") or (d.get("motivo") if d["status"] != go.DOC_ENVIADO else ""),
               "E-mail para": d.get("email_para") or "", "Salvo em": d.get("destino") or ""} for d in docs]
     ev = st.dataframe(dados, hide_index=True, use_container_width=True, height=420, key="go_tab_docs",
@@ -301,8 +304,7 @@ def _empresas(esc: str, usuario: str, pode_configurar: bool) -> None:
     f4.markdown("<div style='height:1.75rem'></div>", unsafe_allow_html=True)
     if f4.button("Nova empresa", icon=":material/add_circle:", type="primary", use_container_width=True,
                  key="go_e_nova"):
-        _limpar_form_empresa("nova")
-        st.session_state["go_e_edit"] = "nova"
+        _abrir_empresa("nova")
         st.rerun()
     vis = [e for e in empresas
            if (not busca or busca in go.sem_acento(f"{e['razao']} {e.get('fantasia')} {e['cnpj']} {e.get('codigo')}"))
@@ -321,9 +323,14 @@ def _empresas(esc: str, usuario: str, pode_configurar: bool) -> None:
                           on_select="rerun", selection_mode="single-row")
         sel = _sel(ev, vis)
         if sel:
-            st.session_state["go_e_edit"] = sel["id"]
+            _abrir_empresa(sel["id"])
             st.session_state["go_e_tab_ver"] = ver + 1  # ao voltar, a lista vem sem seleção
             st.rerun()
+
+
+def _abrir_empresa(valor) -> None:
+    st.session_state["go_e_edit"] = valor
+    st.session_state["go_e_form_ver"] = st.session_state.get("go_e_form_ver", 0) + 1
 
 
 def _limpar_form_empresa(sufixo) -> None:
@@ -344,9 +351,16 @@ def _buscar_cnpj(k: str, regimes: list[dict]) -> None:
         st.session_state[f"{k}_cnpj_msg"] = ("erro", str(e))
         return
     st.session_state[f"{k}_cnpj"] = go.formatar_cnpj(d["cnpj"])
-    for campo, chave in (("razao", "razao"), ("fantasia", "fant"), ("cidade", "cid"), ("uf", "uf")):
+    for campo, chave in (("razao", "razao"), ("fantasia", "fant"), ("cidade", "cid"), ("uf", "uf"),
+                         ("endereco", "end"), ("numero", "num"), ("complemento", "compl"), ("cep", "cep"),
+                         ("bairro", "bairro"), ("telefone", "fone")):
         if d.get(campo):
             st.session_state[f"{k}_{chave}"] = d[campo]
+    if d.get("inscricoes_estaduais") and not any(x.get("Inscrição estadual") for x in
+                                                 st.session_state.get(f"{k}_ie_base") or []):
+        st.session_state[f"{k}_ie_base"] = [{"Inscrição estadual": x["ie"], "Data": None, "UF": x["uf"]}
+                                            for x in d["inscricoes_estaduais"]]
+        st.session_state[f"{k}_ie_ver"] = st.session_state.get(f"{k}_ie_ver", 0) + 1
     sug = go.regime_sugerido(d, regimes)
     if sug and not st.session_state.get(f"{k}_reg"):
         st.session_state[f"{k}_reg"] = sug
@@ -381,7 +395,7 @@ def _tela_empresa(esc: str, empresa_id) -> None:
     if empresa_id and not e:
         st.session_state.pop("go_e_edit", None)
         st.rerun()
-    k = f"go_fe_{empresa_id or 'nova'}"
+    k = f"go_fe_{empresa_id or 'nova'}_{st.session_state.get('go_e_form_ver', 0)}"
     obs = go.listar_obrigacoes(esc)
     deptos = sorted({o["departamento"] for o in obs if o.get("departamento")}
                     | {d for c in e["contatos"] for d in (c.get("departamentos") or [])})
@@ -401,6 +415,15 @@ def _tela_empresa(esc: str, empresa_id) -> None:
     _ini(f"{k}_fant", e.get("fantasia") or "")
     _ini(f"{k}_cid", e.get("cidade") or "")
     _ini(f"{k}_uf", e.get("uf") or "")
+    for chave, campo in (("end", "endereco"), ("num", "numero"), ("compl", "complemento"), ("cep", "cep"),
+                         ("bairro", "bairro"), ("fone", "telefone"), ("site", "website"), ("nire", "nire"),
+                         ("im", "insc_municipal"), ("outros", "outros_ids")):
+        _ini(f"{k}_{chave}", e.get(campo) or "")
+    _ini(f"{k}_imdata", e.get("insc_municipal_data"))
+    _ini(f"{k}_isenta", bool(e.get("ie_isenta")))
+    _ini(f"{k}_ie_base", [{"Inscrição estadual": x.get("ie") or "",
+                           "Data": _data_ou_none(x.get("data")), "UF": x.get("uf") or ""}
+                          for x in (e.get("inscricoes_estaduais") or [])])
     _ini(f"{k}_cont_base", [{"Nome": x.get("nome") or "", "Cargo": x.get("cargo") or "", "E-mail": x.get("email") or "",
                              "Celular": x.get("celular") or "", "Departamentos": list(x.get("departamentos") or []),
                              "Recebe e-mail": bool(x.get("recebe", True))} for x in e["contatos"]])
@@ -427,6 +450,31 @@ def _tela_empresa(esc: str, empresa_id) -> None:
         fantasia = c[2].text_input("Nome fantasia", key=f"{k}_fant")
         cidade = c[3].text_input("Cidade", key=f"{k}_cid")
         uf = c[4].text_input("UF", key=f"{k}_uf", max_chars=2)
+        c = st.columns([2.6, 0.7, 1.6, 1])
+        endereco = c[0].text_input("Endereço", key=f"{k}_end")
+        numero = c[1].text_input("Número", key=f"{k}_num")
+        complemento = c[2].text_input("Complemento", key=f"{k}_compl")
+        cep = c[3].text_input("CEP", key=f"{k}_cep")
+        c = st.columns([1.6, 1.2, 1.8, 1.2])
+        bairro = c[0].text_input("Bairro", key=f"{k}_bairro")
+        fone = c[1].text_input("Fone(s)", key=f"{k}_fone")
+        site = c[2].text_input("Website da empresa", key=f"{k}_site")
+        nire = c[3].text_input("NIRE", key=f"{k}_nire")
+        c = st.columns([1.2, 1, 2.8])
+        im = c[0].text_input("Insc. municipal", key=f"{k}_im")
+        im_data = c[1].date_input("Data da insc. municipal", key=f"{k}_imdata", format="DD/MM/YYYY")
+        outros = c[2].text_input("Outros identificadores", key=f"{k}_outros", placeholder="Ex.: CPF / CEI / CAEPF")
+        c = st.columns([4, 1], vertical_alignment="center")
+        c[0].markdown("**Inscrições estaduais**")
+        isenta = c[1].checkbox("Empresa isenta", key=f"{k}_isenta")
+        ies = []
+        if not isenta:
+            ies = st.data_editor(
+                st.session_state[f"{k}_ie_base"] or [{"Inscrição estadual": "", "Data": None, "UF": ""}],
+                num_rows="dynamic", use_container_width=True, key=f"{k}_ie_{st.session_state.get(f'{k}_ie_ver', 0)}",
+                column_config={"Inscrição estadual": st.column_config.TextColumn(width="large"),
+                               "Data": st.column_config.DateColumn(format="DD/MM/YYYY"),
+                               "UF": st.column_config.TextColumn(max_chars=2)})
 
         st.markdown("**Contatos na empresa** — quem recebe os documentos por e-mail. Em *Departamentos* escolha de "
                     "quais departamentos o contato recebe (vazio = recebe de todos).")
@@ -456,9 +504,18 @@ def _tela_empresa(esc: str, empresa_id) -> None:
                                            "fantasia": fantasia.strip() or None, "regime_id": regime_id,
                                            "grupo": grupo.strip() or None, "cidade": cidade.strip() or None,
                                            "uf": uf.strip().upper() or None, "ativa": ativa,
+                                           "endereco": endereco.strip() or None, "numero": numero.strip() or None,
+                                           "complemento": complemento.strip() or None,
+                                           "cep": cep.strip() or None, "bairro": bairro.strip() or None,
+                                           "telefone": fone.strip() or None, "website": site.strip() or None,
+                                           "nire": nire.strip() or None, "insc_municipal": im.strip() or None,
+                                           "insc_municipal_data": im_data, "ie_isenta": isenta,
+                                           "outros_ids": outros.strip() or None,
+                                           "inscricoes_estaduais": [
+                                               {"ie": r.get("Inscrição estadual"), "data": r.get("Data"),
+                                                "uf": r.get("UF")} for r in ies],
                                            "observacao": obs_txt.strip() or None, "contatos": contatos}, empresa_id)
-            _limpar_form_empresa(empresa_id or "nova")
-            st.session_state["go_e_edit"] = novo
+            _abrir_empresa(novo)
             _ok("Empresa salva." if empresa_id else "Empresa cadastrada. Agora confira as obrigações dela abaixo.")
             st.rerun()
         except go.ErroGestao as x:
@@ -471,6 +528,13 @@ def _tela_empresa(esc: str, empresa_id) -> None:
         _obrigacoes_da_empresa(esc, empresa_id, e, obs)
     else:
         st.caption("Depois de salvar, aparecem aqui as obrigações da empresa (as do regime e as avulsas).")
+
+
+def _data_ou_none(v):
+    try:
+        return date.fromisoformat(str(v)[:10]) if v else None
+    except ValueError:
+        return None
 
 
 def _lista_deptos(v) -> list[str]:
@@ -642,6 +706,20 @@ def _copiar_mes(k: str, m: int) -> None:
         st.session_state[f"{k}_m{seg}"] = valor
 
 
+def _vincular_pdf(esc: str, oid: int, k: str, nome: str, sug: dict) -> None:
+    atual = (st.session_state.get(f"{k}_pal") or "").strip()
+    pal = sug["palavras"] if not atual else atual
+    try:
+        go.vincular_pdf_modelo(esc, oid, nome, sug["palavras"], sug["titulo"])
+        if not atual:
+            st.session_state[f"{k}_pal"] = pal
+            go.salvar_layout(esc, oid, pal)
+        _ok(f"PDF {nome} vinculado à obrigação" + ("" if atual else f": o robô reconhece por \"{sug['titulo']}\"")
+            + ". Ele também ficou na Base de conhecimento.")
+    except go.ErroGestao as x:
+        _ok(str(x))
+
+
 def _tela_obrigacao(esc: str, oid) -> None:
     obs = go.listar_obrigacoes(esc)
     o = next((x for x in obs if x["id"] == oid), None) if oid else None
@@ -755,6 +833,15 @@ def _tela_obrigacao(esc: str, oid) -> None:
                 f"{'Bate com o layout' if pts else 'NÃO bate com o layout'} · CNPJ/CPF lidos: "
                 f"{', '.join(go.formatar_cnpj(d) for d in docs) or 'nenhum'} · competências: "
                 f"{', '.join(go.competencia_txt(x) for x in achadas) or 'nenhuma'}")
+            sug = go.sugerir_layout(txt, teste.name)
+            if oid and sug["palavras"]:
+                st.button(f"Vincular este PDF à obrigação (reconhecer por: {sug['titulo'][:60]})",
+                          icon=":material/link:", type="primary", key=f"{k}_vinc_pdf", on_click=_vincular_pdf,
+                          args=(esc, oid, k, teste.name, sug),
+                          help="Coloca o título do documento em 'Precisa ter TODAS' e guarda o PDF como modelo na "
+                               "Base de conhecimento ligado a esta obrigação.")
+            elif not oid:
+                st.caption("Salve a obrigação para poder vincular o PDF a ela.")
             st.code(txt[:6000] or "(sem texto)")
 
     b = st.columns(3)
@@ -976,6 +1063,183 @@ def _tela_regime(esc: str, rid) -> None:
 
 
 # ---------------------------------------------------------------- robô e e-mail
+
+# ---------------------------------------------------------------- base de conhecimento
+
+def _importar_base(esc: str) -> None:
+    st.markdown(
+        "No Acessórias, abra **Base de conhecimento**, filtre **Com alguma obrigação correspondente**, mostre todos "
+        "os registros na página, selecione tudo (**Ctrl+A**), copie (**Ctrl+C**) e cole abaixo. Também aceita o "
+        "arquivo .txt com as colunas Descrição, Obrigação, Envia e-mail, Cópia local, Ao reenviar, Sem demanda.")
+    ver = st.session_state.get("go_b_imp_ver", 0)
+    arq = st.file_uploader("Arquivo .txt", type=["txt", "tsv", "csv"], key=f"go_b_arq_{ver}")
+    txt = st.text_area("Ou cole aqui o texto da página", height=140, key=f"go_b_txt_{ver}")
+    if st.button("Importar", icon=":material/upload:", type="primary", key="go_b_imp",
+                 disabled=not (arq or txt.strip())):
+        texto = arq.getvalue().decode("utf-8", errors="replace") if arq else txt
+        try:
+            r = go.importar_base_conhecimento(esc, texto)
+        except go.ErroGestao as x:
+            st.error(str(x))
+            return
+        falta = r["sem_obrigacao"]
+        _ok(f"Base importada: {r['lidos']} documento(s) ({r['novos']} novo(s), {r['atualizados']} atualizado(s)); "
+            f"{r['ligados']} ligado(s) a uma obrigação do Hub."
+            + (f"  \nObrigações que não existem no Hub com esse nome ({len(falta)}): {', '.join(falta[:40])}"
+               f"{'...' if len(falta) > 40 else ''}. Cadastre ou ligue manualmente." if falta else ""))
+        st.session_state["go_b_imp_ver"] = ver + 1
+        st.rerun()
+
+
+def _base(esc: str, usuario: str, pode_configurar: bool) -> None:
+    itens = go.listar_base(esc)
+    obrigs = go.listar_obrigacoes(esc)
+    edit = st.session_state.get("go_b_edit")
+    if edit:
+        _tela_item_base(esc, None if edit == "novo" else int(edit), itens, obrigs)
+        return
+    st.caption("Cada documento da base diz **qual obrigação ele é**. Quando o PDF não bate com o layout cadastrado "
+               "na obrigação, o Hub procura as palavras do documento da base; se ainda assim não reconhecer, a IA "
+               "compara o PDF com a descrição destes documentos.")
+    f1, f2, f3, f4 = st.columns([2.2, 1.8, 1.1, 1.1])
+    busca = go.sem_acento(f1.text_input("Procurar", placeholder="Descrição, obrigação ou palavras", key="go_b_busca"))
+    filtro = f2.selectbox("Obrigação", ["Todas", "Ligadas a uma obrigação", "Sem obrigação no Hub"], key="go_b_filtro")
+    f3.markdown("<div style='height:1.75rem'></div>", unsafe_allow_html=True)
+    if f3.button("Novo", icon=":material/add_circle:", type="primary", use_container_width=True, key="go_b_novo"):
+        _limpar_prefixo("go_fb_novo_")
+        st.session_state["go_b_edit"] = "novo"
+        st.rerun()
+    f4.markdown("<div style='height:1.75rem'></div>", unsafe_allow_html=True)
+    with f4.popover("Importar", icon=":material/download:", use_container_width=True):
+        _importar_base(esc)
+    vis = [b for b in itens
+           if (not busca or busca in go.sem_acento(f"{b['descricao']} {b.get('obrigacao') or b.get('obrigacao_nome')} "
+                                                   f"{b.get('palavras')}"))
+           and (filtro == "Todas" or bool(b.get("obrigacao_id")) == (filtro == "Ligadas a uma obrigação"))]
+    sem = sum(1 for b in itens if not b.get("obrigacao_id"))
+    st.caption(f"{len(vis)} de {len(itens)} documento(s)" + (f" · {sem} sem obrigação no Hub" if sem else "")
+               + ". Clique numa linha para editar.")
+    if sem and st.button(f"Ligar de novo pelo nome da obrigação ({sem} sem vínculo)", key="go_b_religar"):
+        _ok(f"{go.religar_base(esc)} documento(s) ligado(s).")
+        st.rerun()
+    if not itens:
+        st.info("A base está vazia. Use **Importar** para trazer a Base de conhecimento do Acessórias, ou **Novo**.")
+        return
+    dados = [{"Descrição do documento": b["descricao"],
+              "Obrigação correspondente": b.get("obrigacao") or f"⚠ {b.get('obrigacao_nome') or '-'} (não existe no Hub)",
+              "Departamento": b.get("departamento") or "", "Palavras que reconhecem": b.get("palavras") or "",
+              "Envia e-mail?": b.get("envia_email") or "", "Ativo": _sn(b.get("ativo", True))} for b in vis]
+    ver = st.session_state.get("go_b_tab_ver", 0)
+    ev = st.dataframe(dados, hide_index=True, use_container_width=True, key=f"go_tab_base_{ver}",
+                      height=min(38 + 35 * len(dados), 560), on_select="rerun", selection_mode="single-row")
+    sel = _sel(ev, vis)
+    if sel:
+        st.session_state["go_b_edit"] = sel["id"]
+        st.session_state["go_b_tab_ver"] = ver + 1
+        st.rerun()
+
+
+def _tela_item_base(esc: str, item_id, itens: list[dict], obrigs: list[dict]) -> None:
+    b = next((x for x in itens if x["id"] == item_id), None) if item_id else {"ativo": True}
+    if item_id and not b:
+        st.session_state.pop("go_b_edit", None)
+        st.rerun()
+    k = f"go_fb_{item_id or 'novo'}"
+    t1, t2 = st.columns([5, 1])
+    t1.caption("Base de conhecimento › Documento")
+    if t2.button("Voltar", icon=":material/undo:", key=f"{k}_voltar_top", use_container_width=True):
+        st.session_state.pop("go_b_edit", None)
+        st.rerun()
+    with st.container(border=True):
+        desc = st.text_input("Descrição do documento", b.get("descricao") or "", key=f"{k}_desc",
+                             placeholder="[FEDERAL] DARF (IRPJ - Domínio)")
+        ids = [o["id"] for o in obrigs]
+        atual = b.get("obrigacao_id")
+        c = st.columns([3, 1])
+        oid = c[0].selectbox("Obrigação correspondente", ids, index=ids.index(atual) if atual in ids else None,
+                             placeholder="Selecione...", key=f"{k}_ob",
+                             format_func=lambda i: next(f"{o['nome']} [{o.get('departamento') or 'sem departamento'}]"
+                                                        for o in obrigs if o["id"] == i))
+        ativo = c[1].selectbox("Ativo?", [True, False], index=0 if b.get("ativo", True) else 1, format_func=_sn,
+                               key=f"{k}_ativo")
+        if b.get("obrigacao_nome") and not atual:
+            st.warning(f"No Acessórias este documento é da obrigação **{b['obrigacao_nome']}**, que não existe no Hub "
+                       "com esse nome. Escolha a obrigação equivalente.")
+        palavras = st.text_area(
+            "Palavras que reconhecem o PDF", b.get("palavras") or "", height=80, key=f"{k}_pal",
+            help="Todas precisam aparecer no texto do PDF (uma por linha ou separadas por vírgula). Em branco: usa a "
+                 "descrição sem o [grupo] e sem o (sistema).")
+        if b.get("envia_email"):
+            st.caption(f"Do Acessórias: envia e-mail **{b['envia_email']}** · cópia local **{_sn(b.get('copia_local'))}**"
+                       f" · ao reenviar **{b.get('reenviar') or '-'}** · sem demanda **{b.get('sem_demanda') or '-'}**")
+        c = st.columns([1, 1, 1, 3])
+        if c[0].button("Salvar", icon=":material/save:", type="primary", key=f"{k}_salvar", use_container_width=True):
+            try:
+                novo = go.salvar_item_base(esc, {"descricao": desc, "obrigacao_id": oid, "palavras": palavras,
+                                                 "ativo": ativo}, item_id)
+                _limpar_prefixo(f"{k}_")
+                st.session_state["go_b_edit"] = novo
+                _ok("Documento salvo.")
+                st.rerun()
+            except go.ErroGestao as x:
+                st.error(str(x))
+        if item_id and c[1].button("Excluir", icon=":material/delete:", key=f"{k}_excluir", use_container_width=True):
+            go.excluir_item_base(esc, item_id)
+            st.session_state.pop("go_b_edit", None)
+            _ok("Documento excluído da base.")
+            st.rerun()
+        if c[2].button("Voltar", icon=":material/undo:", key=f"{k}_voltar", use_container_width=True):
+            st.session_state.pop("go_b_edit", None)
+            st.rerun()
+
+
+# ---------------------------------------------------------------- consultar documentos
+
+def _consultar(esc: str, usuario: str, pode_configurar: bool) -> None:
+    st.caption("Mande até 30 PDFs para ver se o Hub reconhece cada um: empresa, obrigação, documento da base de "
+               "conhecimento e competência. **Só consulta:** não grava, não envia e-mail e não dá baixa.")
+    cfg = go.obter_config(esc)
+    ver = st.session_state.get("go_cd_ver", 0)
+    with st.container(border=True):
+        arqs = st.file_uploader("PDFs", type=["pdf"], accept_multiple_files=True, key=f"go_cd_up_{ver}")
+        c = st.columns([3, 1, 1], vertical_alignment="center")
+        usar_ia = c[0].checkbox("Usar a IA quando o layout e a base não reconhecerem", bool(cfg.get("usar_ia", True)),
+                                key="go_cd_ia")
+        if c[1].button("Consultar", icon=":material/search:", type="primary", key="go_cd_ok", disabled=not arqs,
+                       use_container_width=True):
+            if len(arqs) > 30:
+                st.error("Mande no máximo 30 PDFs por vez.")
+            else:
+                with st.spinner("Lendo os PDFs..."):
+                    st.session_state["go_cd_res"] = go.consultar_documentos(
+                        esc, [(a.name, a.getvalue()) for a in arqs], usar_ia=usar_ia)
+        if c[2].button("Limpar", icon=":material/close:", key="go_cd_limpar", use_container_width=True):
+            st.session_state.pop("go_cd_res", None)
+            st.session_state["go_cd_ver"] = ver + 1
+            st.rerun()
+    res = st.session_state.get("go_cd_res")
+    if not res:
+        return
+    ok = sum(1 for r in res if r["reconhecido"])
+    st.markdown(f"**Relatório:** {ok} de {len(res)} documento(s) reconhecido(s).")
+    st.dataframe([{"": "✅" if r["reconhecido"] else "⚠️", "Arquivo": r["arquivo"], "Empresa": r["empresa"],
+                   "Obrigação": r["obrigacao"], "Documento da base": r["base"], "Competência": r["competencia"],
+                   "Reconhecido por": r["metodo"]} for r in res],
+                 hide_index=True, use_container_width=True, height=min(38 + 35 * len(res), 420))
+    for i, r in enumerate(res):
+        cor = "green" if r["reconhecido"] else "orange"
+        with st.expander(f":{cor}[{'Reconhecido' if r['reconhecido'] else 'Não reconhecido'}] · {r['arquivo']}"):
+            c = st.columns(3)
+            c[0].markdown(f"**Empresa**  \n{r['empresa'] or '-'}  \n{r['cnpj']}")
+            c[1].markdown(f"**Obrigação**  \n{r['obrigacao'] or '-'}  \n{r['departamento']}")
+            c[2].markdown(f"**Competência**  \n{r['competencia'] or '-'}  \n{r['entrega']}")
+            c = st.columns(3)
+            c[0].markdown(f"**Documento da base**  \n{r['base'] or '-'}")
+            c[1].markdown(f"**Reconhecido por**  \n{r['metodo'] or '-'}")
+            c[2].markdown(f"**Motivo**  \n{r['motivo'] or '-'}")
+            if r["texto"]:
+                st.text_area("Texto lido do PDF", r["texto"], height=160, disabled=True, key=f"go_cd_txt_{ver}_{i}")
+
 
 def _robo(esc: str, usuario: str, pode_configurar: bool) -> None:
     cfg = go.obter_config(esc)

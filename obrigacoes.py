@@ -61,8 +61,23 @@ log = logging.getLogger(__name__)
 
 # Versão do app, mostrada na tela. A cada atualização: suba VERSAO e
 # acrescente a entrada no topo de NOVIDADES (o teste confere que batem).
-VERSAO = "1.18"
+VERSAO = "1.19"
 NOVIDADES = [
+    ("1.19", "08/12/2026", [
+        "Base de conhecimento (como no Acessórias): cada tipo de documento ligado à obrigação correspondente, "
+        "com as palavras que reconhecem o PDF. Importa a base do Acessórias colando o texto da página (ou o .txt) "
+        "e liga sozinho pelo nome da obrigação.",
+        "Reconhecimento dos PDFs em três passos: layout da obrigação, depois a base de conhecimento, depois a IA "
+        "(que agora recebe a descrição dos documentos de cada obrigação).",
+        "Consultar documentos: mande até 30 PDFs e veja o relatório de cada um (empresa, obrigação, documento da "
+        "base, competência e por onde foi reconhecido), sem enviar nem dar baixa.",
+        "Cadastro da empresa com mais campos: endereço, número, complemento, CEP, bairro, fone, site, NIRE, "
+        "inscrição municipal (e data), inscrições estaduais (várias, com data e UF, ou empresa isenta) e outros "
+        "identificadores. A pesquisa do CNPJ também preenche o endereço.",
+        "Corrigido: ao abrir uma empresa já cadastrada, os dados às vezes vinham em branco.",
+        "Cadastro de obrigação: depois de testar o layout com um PDF, o botão 'Vincular este PDF à obrigação' "
+        "usa o título do documento para o robô reconhecer e guarda o PDF como modelo na Base de conhecimento.",
+    ]),
     ("1.18", "08/12/2026", [
         "Regimes no jeito do Acessórias: lista com quantas obrigações e empresas cada regime tem e se está "
         "ativo; clicar no regime abre o cadastro dele.",

@@ -147,3 +147,31 @@ def test_regime_sugerido():
     assert go.regime_sugerido({"simples": True}, regs) == 1
     assert go.regime_sugerido({"simples": True}, regs + [{"id": 4, "nome": "Simples Nacional Comércio"}]) is None
     assert go.regime_sugerido({}, regs) is None
+
+
+def test_ler_base_acessorias_texto_e_planilha():
+    texto = "\n".join([
+        "Descrição da entrega automatizada", "Obrigação correspondente", "Envia e-mail?", "Cópia local?",
+        "Ao reenviar", "Sem demanda",
+        "[FEDERAL] DARF (IRPJ - Domínio)", "", "IRPJ Trimestral", "Agendado", "Sim", "Rep.M.A.A.", "Cria",
+        "[HONORARIO] Honorário (Asaas)", "", "Boleto Honorário 10", "Boleto Honorário 20", "Não", "Não",
+        "Ignora", "Ignora"])
+    its = go.ler_base_acessorias(texto)
+    assert [(i["descricao"], i["obrigacao_nome"]) for i in its] == [
+        ("[FEDERAL] DARF (IRPJ - Domínio)", "IRPJ Trimestral"),
+        ("[HONORARIO] Honorário (Asaas)", "Boleto Honorário 10"),
+        ("[HONORARIO] Honorário (Asaas)", "Boleto Honorário 20")]
+    assert its[0]["palavras"] == "DARF" and its[0]["copia_local"] and not its[1]["copia_local"]
+    tsv = ("Descrição\tObrigação\tEnvia\tCópia\tReenviar\tSem demanda\n"
+           "[X] Guia FGTS (Caixa)\tFGTS\tAgendado\tSim\tRep\tCria\n")
+    assert go.ler_base_acessorias(tsv)[0]["obrigacao_nome"] == "FGTS"
+
+
+def test_identificar_pela_base():
+    empresas, obs, pend = _ctx()
+    texto = "CNPJ 11.222.333/0001-81 Documento de Arrecadacao competencia 11/2026"
+    base = {10: [{"descricao": "[FEDERAL] Documento de Arrecadação (Domínio)", "palavras": "Documento de Arrecadacao"}]}
+    obs_sem_layout = {k: [{**o, "palavras": "", "alternativas": ""} for o in v] for k, v in obs.items()}
+    assert not go.identificar(texto, "a.pdf", empresas, obs_sem_layout, pend)["ok"]
+    r = go.identificar_pela_base(texto, "a.pdf", empresas, obs_sem_layout, pend, base)
+    assert r["ok"] and r["entrega_id"] == 101 and r["base"].startswith("[FEDERAL]")

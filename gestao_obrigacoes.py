@@ -509,6 +509,11 @@ def garantir_schema() -> None:
                 atualizado_em TIMESTAMPTZ NOT NULL DEFAULT now(),
                 UNIQUE (escritorio_id, cnpj)
             )""")
+        for col in ("endereco TEXT", "numero TEXT", "complemento TEXT", "cep TEXT", "bairro TEXT", "telefone TEXT",
+                    "website TEXT", "nire TEXT", "insc_municipal TEXT", "insc_municipal_data DATE",
+                    "ie_isenta BOOLEAN NOT NULL DEFAULT FALSE", "inscricoes_estaduais JSONB NOT NULL DEFAULT '[]'",
+                    "outros_ids TEXT"):
+            conn.execute(f"ALTER TABLE obg_empresas ADD COLUMN IF NOT EXISTS {col}")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS obg_contatos (
                 id BIGSERIAL PRIMARY KEY,
@@ -600,6 +605,23 @@ def garantir_schema() -> None:
                 usar_ia BOOLEAN NOT NULL DEFAULT TRUE,
                 atualizado_por TEXT,
                 atualizado_em TIMESTAMPTZ NOT NULL DEFAULT now()
+            )""")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS obg_base_conhecimento (
+                id BIGSERIAL PRIMARY KEY,
+                escritorio_id TEXT NOT NULL REFERENCES escritorios(id),
+                descricao TEXT NOT NULL,
+                obrigacao_id BIGINT REFERENCES obg_obrigacoes(id) ON DELETE SET NULL,
+                obrigacao_nome TEXT,
+                palavras TEXT,
+                envia_email TEXT,
+                copia_local BOOLEAN NOT NULL DEFAULT FALSE,
+                reenviar TEXT,
+                sem_demanda TEXT,
+                ativo BOOLEAN NOT NULL DEFAULT TRUE,
+                origem TEXT NOT NULL DEFAULT 'hub',
+                atualizado_em TIMESTAMPTZ NOT NULL DEFAULT now(),
+                UNIQUE (escritorio_id, descricao, obrigacao_nome)
             )""")
         conn.commit()
 
@@ -875,14 +897,36 @@ def obter_empresa(esc: str, empresa_id: int) -> Optional[dict]:
     return e
 
 
+CAMPOS_EMPRESA = ("codigo", "razao", "fantasia", "regime_id", "grupo", "cidade", "uf", "ativa", "observacao",
+                  "endereco", "numero", "complemento", "cep", "bairro", "telefone", "website", "nire",
+                  "insc_municipal", "insc_municipal_data", "ie_isenta", "inscricoes_estaduais", "outros_ids")
+
+
+def _ies(lista) -> list[dict]:
+    """Inscrições estaduais: [{ie, data (AAAA-MM-DD), uf}] sem linhas vazias."""
+    saida = []
+    for x in lista or []:
+        ie = str(x.get("ie") or "").strip()
+        if not ie:
+            continue
+        d = x.get("data")
+        if isinstance(d, (date, datetime)):
+            d = d.strftime("%Y-%m-%d")
+        saida.append({"ie": ie[:30], "data": str(d or "")[:10] or None, "uf": str(x.get("uf") or "").strip().upper()[:2]})
+    return saida
+
+
 def salvar_empresa(esc: str, dados: dict, empresa_id: Optional[int] = None) -> int:
     cnpj = so_digitos(dados.get("cnpj"))
     if len(cnpj) not in (11, 14):
         raise ErroGestao("CNPJ/CPF inválido")
     if not (dados.get("razao") or "").strip():
         raise ErroGestao("Informe a razão social")
-    campos = ("codigo", "razao", "fantasia", "regime_id", "grupo", "cidade", "uf", "ativa", "observacao")
-    vals = [dados.get(c, True) if c == "ativa" else dados.get(c) for c in campos]
+    campos = tuple(c for c in CAMPOS_EMPRESA if c in dados or c in ("codigo", "razao", "fantasia", "regime_id",
+                                                                    "grupo", "cidade", "uf", "ativa", "observacao"))
+    vals = [dados.get(c, True) if c == "ativa" else
+            Jsonb(_ies(dados.get(c))) if c == "inscricoes_estaduais" else
+            bool(dados.get(c)) if c == "ie_isenta" else dados.get(c) for c in campos]
     with auth.conectar() as conn:
         try:
             if empresa_id:
@@ -1048,8 +1092,13 @@ def consultar_cnpj(cnpj: str, _get=None) -> dict:
         r = _get(f"https://brasilapi.com.br/api/cnpj/v1/{num}", timeout=15)
         if r.status_code == 200:
             d = r.json()
+            tipo = (d.get("descricao_tipo_de_logradouro") or "").strip()
             return {"cnpj": num, "razao": (d.get("razao_social") or "").strip(),
                     "fantasia": (d.get("nome_fantasia") or "").strip(),
+                    "endereco": f"{tipo} {(d.get('logradouro') or '').strip()}".strip(),
+                    "numero": str(d.get("numero") or "").strip(), "complemento": (d.get("complemento") or "").strip(),
+                    "cep": so_digitos(d.get("cep")), "bairro": (d.get("bairro") or "").strip(),
+                    "inscricoes_estaduais": [],
                     "cidade": (d.get("municipio") or "").strip().title(), "uf": (d.get("uf") or "").strip(),
                     "email": (d.get("email") or "").strip().lower(),
                     "telefone": (d.get("ddd_telefone_1") or "").strip(),
@@ -1073,6 +1122,13 @@ def consultar_cnpj(cnpj: str, _get=None) -> dict:
             simples = d.get("simples") or {}
             return {"cnpj": num, "razao": (d.get("razao_social") or "").strip(),
                     "fantasia": (est.get("nome_fantasia") or "").strip(),
+                    "endereco": f"{est.get('tipo_logradouro') or ''} {est.get('logradouro') or ''}".strip(),
+                    "numero": str(est.get("numero") or "").strip(), "complemento": (est.get("complemento") or "").strip(),
+                    "cep": so_digitos(est.get("cep")), "bairro": (est.get("bairro") or "").strip(),
+                    "inscricoes_estaduais": [
+                        {"ie": i.get("inscricao_estadual"), "data": None,
+                         "uf": ((i.get("estado") or {}).get("sigla") or "")}
+                        for i in est.get("inscricoes_estaduais") or [] if i.get("inscricao_estadual") and i.get("ativo")],
                     "cidade": ((est.get("cidade") or {}).get("nome") or "").strip().title(),
                     "uf": ((est.get("estado") or {}).get("sigla") or "").strip(),
                     "email": (est.get("email") or "").strip().lower(),
@@ -1398,6 +1454,261 @@ def importar_acessorias(esc: str, conector=None, progresso=None) -> dict:
     return cont
 
 
+# ---------------------------------------------------------------- base de conhecimento
+# Cada item é um "tipo de documento" (como a Base de conhecimento do
+# Acessórias): uma descrição, a obrigação a que ele corresponde e as palavras
+# que reconhecem o PDF. Serve de layout extra e de contexto para a IA.
+
+_SEM_DEMANDA = {"cria", "ignora"}
+_SIM_NAO = {"sim", "nao"}
+
+
+def palavras_da_descricao(descricao: str) -> str:
+    """'[BALANCETE] Balancete (Fiscal - Questor)' -> 'Balancete'."""
+    t = re.sub(r"\[[^\]]*\]", " ", descricao or "")
+    t = re.sub(r"\([^)]*\)", " ", t)
+    t = re.sub(r"\s+", " ", t).strip(" -")
+    return t or (descricao or "").strip()
+
+
+def _item_base(desc, ob, env, cop, reenv, sem) -> dict:
+    return {"descricao": desc.strip()[:500], "obrigacao_nome": ob.strip()[:300], "envia_email": env.strip()[:40],
+            "copia_local": sem_acento(cop).strip() == "sim", "reenviar": reenv.strip()[:60],
+            "sem_demanda": sem.strip()[:20], "palavras": palavras_da_descricao(desc)}
+
+
+def ler_base_acessorias(texto: str) -> list[dict]:
+    """Lê a lista da Base de conhecimento do Acessórias (texto copiado da
+    página, ou planilha colada com colunas separadas por tab): descrição,
+    obrigação, envia e-mail, cópia local, ao reenviar, sem demanda."""
+    saida, vistos = [], set()
+
+    def add(item):
+        k = (sem_acento(item["descricao"]), sem_acento(item["obrigacao_nome"]))
+        if item["descricao"] and item["obrigacao_nome"] and k not in vistos:
+            vistos.add(k)
+            saida.append(item)
+
+    linhas = [l.strip() for l in (texto or "").replace("\r", "").split("\n")]
+    for l in linhas:  # planilha colada
+        partes = [x.strip() for x in l.split("\t")]
+        partes = [x for x in partes if x] if len(partes) >= 6 else []
+        if len(partes) >= 6 and sem_acento(partes[-1]) in _SEM_DEMANDA:
+            add(_item_base(*partes[-6:]))
+    if saida:
+        return saida
+    for i, l in enumerate(linhas):  # texto da página: pula o filtro e o cabeçalho
+        if sem_acento(l) == "sem demanda":
+            linhas = linhas[i + 1:]
+            break
+    # cada registro: descrição, uma ou mais obrigações, envia, cópia, ao reenviar, sem demanda
+    L = [l for l in linhas if l]
+    ini = 0
+    for k in range(4, len(L)):
+        if not (sem_acento(L[k]) in _SEM_DEMANDA and sem_acento(L[k - 2]) in _SIM_NAO and k - 3 > ini):
+            continue
+        if k + 1 < len(L) and sem_acento(L[k + 1]) in _SEM_DEMANDA and sem_acento(L[k - 1]) in _SIM_NAO:
+            continue  # aqui é o "Ao reenviar: Ignora"; o registro acaba na próxima linha
+        desc, obs = L[ini], L[ini + 1:k - 3]
+        for ob in obs:
+            add(_item_base(desc, ob, L[k - 3], L[k - 2], L[k - 1], L[k]))
+        ini = k + 1
+    return saida
+
+
+def _mapa_obrigacoes(conn, esc: str) -> dict[str, int]:
+    mapa = {}
+    for r in conn.execute("SELECT id, nome, mininome FROM obg_obrigacoes WHERE escritorio_id = %s ORDER BY ativa, id",
+                          (esc,)).fetchall():
+        for n in (r["mininome"], r["nome"]):
+            if n:
+                mapa[sem_acento(n).strip()] = r["id"]
+    return mapa
+
+
+def importar_base_conhecimento(esc: str, texto: str) -> dict:
+    """Grava os itens lidos (atualiza os que já existem, sem mexer nas
+    palavras que o escritório ajustou) e liga cada um à obrigação de mesmo
+    nome no Hub."""
+    itens = ler_base_acessorias(texto)
+    if not itens:
+        raise ErroGestao("Não achei itens da base de conhecimento nesse texto. Abra a Base de conhecimento no "
+                         "Acessórias, filtre 'Com alguma obrigação correspondente', mostre todos os registros, "
+                         "copie a página inteira (Ctrl+A, Ctrl+C) e cole aqui.")
+    novos = atualizados = ligados = 0
+    sem_ob: set[str] = set()
+    with auth.conectar() as conn:
+        mapa = _mapa_obrigacoes(conn, esc)
+        for it in itens:
+            oid = mapa.get(sem_acento(it["obrigacao_nome"]).strip())
+            if oid:
+                ligados += 1
+            else:
+                sem_ob.add(it["obrigacao_nome"])
+            r = conn.execute("""
+                INSERT INTO obg_base_conhecimento (escritorio_id, descricao, obrigacao_id, obrigacao_nome, palavras,
+                    envia_email, copia_local, reenviar, sem_demanda, origem)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'acessorias')
+                ON CONFLICT (escritorio_id, descricao, obrigacao_nome) DO UPDATE SET
+                    obrigacao_id = COALESCE(EXCLUDED.obrigacao_id, obg_base_conhecimento.obrigacao_id),
+                    envia_email = EXCLUDED.envia_email, copia_local = EXCLUDED.copia_local,
+                    reenviar = EXCLUDED.reenviar, sem_demanda = EXCLUDED.sem_demanda, atualizado_em = now()
+                RETURNING (xmax = 0) AS novo""",
+                (esc, it["descricao"], oid, it["obrigacao_nome"], it["palavras"], it["envia_email"],
+                 it["copia_local"], it["reenviar"], it["sem_demanda"])).fetchone()
+            if r["novo"]:
+                novos += 1
+            else:
+                atualizados += 1
+        conn.commit()
+    return {"lidos": len(itens), "novos": novos, "atualizados": atualizados, "ligados": ligados,
+            "sem_obrigacao": sorted(sem_ob)}
+
+
+def religar_base(esc: str) -> int:
+    """Liga à obrigação de mesmo nome os itens que ainda estão sem vínculo
+    (útil depois de cadastrar obrigações)."""
+    n = 0
+    with auth.conectar() as conn:
+        mapa = _mapa_obrigacoes(conn, esc)
+        for r in conn.execute("SELECT id, obrigacao_nome FROM obg_base_conhecimento WHERE escritorio_id = %s "
+                              "AND obrigacao_id IS NULL", (esc,)).fetchall():
+            oid = mapa.get(sem_acento(r["obrigacao_nome"]).strip())
+            if oid:
+                conn.execute("UPDATE obg_base_conhecimento SET obrigacao_id = %s WHERE id = %s", (oid, r["id"]))
+                n += 1
+        conn.commit()
+    return n
+
+
+def listar_base(esc: str) -> list[dict]:
+    with auth.conectar() as conn:
+        return [dict(r) for r in conn.execute("""
+            SELECT b.*, o.nome AS obrigacao, o.departamento FROM obg_base_conhecimento b
+            LEFT JOIN obg_obrigacoes o ON o.id = b.obrigacao_id
+            WHERE b.escritorio_id = %s ORDER BY b.descricao""", (esc,)).fetchall()]
+
+
+def salvar_item_base(esc: str, dados: dict, item_id: Optional[int] = None) -> int:
+    desc = (dados.get("descricao") or "").strip()
+    if not desc:
+        raise ErroGestao("Informe a descrição do documento")
+    palavras = (dados.get("palavras") or "").strip() or palavras_da_descricao(desc)
+    oid = dados.get("obrigacao_id") or None
+    with auth.conectar() as conn:
+        nome_ob = (conn.execute("SELECT nome FROM obg_obrigacoes WHERE id = %s AND escritorio_id = %s",
+                                (oid, esc)).fetchone() or {}).get("nome") if oid else None
+        vals = (desc[:500], oid, nome_ob, palavras, bool(dados.get("ativo", True)))
+        try:
+            if item_id:
+                conn.execute("""UPDATE obg_base_conhecimento SET descricao = %s, obrigacao_id = %s,
+                                obrigacao_nome = COALESCE(%s, obrigacao_nome), palavras = %s, ativo = %s,
+                                atualizado_em = now() WHERE id = %s AND escritorio_id = %s""",
+                             (*vals, item_id, esc))
+            else:
+                item_id = conn.execute("""INSERT INTO obg_base_conhecimento (escritorio_id, descricao, obrigacao_id,
+                                          obrigacao_nome, palavras, ativo) VALUES (%s,%s,%s,%s,%s,%s) RETURNING id""",
+                                       (esc, *vals)).fetchone()["id"]
+            conn.commit()
+        except Exception as e:  # noqa: BLE001
+            if "unique" in str(e).lower() or "duplicate" in str(e).lower():
+                raise ErroGestao("Esse documento já está ligado a essa obrigação") from e
+            raise
+    return item_id
+
+
+def excluir_item_base(esc: str, item_id: int) -> None:
+    with auth.conectar() as conn:
+        conn.execute("DELETE FROM obg_base_conhecimento WHERE id = %s AND escritorio_id = %s", (item_id, esc))
+        conn.commit()
+
+
+def _base_por_obrigacao(conn, esc: str) -> dict[int, list[dict]]:
+    saida: dict[int, list[dict]] = {}
+    for r in conn.execute("""SELECT id, descricao, obrigacao_id, palavras FROM obg_base_conhecimento
+                             WHERE escritorio_id = %s AND ativo AND obrigacao_id IS NOT NULL""", (esc,)).fetchall():
+        saida.setdefault(r["obrigacao_id"], []).append(dict(r))
+    return saida
+
+
+def identificar_pela_base(texto: str, nome_arquivo: str, empresas: list[dict], obrigacoes_por_empresa: dict,
+                          pendentes: list[dict], base: dict) -> dict:
+    """Como identificar(), mas usando as palavras de cada documento da base
+    de conhecimento como layout da obrigação a que ele está ligado."""
+    obs2 = {}
+    for eid, lista in obrigacoes_por_empresa.items():
+        obs2[eid] = [{**o, "palavras": b["palavras"], "alternativas": "", "excluir": o.get("excluir") or "",
+                      "_base": b["descricao"]}
+                     for o in lista for b in base.get(o["id"], []) if (b.get("palavras") or "").strip()]
+    res = identificar(texto, nome_arquivo, empresas, obs2, pendentes)
+    if res.get("obrigacao_id"):
+        norm = sem_acento(f"{nome_arquivo}\n{texto or ''}")
+        docs = [o for o in obs2.get(res["empresa_id"], []) if o["id"] == res["obrigacao_id"]
+                and pontuar_layout(norm, o)]
+        docs.sort(key=lambda o: -pontuar_layout(norm, o))
+        res["base"] = docs[0]["_base"] if docs else None
+        if res.get("ok"):
+            res["motivo"] = f"Identificado pela base de conhecimento ({res['base']})"
+    return res
+
+
+def _base_que_bate(texto: str, nome: str, base: dict, oid) -> Optional[str]:
+    norm = sem_acento(f"{nome}\n{texto or ''}")
+    melhor = sorted(((pontuar_layout(norm, {"palavras": b["palavras"]}), b["descricao"])
+                     for b in base.get(oid, []) if b.get("palavras")), reverse=True)
+    return melhor[0][1] if melhor and melhor[0][0] else None
+
+
+# ---------------------------------------------------------------- PDF modelo da obrigação
+
+_TIPOS_DOC = ("comprovante", "guia", "documento de arrecadacao", "declaracao", "recibo", "extrato", "certidao",
+              "darf", "das ", "dae", "relatorio", "demonstrativo", "balancete", "balanco", "folha", "holerite",
+              "nota fiscal", "situacao cadastral", "protocolo", "notificacao", "aviso", "termo",
+              "contrato", "alvara", "licenca", "parcelamento", "resumo", "livro", "apuracao", "fgts", "previdencia")
+
+
+def sugerir_layout(texto: str, nome_arquivo: str = "") -> dict:
+    """Do PDF modelo tira o título do documento (o que identifica o TIPO,
+    não a empresa) para usar como 'Precisa ter TODAS'.
+    Devolve {titulo, palavras}."""
+    linhas = []
+    for l in (texto or "").splitlines()[:40]:
+        l = re.sub(r"\s+", " ", l).strip(" -:|")
+        letras = sum(ch.isalpha() for ch in l)
+        if 8 <= len(l) <= 90 and letras >= 0.7 * len(l.replace(" ", "")) and not re.search(r"\d{3,}", l):
+            linhas.append(l)
+    tipo = [l for l in linhas if any(t in sem_acento(l) + " " for t in _TIPOS_DOC)]
+    escolha = tipo[:1] or linhas[:1]
+    if not escolha and nome_arquivo:
+        escolha = [re.sub(r"[_\-]+", " ", nome_arquivo.rsplit(".", 1)[0]).strip()]
+    return {"titulo": escolha[0] if escolha else "", "palavras": "\n".join(sem_acento(l) for l in escolha)}
+
+
+def salvar_layout(esc: str, obrigacao_id: int, palavras: str) -> None:
+    with auth.conectar() as conn:
+        conn.execute("UPDATE obg_obrigacoes SET palavras = %s, atualizado_em = now() WHERE id = %s "
+                     "AND escritorio_id = %s", (palavras or None, obrigacao_id, esc))
+        conn.commit()
+
+
+def vincular_pdf_modelo(esc: str, obrigacao_id: int, nome_arquivo: str, palavras: str, titulo: str) -> int:
+    """Guarda o PDF modelo na base de conhecimento, ligado à obrigação."""
+    desc = f"[MODELO] {titulo or nome_arquivo} ({nome_arquivo})"[:500]
+    with auth.conectar() as conn:
+        nome_ob = (conn.execute("SELECT nome FROM obg_obrigacoes WHERE id = %s AND escritorio_id = %s",
+                                (obrigacao_id, esc)).fetchone() or {}).get("nome")
+        if not nome_ob:
+            raise ErroGestao("Salve a obrigação antes de vincular o PDF")
+        r = conn.execute("""
+            INSERT INTO obg_base_conhecimento (escritorio_id, descricao, obrigacao_id, obrigacao_nome, palavras, origem)
+            VALUES (%s,%s,%s,%s,%s,'modelo')
+            ON CONFLICT (escritorio_id, descricao, obrigacao_nome) DO UPDATE SET palavras = EXCLUDED.palavras,
+                obrigacao_id = EXCLUDED.obrigacao_id, ativo = TRUE, atualizado_em = now()
+            RETURNING id""", (esc, desc, obrigacao_id, nome_ob, palavras)).fetchone()
+        conn.commit()
+    return r["id"]
+
+
 # ---------------------------------------------------------------- IA
 
 MODELO_IA = "claude-opus-5-5"
@@ -1418,21 +1729,28 @@ _ESQUEMA_IA = {
 
 
 def identificar_com_ia(chave: str, texto: str, nome_arquivo: str, candidatos: list[dict], obrigacoes: list[dict],
-                       _cliente=None) -> Optional[dict]:
+                       base: Optional[dict] = None, _cliente=None) -> Optional[dict]:
     """Pede à Claude a empresa, obrigação e competência. Só devolve com
     confiança alta (o resto vai para conferência)."""
     import anthropic
     cliente = _cliente or anthropic.Anthropic(api_key=chave, timeout=90, max_retries=2)
     lista_emp = "\n".join(f"- {formatar_cnpj(c['cnpj'])} | {c['razao']} | regime: {c.get('regime') or '-'}"
                           for c in candidatos[:60])
-    lista_ob = "\n".join(f"- id {o['id']}: {o['nome']} (depto {o.get('departamento') or '-'})"
+    base = base or {}
+
+    def _docs(oid):
+        ds = [b["descricao"] for b in base.get(oid, [])][:8]
+        return f" — documentos desta obrigação na base de conhecimento: {'; '.join(ds)}" if ds else ""
+
+    lista_ob = "\n".join(f"- id {o['id']}: {o['nome']} (depto {o.get('departamento') or '-'}){_docs(o['id'])}"
                          for o in obrigacoes[:300])
     prompt = (
         "Você identifica documentos fiscais/trabalhistas de um escritório de contabilidade (guias como DARF, DAS, "
         "DAE, FGTS, recibos, declarações, folha). Diga a qual empresa cliente, obrigação e competência este PDF "
         "pertence. Use só empresas e obrigações das listas. A obrigação precisa ser do regime da empresa. Se o "
         "documento trouxer o CNPJ do escritório de contabilidade, ignore-o: queremos o cliente. Na dúvida, "
-        "confiança baixa.\n\n"
+        "confiança baixa. Quando a obrigação traz os documentos da base de conhecimento do escritório, compare a "
+        "descrição deles (tipo do documento e sistema que o gera) com o PDF.\n\n"
         f"Empresas candidatas:\n{lista_emp or '(nenhuma: procure pelo nome)'}\n\nObrigações possíveis:\n{lista_ob}\n\n"
         f"Nome do arquivo: {nome_arquivo}\n\nTexto do PDF:\n{(texto or '')[:20000]}")
     resp = cliente.messages.create(
@@ -1510,6 +1828,7 @@ def processar_documento(esc: str, doc_id: int, usuario: str, manual: Optional[di
         if not doc:
             raise ErroGestao("Documento não encontrado")
         empresas, obs, pend = _contexto(conn, esc)
+        base = _base_por_obrigacao(conn, esc)
     texto = doc["texto"] or ""
     metodo = "manual" if manual else "regra"
     if manual:
@@ -1521,12 +1840,8 @@ def processar_documento(esc: str, doc_id: int, usuario: str, manual: Optional[di
                     and p["obrigacao_id"] == res["obrigacao_id"] and p["competencia"] == res["competencia"]), None)
         res["entrega_id"] = ent["id"] if ent else None
     else:
-        res = identificar(texto, doc["nome_arquivo"], empresas, obs, pend)
-        if not res["ok"] and cfg.get("usar_ia"):
-            chave = _chave_ia(esc) if _ia is None else "teste"
-            if chave:
-                res = _tentar_ia(chave, texto, doc["nome_arquivo"], res, empresas, obs, pend, _ia) or res
-                metodo = "ia" if res.get("ok") else metodo
+        res, metodo = _identificar_tudo(esc, texto, doc["nome_arquivo"], empresas, obs, pend, base,
+                                        bool(cfg.get("usar_ia")), _ia)
 
     if res.get("ok") and not res.get("entrega_id"):
         # competência sem entrega gerada: cria (a obrigação é do regime da empresa)
@@ -1582,13 +1897,14 @@ def processar_documento(esc: str, doc_id: int, usuario: str, manual: Optional[di
             "competencia": competencia_txt(res.get("competencia"))}
 
 
-def _tentar_ia(chave, texto, nome, res_regra, empresas, obs, pend, _ia=None) -> Optional[dict]:
+def _tentar_ia(chave, texto, nome, res_regra, empresas, obs, pend, _ia=None, base=None) -> Optional[dict]:
     achados = set(documentos_no_texto(f"{nome}\n{texto}"))
     candidatos = [e for e in empresas if e["cnpj"] in achados] or empresas
     ids_cand = {e["id"] for e in candidatos}
     obs_cand = {o["id"]: o for eid in ids_cand for o in obs.get(eid, [])}
     try:
-        dados = (_ia or identificar_com_ia)(chave, texto, nome, candidatos, list(obs_cand.values()))
+        extra = [{k: v for k, v in base.items() if k in obs_cand}] if base else []
+        dados = (_ia or identificar_com_ia)(chave, texto, nome, candidatos, list(obs_cand.values()), *extra)
     except Exception as e:  # noqa: BLE001 - IA fora do ar: fica para conferência
         log.warning("IA falhou: %s", e)
         return {**res_regra, "motivo": f"{res_regra['motivo']} (IA indisponível: {type(e).__name__})"}
@@ -1603,6 +1919,69 @@ def _tentar_ia(chave, texto, nome, res_regra, empresas, obs, pend, _ia=None) -> 
                 and p["competencia"] == comp), None)
     return {"empresa_id": emp["id"], "obrigacao_id": oid, "competencia": comp,
             "entrega_id": ent["id"] if ent else None, "ok": True, "motivo": f"IA: {dados.get('motivo')}"}
+
+
+def _identificar_tudo(esc, texto, nome, empresas, obs, pend, base, usar_ia, _ia=None) -> tuple[dict, str]:
+    """Layout da obrigação -> base de conhecimento -> IA. Devolve (resultado, método)."""
+    res = identificar(texto, nome, empresas, obs, pend)
+    if res["ok"]:
+        return res, "regra"
+    if base:
+        r2 = identificar_pela_base(texto, nome, empresas, obs, pend, base)
+        if r2["ok"]:
+            return r2, "base"
+        if r2.get("obrigacao_id") and not res.get("obrigacao_id"):
+            res = r2  # a base achou a obrigação, só faltou a competência
+    if usar_ia:
+        chave = _chave_ia(esc) if _ia is None else "teste"
+        if chave:
+            r3 = _tentar_ia(chave, texto, nome, res, empresas, obs, pend, _ia, base) or res
+            if r3.get("ok"):
+                return r3, "ia"
+            res = r3
+    return res, "regra"
+
+
+METODOS = {"regra": "Layout da obrigação", "base": "Base de conhecimento", "ia": "IA", "manual": "Conferido"}
+
+
+def consultar_documentos(esc: str, arquivos: list[tuple[str, bytes]], usar_ia: bool = True, _ia=None) -> list[dict]:
+    """Só consulta (não grava, não envia, não dá baixa): para cada PDF diz se
+    o Hub reconhece, por qual caminho, a empresa, a obrigação, o documento da
+    base de conhecimento e a competência."""
+    if len(arquivos) > 30:
+        raise ErroGestao("Mande no máximo 30 PDFs por vez")
+    with auth.conectar() as conn:
+        empresas, obs, pend = _contexto(conn, esc)
+        base = _base_por_obrigacao(conn, esc)
+        nomes_ob = {r["id"]: dict(r) for r in conn.execute(
+            "SELECT id, nome, departamento FROM obg_obrigacoes WHERE escritorio_id = %s", (esc,)).fetchall()}
+    saida = []
+    for nome, conteudo in arquivos:
+        item = {"arquivo": nome, "reconhecido": False, "metodo": "", "empresa": "", "cnpj": "", "obrigacao": "",
+                "departamento": "", "base": "", "competencia": "", "entrega": "", "motivo": "", "texto": ""}
+        if not conteudo or conteudo[:4] != b"%PDF":
+            saida.append({**item, "motivo": "O arquivo não é um PDF"})
+            continue
+        texto = extrair_texto_pdf(conteudo)
+        item["texto"] = texto[:4000]
+        if not texto.strip():
+            item["motivo"] = "PDF sem texto (imagem escaneada): "
+        res, metodo = _identificar_tudo(esc, texto, nome, empresas, obs, pend, base, usar_ia, _ia)
+        emp = next((e for e in empresas if e["id"] == res.get("empresa_id")), None)
+        ob = nomes_ob.get(res.get("obrigacao_id"))
+        ent = next((p for p in pend if res.get("entrega_id") and p["id"] == res["entrega_id"]), None)
+        item.update(
+            reconhecido=bool(res.get("ok")), metodo=METODOS.get(metodo, metodo) if res.get("ok") else "",
+            empresa=emp["razao"] if emp else "", cnpj=formatar_cnpj(emp["cnpj"]) if emp else "",
+            obrigacao=ob["nome"] if ob else "", departamento=(ob or {}).get("departamento") or "",
+            base=res.get("base") or (_base_que_bate(texto, nome, base, res.get("obrigacao_id")) or ""),
+            competencia=competencia_txt(res.get("competencia")),
+            entrega=(f"Pendente, prazo {data_br(ent['prazo'])}" if ent and ent.get("prazo") else
+                     "Pendente" if ent else ("Sem entrega pendente (será criada ao enviar)" if res.get("ok") else "")),
+            motivo=item["motivo"] + (res.get("motivo") or ""))
+        saida.append(item)
+    return saida
 
 
 def _conteudo(doc_id: int) -> bytes:
