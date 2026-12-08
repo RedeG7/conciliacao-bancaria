@@ -61,8 +61,18 @@ log = logging.getLogger(__name__)
 
 # Versão do app, mostrada na tela. A cada atualização: suba VERSAO e
 # acrescente a entrada no topo de NOVIDADES (o teste confere que batem).
-VERSAO = "1.16"
+VERSAO = "1.17"
 NOVIDADES = [
+    ("1.17", "08/12/2026", [
+        "Menu lateral: os grupos Controle de Obrigações e Gestão de Obrigações minimizam e aumentam ao "
+        "clicar no título.",
+        "Cadastro de Empresas no jeito do Acessórias: clicar na empresa abre o cadastro em tela própria; "
+        "botão Nova empresa no padrão; lupa ao lado do CNPJ pesquisa na Receita e preenche razão social, "
+        "fantasia, cidade, UF e contatos (sócios e e-mail).",
+        "Contatos: os departamentos de cada contato são escolhidos numa lista (quem recebe o quê).",
+        "Obrigações dessa empresa: agrupadas por departamento (abre e fecha), com no prazo, atraso, "
+        "vencendo e a vencer; Ativa? Sim/Não em cada uma, e Adicionar para incluir outra obrigação.",
+    ]),
     ("1.16", "08/12/2026", [
         "Cadastro de Obrigações no jeito do Acessórias: lista com departamento, quantidade de empresas, "
         "datas de entrega de cada mês, multa, robô, competência e lembrete. Clicar no nome abre a tela "

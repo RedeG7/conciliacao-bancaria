@@ -42,6 +42,16 @@ def _sel(evento, linhas):
     return linhas[i] if 0 <= i < len(linhas) else None
 
 
+def _escolha_ou_digite(alvo, rotulo: str, opcoes: list[str], atual, chave: str):
+    """Selectbox que aceita digitar um valor novo (Streamlit novo); no antigo,
+    cai num campo de texto."""
+    try:
+        return alvo.selectbox(rotulo, opcoes, index=opcoes.index(atual) if atual in opcoes else None,
+                              accept_new_options=True, placeholder="Escolha ou digite", key=chave)
+    except TypeError:
+        return alvo.text_input(rotulo, atual or "", key=chave, help=("Ex.: " + ", ".join(opcoes[:6])) if opcoes else None)
+
+
 def render(secao: str, esc: str, usuario: str, pode_configurar: bool) -> None:
     _msg()
     if secao in _SO_ADMIN and not pode_configurar:
@@ -278,104 +288,253 @@ def _conferir(esc: str, usuario: str, d: dict) -> None:
 # ---------------------------------------------------------------- empresas
 
 def _empresas(esc: str, usuario: str, pode_configurar: bool) -> None:
+    edit = st.session_state.get("go_e_edit")
+    if edit:
+        _tela_empresa(esc, None if edit == "nova" else int(edit))
+        return
     empresas = go.listar_empresas(esc)
     regimes = go.listar_regimes(esc)
-    f1, f2, f3, f4 = st.columns([2.2, 1.4, 1, 1])
+    f1, f2, f3, f4 = st.columns([2.2, 1.4, 1, 1.2])
     busca = go.sem_acento(f1.text_input("Procurar", placeholder="Razão, fantasia, CNPJ ou código", key="go_e_busca"))
     reg = f2.selectbox("Regime", ["Todos"] + [r["nome"] for r in regimes], key="go_e_reg")
     situ = f3.selectbox("Situação", ["Ativas", "Inativas", "Todas"], key="go_e_sit")
-    if f4.button("Nova empresa", icon=":material/add:", use_container_width=True, key="go_e_nova"):
+    f4.markdown("<div style='height:1.75rem'></div>", unsafe_allow_html=True)
+    if f4.button("Nova empresa", icon=":material/add_circle:", type="primary", use_container_width=True,
+                 key="go_e_nova"):
+        _limpar_form_empresa("nova")
         st.session_state["go_e_edit"] = "nova"
+        st.rerun()
     vis = [e for e in empresas
            if (not busca or busca in go.sem_acento(f"{e['razao']} {e.get('fantasia')} {e['cnpj']} {e.get('codigo')}"))
            and (reg == "Todos" or e.get("regime") == reg)
            and (situ == "Todas" or e["ativa"] == (situ == "Ativas"))]
-    st.caption(f"{len(vis)} de {len(empresas)} empresa(s). Clique numa linha para editar.")
-    if st.session_state.get("go_e_edit") == "nova":
-        _form_empresa(esc, None, regimes)
+    st.caption(f"{len(vis)} de {len(empresas)} empresa(s). Clique numa linha para abrir o cadastro.")
     if vis:
         dados = [{"Código": e.get("codigo") or "", "Razão social": e["razao"], "Nome fantasia": e.get("fantasia") or "",
-                  "CNPJ/CPF": go.formatar_cnpj(e["cnpj"]), "Regime": e.get("regime") or "",
-                  "Grupo": e.get("grupo") or "", "Contatos": e["qtd_contatos"], "E-mails": e.get("emails") or "",
+                  "CNPJ/CPF": go.formatar_cnpj(e["cnpj"]),
+                  "Cidade": f"{e.get('cidade') or ''}{' [' + e['uf'] + ']' if e.get('uf') else ''}",
+                  "Regime": e.get("regime") or "", "Grupo": e.get("grupo") or "", "Contatos": e["qtd_contatos"],
                   "Ativa": "Sim" if e["ativa"] else "Não"} for e in vis]
-        ev = st.dataframe(dados, hide_index=True, use_container_width=True, height=380, key="go_tab_emp",
+        ver = st.session_state.get("go_e_tab_ver", 0)
+        ev = st.dataframe(dados, hide_index=True, use_container_width=True, key=f"go_tab_emp_{ver}",
+                          height=min(38 + 35 * len(dados), 520),
                           on_select="rerun", selection_mode="single-row")
         sel = _sel(ev, vis)
-        if sel and st.session_state.get("go_e_edit") != "nova":
-            _form_empresa(esc, sel["id"], regimes)
-
-
-def _form_empresa(esc: str, empresa_id, regimes: list[dict]) -> None:
-    e = go.obter_empresa(esc, empresa_id) if empresa_id else {"contatos": [], "ajustes": {}, "ativa": True}
-    k = f"go_fe_{empresa_id or 'nova'}"
-    deptos = sorted({o["departamento"] for o in go.listar_obrigacoes(esc) if o.get("departamento")})
-    with st.container(border=True):
-        st.markdown(f"#### {'Nova empresa' if not empresa_id else html.escape(e['razao'])}")
-        c = st.columns([1.3, 1.6, 1.4, 0.7])
-        cnpj = c[0].text_input("CNPJ / CPF", go.formatar_cnpj(e.get("cnpj")), key=f"{k}_cnpj")
-        rids = [None] + [r["id"] for r in regimes]
-        regime_id = c[1].selectbox("Regime tributário", rids, index=rids.index(e.get("regime_id"))
-                                   if e.get("regime_id") in rids else 0,
-                                   format_func=lambda i: "Indefinido" if i is None else
-                                   next(r["nome"] for r in regimes if r["id"] == i), key=f"{k}_reg")
-        grupo = c[2].text_input("Grupo de empresas", e.get("grupo") or "", key=f"{k}_grupo")
-        codigo = c[3].text_input("ID / código", e.get("codigo") or "", key=f"{k}_cod")
-        c = st.columns([2.2, 0.6, 1.8, 1, 0.5])
-        razao = c[0].text_input("Razão social", e.get("razao") or "", key=f"{k}_razao")
-        ativa = c[1].selectbox("Ativa?", [True, False], index=0 if e.get("ativa", True) else 1,
-                               format_func=lambda b: "Sim" if b else "Não", key=f"{k}_ativa")
-        fantasia = c[2].text_input("Nome fantasia", e.get("fantasia") or "", key=f"{k}_fant")
-        cidade = c[3].text_input("Cidade", e.get("cidade") or "", key=f"{k}_cid")
-        uf = c[4].text_input("UF", e.get("uf") or "", key=f"{k}_uf", max_chars=2)
-
-        st.markdown("**Contatos na empresa** — quem recebe os documentos por e-mail. Em *Departamentos*, deixe "
-                    "vazio para receber de todos, ou escreva os departamentos separados por vírgula "
-                    f"({', '.join(deptos) or 'ex.: Fiscal, Pessoal'}).")
-        linhas = [{"Nome": x.get("nome") or "", "Cargo": x.get("cargo") or "", "E-mail": x.get("email") or "",
-                   "Celular": x.get("celular") or "", "Departamentos": ", ".join(x.get("departamentos") or []),
-                   "Recebe e-mail": bool(x.get("recebe", True))} for x in e["contatos"]]
-        editados = st.data_editor(linhas or [{"Nome": "", "Cargo": "", "E-mail": "", "Celular": "",
-                                              "Departamentos": "", "Recebe e-mail": True}],
-                                  num_rows="dynamic", use_container_width=True, key=f"{k}_cont",
-                                  column_config={"Recebe e-mail": st.column_config.CheckboxColumn(default=True)})
-
-        ajustes = dict(e.get("ajustes") or {})
-        todas = go.listar_obrigacoes(esc, so_ativas=True)
-        do_regime = set(go.obrigacoes_do_regime(esc, regime_id)) if regime_id else set()
-        st.markdown(f"**Obrigações desta empresa** — {len(do_regime)} vêm do regime. Desmarque as que esta "
-                    "empresa não entrega e acrescente as avulsas.")
-        nomes = {o["id"]: f"{o['nome']} [{o.get('departamento') or '-'}]" for o in todas}
-        manter = st.multiselect("Do regime", sorted(do_regime, key=lambda i: nomes.get(i, "")),
-                                default=[i for i in sorted(do_regime, key=lambda i: nomes.get(i, ""))
-                                         if ajustes.get(i) is not False],
-                                format_func=lambda i: nomes.get(i, str(i)), key=f"{k}_reg_ob")
-        avulsas = st.multiselect("Avulsas (fora do regime)", [i for i in nomes if i not in do_regime],
-                                 default=[i for i, inc in ajustes.items() if inc and i not in do_regime and i in nomes],
-                                 format_func=lambda i: nomes.get(i, str(i)), key=f"{k}_avul")
-        obs = st.text_area("Observação", e.get("observacao") or "", key=f"{k}_obs", height=68)
-        b1, b2 = st.columns([1, 4])
-        if b1.button("Salvar", type="primary", key=f"{k}_salvar", use_container_width=True):
-            novos_aj = {i: False for i in do_regime if i not in manter}
-            novos_aj.update({i: True for i in avulsas})
-            contatos = [{"nome": r.get("Nome"), "cargo": r.get("Cargo"), "email": r.get("E-mail"),
-                         "celular": r.get("Celular"), "recebe": r.get("Recebe e-mail", True),
-                         "departamentos": [d.strip() for d in (r.get("Departamentos") or "").split(",") if d.strip()]}
-                        for r in editados]
-            try:
-                go.salvar_empresa(esc, {"cnpj": cnpj, "codigo": codigo.strip() or None, "razao": razao.strip(),
-                                        "fantasia": fantasia.strip() or None, "regime_id": regime_id,
-                                        "grupo": grupo.strip() or None, "cidade": cidade.strip() or None,
-                                        "uf": uf.strip().upper() or None, "ativa": ativa,
-                                        "observacao": obs.strip() or None, "contatos": contatos,
-                                        "ajustes": novos_aj}, empresa_id)
-                st.session_state.pop("go_e_edit", None)
-                _ok("Empresa salva.")
-                st.rerun()
-            except go.ErroGestao as x:
-                st.error(str(x))
-        if not empresa_id and b2.button("Cancelar", key=f"{k}_canc"):
-            st.session_state.pop("go_e_edit", None)
+        if sel:
+            st.session_state["go_e_edit"] = sel["id"]
+            st.session_state["go_e_tab_ver"] = ver + 1  # ao voltar, a lista vem sem seleção
             st.rerun()
+
+
+def _limpar_form_empresa(sufixo) -> None:
+    for chave in [c for c in st.session_state if str(c).startswith(f"go_fe_{sufixo}_")]:
+        del st.session_state[chave]
+
+
+def _ini(chave: str, valor) -> None:
+    if chave not in st.session_state:
+        st.session_state[chave] = valor
+
+
+def _buscar_cnpj(k: str, regimes: list[dict]) -> None:
+    """Callback do botão Pesquisar: consulta a Receita e preenche os campos."""
+    try:
+        d = go.consultar_cnpj(st.session_state.get(f"{k}_cnpj", ""))
+    except go.ErroGestao as e:
+        st.session_state[f"{k}_cnpj_msg"] = ("erro", str(e))
+        return
+    st.session_state[f"{k}_cnpj"] = go.formatar_cnpj(d["cnpj"])
+    for campo, chave in (("razao", "razao"), ("fantasia", "fant"), ("cidade", "cid"), ("uf", "uf")):
+        if d.get(campo):
+            st.session_state[f"{k}_{chave}"] = d[campo]
+    sug = go.regime_sugerido(d, regimes)
+    if sug and not st.session_state.get(f"{k}_reg"):
+        st.session_state[f"{k}_reg"] = sug
+    contatos = st.session_state.get(f"{k}_cont_base") or []
+    if not any((c.get("Nome") or c.get("E-mail")) for c in contatos):
+        novos = [{"Nome": s["nome"].title(), "Cargo": s["cargo"], "E-mail": "", "Celular": "",
+                  "Departamentos": [], "Recebe e-mail": True} for s in d.get("socios", [])[:5]]
+        if d.get("email"):
+            if novos:
+                novos[0]["E-mail"] = d["email"]
+                novos[0]["Celular"] = d.get("telefone") or ""
+            else:
+                novos = [{"Nome": d["razao"], "Cargo": "", "E-mail": d["email"], "Celular": d.get("telefone") or "",
+                          "Departamentos": [], "Recebe e-mail": True}]
+        if novos:
+            st.session_state[f"{k}_cont_base"] = novos
+            st.session_state[f"{k}_cont_ver"] = st.session_state.get(f"{k}_cont_ver", 0) + 1
+    extra = []
+    if d.get("situacao"):
+        extra.append(f"situação {d['situacao']}")
+    if d.get("mei"):
+        extra.append("optante pelo MEI")
+    elif d.get("simples"):
+        extra.append("optante pelo Simples Nacional")
+    st.session_state[f"{k}_cnpj_msg"] = ("ok", "Dados da Receita preenchidos" + (f" ({', '.join(extra)})" if extra else "")
+                                         + ". Confira e clique em Salvar.")
+
+
+def _tela_empresa(esc: str, empresa_id) -> None:
+    regimes = go.listar_regimes(esc)
+    e = go.obter_empresa(esc, empresa_id) if empresa_id else {"contatos": [], "ajustes": {}, "ativa": True}
+    if empresa_id and not e:
+        st.session_state.pop("go_e_edit", None)
+        st.rerun()
+    k = f"go_fe_{empresa_id or 'nova'}"
+    obs = go.listar_obrigacoes(esc)
+    deptos = sorted({o["departamento"] for o in obs if o.get("departamento")}
+                    | {d for c in e["contatos"] for d in (c.get("departamentos") or [])})
+
+    t1, t2 = st.columns([5, 1])
+    t1.caption("Empresas › Cadastro de empresa cliente do escritório")
+    if t2.button("Voltar", icon=":material/undo:", key=f"{k}_voltar_top", use_container_width=True):
+        st.session_state.pop("go_e_edit", None)
+        st.rerun()
+
+    _ini(f"{k}_cnpj", go.formatar_cnpj(e.get("cnpj")))
+    _ini(f"{k}_reg", e.get("regime_id") or 0)
+    _ini(f"{k}_grupo", e.get("grupo") or "")
+    _ini(f"{k}_cod", e.get("codigo") or "")
+    _ini(f"{k}_razao", e.get("razao") or "")
+    _ini(f"{k}_ativa", bool(e.get("ativa", True)))
+    _ini(f"{k}_fant", e.get("fantasia") or "")
+    _ini(f"{k}_cid", e.get("cidade") or "")
+    _ini(f"{k}_uf", e.get("uf") or "")
+    _ini(f"{k}_cont_base", [{"Nome": x.get("nome") or "", "Cargo": x.get("cargo") or "", "E-mail": x.get("email") or "",
+                             "Celular": x.get("celular") or "", "Departamentos": list(x.get("departamentos") or []),
+                             "Recebe e-mail": bool(x.get("recebe", True))} for x in e["contatos"]])
+
+    with st.container(border=True):
+        c = st.columns([1.4, 0.45, 1.6, 1.4, 0.8], vertical_alignment="bottom")
+        cnpj = c[0].text_input("CNPJ / CPF", key=f"{k}_cnpj", placeholder="00.000.000/0000-00")
+        c[1].button("", icon=":material/search:", key=f"{k}_buscar", help="Pesquisar o CNPJ na Receita e preencher",
+                    on_click=_buscar_cnpj, args=(k, regimes), use_container_width=True)
+        rids = [0] + [r["id"] for r in regimes]  # 0 = indefinido
+        if st.session_state.get(f"{k}_reg") not in rids:
+            st.session_state[f"{k}_reg"] = 0
+        regime_id = c[2].selectbox("Regime tributário", rids, key=f"{k}_reg",
+                                   format_func=lambda i: "Indefinido" if not i else
+                                   next(r["nome"] for r in regimes if r["id"] == i)) or None
+        grupo = c[3].text_input("Grupo de empresas", key=f"{k}_grupo")
+        codigo = c[4].text_input("ID empresa", key=f"{k}_cod")
+        msg = st.session_state.pop(f"{k}_cnpj_msg", None)
+        if msg:
+            (st.success if msg[0] == "ok" else st.error)(msg[1])
+        c = st.columns([2.4, 0.7, 1.8, 1.1, 0.5])
+        razao = c[0].text_input("Razão social", key=f"{k}_razao")
+        ativa = c[1].selectbox("Ativa?", [True, False], format_func=_sn, key=f"{k}_ativa")
+        fantasia = c[2].text_input("Nome fantasia", key=f"{k}_fant")
+        cidade = c[3].text_input("Cidade", key=f"{k}_cid")
+        uf = c[4].text_input("UF", key=f"{k}_uf", max_chars=2)
+
+        st.markdown("**Contatos na empresa** — quem recebe os documentos por e-mail. Em *Departamentos* escolha de "
+                    "quais departamentos o contato recebe (vazio = recebe de todos).")
+        base = st.session_state[f"{k}_cont_base"] or [{"Nome": "", "Cargo": "", "E-mail": "", "Celular": "",
+                                                       "Departamentos": [], "Recebe e-mail": True}]
+        multi = hasattr(st.column_config, "MultiselectColumn")
+        if multi:
+            col_dep = st.column_config.MultiselectColumn("Departamentos", options=deptos, accept_new_options=True,
+                                                         width="large")
+        else:  # Streamlit antigo: departamentos separados por vírgula
+            base = [{**r, "Departamentos": ", ".join(r.get("Departamentos") or [])} for r in base]
+            col_dep = st.column_config.TextColumn("Departamentos", help="Separados por vírgula: " + ", ".join(deptos),
+                                                  width="large")
+        editados = st.data_editor(
+            base, num_rows="dynamic", use_container_width=True, key=f"{k}_cont_{st.session_state.get(f'{k}_cont_ver', 0)}",
+            column_config={"Departamentos": col_dep, "Recebe e-mail": st.column_config.CheckboxColumn(default=True)})
+        obs_txt = st.text_area("Observação", e.get("observacao") or "", key=f"{k}_obs", height=68)
+
+    b = st.columns(2)
+    if b[0].button("Salvar", icon=":material/save:", type="primary", key=f"{k}_salvar", use_container_width=True):
+        contatos = [{"nome": r.get("Nome"), "cargo": r.get("Cargo"), "email": r.get("E-mail"),
+                     "celular": r.get("Celular"), "recebe": r.get("Recebe e-mail", True) is not False,
+                     "departamentos": _lista_deptos(r.get("Departamentos"))}
+                    for r in editados]
+        try:
+            novo = go.salvar_empresa(esc, {"cnpj": cnpj, "codigo": codigo.strip() or None, "razao": razao.strip(),
+                                           "fantasia": fantasia.strip() or None, "regime_id": regime_id,
+                                           "grupo": grupo.strip() or None, "cidade": cidade.strip() or None,
+                                           "uf": uf.strip().upper() or None, "ativa": ativa,
+                                           "observacao": obs_txt.strip() or None, "contatos": contatos}, empresa_id)
+            _limpar_form_empresa(empresa_id or "nova")
+            st.session_state["go_e_edit"] = novo
+            _ok("Empresa salva." if empresa_id else "Empresa cadastrada. Agora confira as obrigações dela abaixo.")
+            st.rerun()
+        except go.ErroGestao as x:
+            st.error(str(x))
+    if b[1].button("Voltar", icon=":material/undo:", key=f"{k}_voltar", use_container_width=True):
+        st.session_state.pop("go_e_edit", None)
+        st.rerun()
+
+    if empresa_id:
+        _obrigacoes_da_empresa(esc, empresa_id, e, obs)
+    else:
+        st.caption("Depois de salvar, aparecem aqui as obrigações da empresa (as do regime e as avulsas).")
+
+
+def _lista_deptos(v) -> list[str]:
+    if isinstance(v, str):
+        v = v.split(",")
+    return [d.strip() for d in (v or []) if d and str(d).strip()]
+
+
+def _ativar_obrigacao(esc: str, empresa_id: int, oid: int, chave: str) -> None:
+    go.vincular_empresa(esc, oid, empresa_id, bool(st.session_state.get(chave)))
+
+
+def _abrir_obrigacao(oid: int) -> None:
+    st.session_state["ob_secao"] = "Cadastro de Obrigações"
+    st.session_state["go_o_edit"] = oid
+
+
+def _selos(x: dict) -> str:
+    return (f":green[**{x['ok']}** no prazo] · :red[**{x['atraso']}** atraso] · "
+            f":orange[**{x['vencendo']}** vencendo] · :blue[**{x['futuras']}** a vencer]")
+
+
+def _obrigacoes_da_empresa(esc: str, empresa_id: int, e: dict, obs: list[dict]) -> None:
+    hoje = datetime.now(go.FUSO).date()
+    lista = go.obrigacoes_cadastro_empresa(esc, empresa_id, hoje)
+    ativas = [x for x in lista if x["ativa"]]
+    with st.container(border=True):
+        st.markdown(f"**Obrigações dessa empresa** — {len(ativas)} ativa(s). Regime: "
+                    f"{html.escape(e.get('regime') or 'indefinido')}.")
+        ja = {x["id"] for x in ativas}
+        opcoes = [o for o in obs if o["ativa"] and o["id"] not in ja]
+        a, b = st.columns([5, 1], vertical_alignment="bottom")
+        nova = a.selectbox("Adicionar obrigação", [o["id"] for o in opcoes], index=None, placeholder="Selecione...",
+                           label_visibility="collapsed",
+                           format_func=lambda i: next(f"{o['nome']} [{o.get('departamento') or 'sem departamento'}]"
+                                                      for o in opcoes if o["id"] == i), key=f"go_eob_add_{empresa_id}")
+        if b.button("Adicionar", icon=":material/add_circle:", type="primary", key=f"go_eob_addb_{empresa_id}",
+                    disabled=nova is None, use_container_width=True):
+            go.vincular_empresa(esc, nova, empresa_id, True)
+            _ok("Obrigação adicionada a esta empresa.")
+            st.rerun()
+        if not lista:
+            st.caption("Nenhuma obrigação. Escolha o regime da empresa (as obrigações do regime vêm sozinhas) ou "
+                       "adicione acima.")
+            return
+        grupos: dict[str, list[dict]] = {}
+        for x in lista:
+            grupos.setdefault(x.get("departamento") or "Sem departamento", []).append(x)
+        for depto, itens in grupos.items():
+            soma = {c: sum(i[c] for i in itens if i["ativa"]) for c in ("ok", "atraso", "vencendo", "futuras")}
+            n = sum(1 for i in itens if i["ativa"])
+            with st.expander(f"**{depto}** · {n} obrigação(ões)   {_selos(soma)}"):
+                for x in itens:
+                    c = st.columns([2.6, 0.7, 3, 0.7, 1.4], vertical_alignment="center")
+                    c[0].button(x["nome"], key=f"go_eob_ab_{empresa_id}_{x['id']}", type="tertiary",
+                                on_click=_abrir_obrigacao, args=(x["id"],), help="Abrir a configuração da obrigação")
+                    c[1].caption("Regime" if x["do_regime"] else "Avulsa")
+                    c[2].markdown(_selos(x))
+                    c[3].caption(f"{x.get('tempo_previsto') or 0} min")
+                    chave = f"go_eob_at_{empresa_id}_{x['id']}"
+                    st.session_state[chave] = bool(x["ativa"])
+                    c[4].selectbox("Ativa?", [True, False], format_func=lambda v: f"Ativa? {_sn(v)}", key=chave,
+                                   label_visibility="collapsed", on_change=_ativar_obrigacao,
+                                   args=(esc, empresa_id, x["id"], chave))
 
 
 # ---------------------------------------------------------------- obrigações
@@ -506,13 +665,9 @@ def _tela_obrigacao(esc: str, oid) -> None:
         mininome = c[1].text_input("Mininome", o.get("mininome") or "", key=f"{k}_mini",
                                    help="Nome curto, usado no nome do arquivo e no e-mail.")
         dep_ops = deptos if not o.get("departamento") or o["departamento"] in deptos else deptos + [o["departamento"]]
-        departamento = c[2].selectbox("Departamento", dep_ops, index=dep_ops.index(o["departamento"])
-                                      if o.get("departamento") in dep_ops else None, accept_new_options=True,
-                                      placeholder="Escolha ou digite", key=f"{k}_dep")
+        departamento = _escolha_ou_digite(c[2], "Departamento", dep_ops, o.get("departamento"), f"{k}_dep")
         resp_ops = resps if not o.get("responsavel") or o["responsavel"] in resps else resps + [o["responsavel"]]
-        responsavel = c[3].selectbox("Responsável", resp_ops, index=resp_ops.index(o["responsavel"])
-                                     if o.get("responsavel") in resp_ops else None, accept_new_options=True,
-                                     placeholder="Escolha ou digite", key=f"{k}_resp")
+        responsavel = _escolha_ou_digite(c[3], "Responsável", resp_ops, o.get("responsavel"), f"{k}_resp")
         tempo = c[4].number_input("Tempo previsto (min)", 0, 10000, int(o.get("tempo_previsto") or 0), step=5,
                                   key=f"{k}_tempo")
 

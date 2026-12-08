@@ -930,6 +930,118 @@ def vincular_empresa(esc: str, obrigacao_id: int, empresa_id: int, entrega: bool
         conn.commit()
 
 
+def obrigacoes_cadastro_empresa(esc: str, empresa_id: int, hoje: date) -> list[dict]:
+    """Obrigações da empresa para a tela de cadastro (como no Acessórias):
+    as do regime (ativa = não excluída) + as avulsas, com o departamento e a
+    contagem das entregas: ok (no prazo), atraso (entregue depois ou vencida
+    sem entrega), vencendo (pendente com prazo em até 5 dias), futuras."""
+    with auth.conectar() as conn:
+        linhas = conn.execute("""
+            WITH regime AS (
+                SELECT x.obrigacao_id FROM obg_empresas e
+                  JOIN obg_regime_obrigacoes x ON x.regime_id = e.regime_id
+                 WHERE e.id = %(e)s AND e.escritorio_id = %(esc)s
+            ), ajuste AS (
+                SELECT obrigacao_id, incluir FROM obg_empresa_obrigacoes WHERE empresa_id = %(e)s
+            )
+            SELECT o.id, o.nome, o.mininome, o.departamento, o.responsavel, o.tempo_previsto, o.ativa AS obrig_ativa,
+                   (o.id IN (SELECT obrigacao_id FROM regime)) AS do_regime,
+                   COALESCE((SELECT incluir FROM ajuste a WHERE a.obrigacao_id = o.id), TRUE) AS ativa
+              FROM obg_obrigacoes o
+             WHERE o.escritorio_id = %(esc)s
+               AND (o.id IN (SELECT obrigacao_id FROM regime)
+                    OR o.id IN (SELECT obrigacao_id FROM ajuste WHERE incluir))
+             ORDER BY o.departamento NULLS LAST, o.nome""", {"e": empresa_id, "esc": esc}).fetchall()
+        cont = {}
+        for r in conn.execute("SELECT obrigacao_id, status, prazo, entregue_em FROM obg_entregas "
+                              "WHERE empresa_id = %s AND escritorio_id = %s", (empresa_id, esc)).fetchall():
+            c = cont.setdefault(r["obrigacao_id"], {"ok": 0, "atraso": 0, "vencendo": 0, "futuras": 0})
+            prazo = r["prazo"]
+            if r["status"] == DISPENSADA:
+                c["ok"] += 1
+            elif r["status"] == ENTREGUE:
+                atrasou = prazo and r["entregue_em"] and r["entregue_em"].astimezone(FUSO).date() > prazo
+                c["atraso" if atrasou else "ok"] += 1
+            elif prazo and prazo < hoje:
+                c["atraso"] += 1
+            elif prazo and prazo <= hoje + timedelta(days=5):
+                c["vencendo"] += 1
+            else:
+                c["futuras"] += 1
+    vazio = {"ok": 0, "atraso": 0, "vencendo": 0, "futuras": 0}
+    return [{**dict(l), **cont.get(l["id"], vazio)} for l in linhas]
+
+
+def consultar_cnpj(cnpj: str, _get=None) -> dict:
+    """Dados públicos do CNPJ (BrasilAPI; se falhar, publica.cnpj.ws):
+    razao, fantasia, cidade, uf, email, telefone, simples, mei, socios."""
+    num = so_digitos(cnpj)
+    if len(num) != 14 or not cnpj_valido(num):
+        raise ErroGestao("CNPJ inválido")
+    if _get is None:
+        import requests
+        _get = requests.get
+    erros = []
+    try:
+        r = _get(f"https://brasilapi.com.br/api/cnpj/v1/{num}", timeout=15)
+        if r.status_code == 200:
+            d = r.json()
+            return {"cnpj": num, "razao": (d.get("razao_social") or "").strip(),
+                    "fantasia": (d.get("nome_fantasia") or "").strip(),
+                    "cidade": (d.get("municipio") or "").strip().title(), "uf": (d.get("uf") or "").strip(),
+                    "email": (d.get("email") or "").strip().lower(),
+                    "telefone": (d.get("ddd_telefone_1") or "").strip(),
+                    "simples": bool(d.get("opcao_pelo_simples")), "mei": bool(d.get("opcao_pelo_mei")),
+                    "situacao": (d.get("descricao_situacao_cadastral") or "").strip(),
+                    "socios": [{"nome": (q.get("nome_socio") or "").strip(),
+                                "cargo": (q.get("qualificacao_socio") or "").strip()}
+                               for q in d.get("qsa") or [] if q.get("nome_socio")]}
+        if r.status_code == 404:
+            raise ErroGestao("CNPJ não encontrado na Receita")
+        erros.append(f"BrasilAPI {r.status_code}")
+    except ErroGestao:
+        raise
+    except Exception as e:  # noqa: BLE001
+        erros.append(f"BrasilAPI {type(e).__name__}")
+    try:
+        r = _get(f"https://publica.cnpj.ws/cnpj/{num}", timeout=15)
+        if r.status_code == 200:
+            d = r.json()
+            est = d.get("estabelecimento") or {}
+            simples = d.get("simples") or {}
+            return {"cnpj": num, "razao": (d.get("razao_social") or "").strip(),
+                    "fantasia": (est.get("nome_fantasia") or "").strip(),
+                    "cidade": ((est.get("cidade") or {}).get("nome") or "").strip().title(),
+                    "uf": ((est.get("estado") or {}).get("sigla") or "").strip(),
+                    "email": (est.get("email") or "").strip().lower(),
+                    "telefone": f"{est.get('ddd1') or ''}{est.get('telefone1') or ''}",
+                    "simples": simples.get("simples") == "Sim", "mei": simples.get("mei") == "Sim",
+                    "situacao": (est.get("situacao_cadastral") or "").strip(),
+                    "socios": [{"nome": (q.get("nome") or "").strip(),
+                                "cargo": ((q.get("qualificacao_socio") or {}).get("descricao") or "").strip()}
+                               for q in d.get("socios") or [] if q.get("nome")]}
+        if r.status_code == 404:
+            raise ErroGestao("CNPJ não encontrado na Receita")
+        erros.append(f"cnpj.ws {r.status_code}")
+    except ErroGestao:
+        raise
+    except Exception as e:  # noqa: BLE001
+        erros.append(f"cnpj.ws {type(e).__name__}")
+    raise ErroGestao("Não consegui consultar o CNPJ agora (" + ", ".join(erros) + "). Tente de novo em instantes.")
+
+
+def regime_sugerido(dados: dict, regimes: list[dict]) -> Optional[int]:
+    """MEI -> regime MEI; Simples -> o único regime 'Simples...' (se houver só um)."""
+    nomes = {r["id"]: sem_acento(r["nome"]) for r in regimes}
+    if dados.get("mei"):
+        ids = [i for i, n in nomes.items() if "mei" in n.split() or n.startswith("mei")]
+        return ids[0] if len(ids) == 1 else None
+    if dados.get("simples"):
+        ids = [i for i, n in nomes.items() if n.startswith("simples")]
+        return ids[0] if len(ids) == 1 else None
+    return None
+
+
 def feriados_escritorio(conn, esc: str) -> set[date]:
     return {r["data"] for r in conn.execute("SELECT data FROM obg_feriados WHERE escritorio_id = %s",
                                             (esc,)).fetchall()}

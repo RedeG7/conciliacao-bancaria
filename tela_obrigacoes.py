@@ -232,30 +232,53 @@ _SECOES = [
 def _ir_secao(nome: str) -> None:
     st.session_state["ob_secao"] = nome
     st.session_state.pop("go_o_edit", None)  # clicar no menu volta para a lista
+    st.session_state.pop("go_e_edit", None)
     if nome == "Dashboard" and st.session_state.pop("ob_filtro_cartao", False):
         # volta ao dashboard completo: tira o filtro que o clique no cartão aplicou
         st.session_state["ob_f_sit"] = []
         st.session_state["ob_f_envio"] = ""
 
 
+def _alternar_grupo(chave: str) -> None:
+    st.session_state[chave] = not st.session_state.get(chave, True)
+
+
+def _grupo(titulo: str, chave: str) -> bool:
+    """Título do grupo no menu lateral que minimiza/aumenta ao clicar."""
+    aberto = st.session_state.get(chave, True)
+    st.markdown('<div class="hh-sep"></div>', unsafe_allow_html=True)
+    st.button(titulo, key=f"grp_{chave}", type="tertiary", use_container_width=True,
+              icon=":material/expand_more:" if aberto else ":material/chevron_right:",
+              help="Minimizar" if aberto else "Aumentar", on_click=_alternar_grupo, args=(chave,))
+    return aberto
+
+
 def menu_lateral(pode_configurar: bool) -> None:
     """Telas do módulo no menu lateral do Hub, logo abaixo de "Aplicativos"
     (chamado por _sidebar_hub, já dentro do `with st.sidebar`, só quando o
-    app está aberto). Chaves nav_* = mesmo visual do menu do Hub."""
-    st.markdown('<div class="hh-sep"></div><div class="hh-sec">Controle de Obrigações</div>',
-                unsafe_allow_html=True)
+    app está aberto). Chaves nav_* = mesmo visual do menu do Hub. Os títulos
+    dos grupos minimizam/aumentam a lista ao clicar."""
+    st.markdown("""<style>
+        [class*="st-key-grp_"] button {justify-content:flex-start !important; padding:0 0 0 6px !important;
+            min-height:0 !important; color:#5b6a82 !important;}
+        [class*="st-key-grp_"] button p {font-size:11px !important; letter-spacing:1.5px; text-transform:uppercase;}
+        [class*="st-key-grp_"] button:hover, [class*="st-key-grp_"] button:hover p {color:#c3cddd !important;}
+        [class*="st-key-grp_"] button > div {flex-direction:row-reverse; justify-content:flex-end !important;
+            gap:6px; width:100%;}
+        </style>""", unsafe_allow_html=True)
     atual = st.session_state.get("ob_secao", "Dashboard")
-    for i, (nome, icone) in enumerate(_SECOES):
-        if nome == "Integração" and not pode_configurar:
-            continue
-        st.button(nome, key=f"nav_ob_{i}", icon=icone, use_container_width=True,
-                  type="primary" if nome == atual else "secondary", on_click=_ir_secao, args=(nome,))
-    st.markdown('<div class="hh-sep"></div><div class="hh-sec">Gestão de Obrigações</div>', unsafe_allow_html=True)
-    for i, (nome, icone) in enumerate(tgo.SECOES):
-        if nome == "Robô e e-mail" and not pode_configurar:
-            continue
-        st.button(nome, key=f"nav_go_{i}", icon=icone, use_container_width=True,
-                  type="primary" if nome == atual else "secondary", on_click=_ir_secao, args=(nome,))
+    if _grupo("Controle de Obrigações", "ob_menu_controle"):
+        for i, (nome, icone) in enumerate(_SECOES):
+            if nome == "Integração" and not pode_configurar:
+                continue
+            st.button(nome, key=f"nav_ob_{i}", icon=icone, use_container_width=True,
+                      type="primary" if nome == atual else "secondary", on_click=_ir_secao, args=(nome,))
+    if _grupo("Gestão de Obrigações", "ob_menu_gestao"):
+        for i, (nome, icone) in enumerate(tgo.SECOES):
+            if nome == "Robô e e-mail" and not pode_configurar:
+                continue
+            st.button(nome, key=f"nav_go_{i}", icon=icone, use_container_width=True,
+                      type="primary" if nome == atual else "secondary", on_click=_ir_secao, args=(nome,))
     st.markdown('<div class="hh-sep"></div>', unsafe_allow_html=True)
 
 

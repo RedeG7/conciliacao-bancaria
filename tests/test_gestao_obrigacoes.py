@@ -111,3 +111,39 @@ def test_competencias_novas():
     assert go.competencia_de("mes_seguinte", 2026, 12) == date(2027, 1, 1)
     assert set(go.COMPETENCIAS) >= {"mes_anterior", "dois_meses_antes", "tres_meses_antes", "ano_anterior",
                                     "ano_atual", "mesmo_mes", "mes_seguinte"}
+
+
+class _Resp:
+    def __init__(self, status, dados=None):
+        self.status_code, self._d = status, dados or {}
+
+    def json(self):
+        return self._d
+
+
+def test_consultar_cnpj_brasilapi_e_reserva():
+    import pytest
+    d = {"razao_social": "ALFA SERVICOS LTDA", "nome_fantasia": "ALFA", "municipio": "GOIANIA", "uf": "GO",
+         "email": "Contato@Alfa.com", "opcao_pelo_simples": True, "opcao_pelo_mei": False,
+         "qsa": [{"nome_socio": "ANA SILVA", "qualificacao_socio": "Sócio-Administrador"}]}
+    r = go.consultar_cnpj("11.222.333/0001-81", _get=lambda url, timeout: _Resp(200, d))
+    assert r["razao"] == "ALFA SERVICOS LTDA" and r["cidade"] == "Goiania" and r["email"] == "contato@alfa.com"
+    assert r["simples"] and r["socios"][0]["nome"] == "ANA SILVA"
+    # BrasilAPI fora -> publica.cnpj.ws
+    ws = {"razao_social": "ALFA", "estabelecimento": {"nome_fantasia": "A", "cidade": {"nome": "ANAPOLIS"},
+                                                       "estado": {"sigla": "GO"}}, "simples": {"mei": "Sim"}}
+    r = go.consultar_cnpj(ALFA, _get=lambda url, timeout: _Resp(503) if "brasilapi" in url else _Resp(200, ws))
+    assert r["cidade"] == "Anapolis" and r["mei"]
+    with pytest.raises(go.ErroGestao):
+        go.consultar_cnpj(ALFA, _get=lambda url, timeout: _Resp(404))
+    with pytest.raises(go.ErroGestao):
+        go.consultar_cnpj("11.222.333/0001-80", _get=lambda url, timeout: _Resp(200, d))
+
+
+def test_regime_sugerido():
+    regs = [{"id": 1, "nome": "Simples Nacional Serviço"}, {"id": 2, "nome": "MEI - Micro Empreendedor Individual"},
+            {"id": 3, "nome": "Lucro Presumido"}]
+    assert go.regime_sugerido({"mei": True}, regs) == 2
+    assert go.regime_sugerido({"simples": True}, regs) == 1
+    assert go.regime_sugerido({"simples": True}, regs + [{"id": 4, "nome": "Simples Nacional Comércio"}]) is None
+    assert go.regime_sugerido({}, regs) is None
