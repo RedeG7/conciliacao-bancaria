@@ -1,8 +1,15 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.19.1';
+export const VERSAO = '1.19.2';
 
 export const NOVIDADES = [
+  {
+    versao: '1.19.2',
+    data: '2026-12-08',
+    itens: [
+      'Correção: PDF e outros documentos que o cliente manda com legenda agora chegam como arquivo para abrir (antes aparecia só o nome do arquivo)',
+    ],
+  },
   {
     versao: '1.19.1',
     data: '2026-12-08',

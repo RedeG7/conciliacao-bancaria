@@ -63,7 +63,8 @@ export function textoDaMensagem(m) {
   if (m.documentMessage) return `[Documento] ${m.documentMessage.fileName || ''}`.trim();
   if (m.documentWithCaptionMessage?.message?.documentMessage) {
     const d = m.documentWithCaptionMessage.message.documentMessage;
-    return `[Documento] ${d.fileName || ''}${d.caption ? ` - ${d.caption}` : ''}`.trim();
+    const legenda = String(d.caption || '').trim();
+    return `[Documento] ${d.fileName || ''}${legenda && legenda !== String(d.fileName || '').trim() ? ` - ${legenda}` : ''}`.trim();
   }
   if (m.audioMessage) return '';
   if (m.stickerMessage) return '[Figurinha]';

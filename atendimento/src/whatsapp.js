@@ -237,8 +237,10 @@ class Conexao {
       if (deMim && waId && this.idsDoSistema.has(waId)) continue;
 
       let midia = null;
-      if (conteudo.imageMessage || conteudo.audioMessage || conteudo.documentMessage || conteudo.videoMessage || conteudo.stickerMessage) {
-        midia = await this.baixarMidia(msg, conteudo).catch((e) => {
+      // PDF com legenda vem embrulhado em documentWithCaptionMessage
+      const cm = conteudo.documentWithCaptionMessage?.message || conteudo;
+      if (cm.imageMessage || cm.audioMessage || cm.documentMessage || cm.videoMessage || cm.stickerMessage) {
+        midia = await this.baixarMidia(msg, cm).catch((e) => {
           console.error('[wa] erro ao baixar mídia:', e?.message || e);
           return null;
         });
