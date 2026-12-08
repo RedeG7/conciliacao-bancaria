@@ -9,7 +9,8 @@
 param([string]$Python = "$PSScriptRoot\.venv\Scripts\python.exe")
 
 $versaoPath = Join-Path $PSScriptRoot "VERSION_OBRIGACOES"
-$iconePath = Join-Path $PSScriptRoot "icon.ico"
+$iconePath = Join-Path $PSScriptRoot "icon_hub.ico"
+$logoPath = Join-Path $PSScriptRoot "icon_hub.png"
 
 Remove-Item -Force (Join-Path $PSScriptRoot "dist\obrigacoes_agente.exe") -ErrorAction SilentlyContinue
 
@@ -22,6 +23,7 @@ Remove-Item -Force (Join-Path $PSScriptRoot "dist\obrigacoes_agente.exe") -Error
     --paths "$PSScriptRoot" `
     --add-data "$versaoPath;." `
     --add-data "$iconePath;." `
+    --add-data "$logoPath;." `
     --hidden-import obrigacoes_agente `
     "$PSScriptRoot\gui_obrigacoes.py"
 

@@ -137,7 +137,7 @@ class Login:
         raiz.minsize(420, 0)
         raiz.resizable(False, False)
         try:
-            raiz.iconbitmap(str(_PASTA_DADOS / "icon.ico"))
+            raiz.iconbitmap(str(_PASTA_DADOS / "icon_hub.ico"))
         except Exception:  # noqa: BLE001
             pass
         cfg = _ler_cfg()
@@ -148,7 +148,12 @@ class Login:
 
         f = tk.Frame(raiz, padx=36, pady=20)
         f.pack(fill="both", expand=True)
-        tk.Label(f, text="Hub APP", font=("Segoe UI", 22, "bold"), fg="#1f9d55").pack(pady=(12, 0))
+        try:
+            self._logo = tk.PhotoImage(file=str(_PASTA_DADOS / "icon_hub.png"))
+            tk.Label(f, image=self._logo).pack(pady=(6, 0))
+        except Exception:  # noqa: BLE001
+            pass
+        tk.Label(f, text="Hub APP", font=("Segoe UI", 22, "bold"), fg="#1f9d55").pack(pady=(4, 0))
         tk.Label(f, text=NOME_APP, font=("Segoe UI", 15, "bold")).pack(pady=(2, 22))
         tk.Label(f, text="Usuário do Hub:", font=("Segoe UI", 10)).pack()
         e_user = ttk.Entry(f, textvariable=self.v_user, justify="center", font=("Segoe UI", 11))
@@ -205,7 +210,7 @@ class Janela:
         raiz.title(f"{NOME_APP} v{VERSAO_ATUAL}")
         raiz.geometry("760x520")
         try:
-            raiz.iconbitmap(str(_PASTA_DADOS / "icon.ico"))
+            raiz.iconbitmap(str(_PASTA_DADOS / "icon_hub.ico"))
         except Exception:  # noqa: BLE001
             pass
         cfg = _ler_cfg()
