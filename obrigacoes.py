@@ -61,8 +61,12 @@ log = logging.getLogger(__name__)
 
 # Versão do app, mostrada na tela. A cada atualização: suba VERSAO e
 # acrescente a entrada no topo de NOVIDADES (o teste confere que batem).
-VERSAO = "1.19"
+VERSAO = "1.20"
 NOVIDADES = [
+    ("1.20", "08/12/2026", [
+        "Cadastro de Empresas: clicar no nome da empresa abre o cadastro (antes só abria marcando a caixinha "
+        "da linha). Lista com 15 por página, como em Obrigações.",
+    ]),
     ("1.19", "08/12/2026", [
         "Base de conhecimento (como no Acessórias): cada tipo de documento ligado à obrigação correspondente, "
         "com as palavras que reconhecem o PDF. Importa a base do Acessórias colando o texto da página (ou o .txt) "

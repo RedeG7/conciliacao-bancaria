@@ -310,22 +310,40 @@ def _empresas(esc: str, usuario: str, pode_configurar: bool) -> None:
            if (not busca or busca in go.sem_acento(f"{e['razao']} {e.get('fantasia')} {e['cnpj']} {e.get('codigo')}"))
            and (reg == "Todos" or e.get("regime") == reg)
            and (situ == "Todas" or e["ativa"] == (situ == "Ativas"))]
-    st.caption(f"{len(vis)} de {len(empresas)} empresa(s). Clique numa linha para abrir o cadastro.")
-    if vis:
-        dados = [{"Código": e.get("codigo") or "", "Razão social": e["razao"], "Nome fantasia": e.get("fantasia") or "",
-                  "CNPJ/CPF": go.formatar_cnpj(e["cnpj"]),
-                  "Cidade": f"{e.get('cidade') or ''}{' [' + e['uf'] + ']' if e.get('uf') else ''}",
-                  "Regime": e.get("regime") or "", "Grupo": e.get("grupo") or "", "Contatos": e["qtd_contatos"],
-                  "Ativa": "Sim" if e["ativa"] else "Não"} for e in vis]
-        ver = st.session_state.get("go_e_tab_ver", 0)
-        ev = st.dataframe(dados, hide_index=True, use_container_width=True, key=f"go_tab_emp_{ver}",
-                          height=min(38 + 35 * len(dados), 520),
-                          on_select="rerun", selection_mode="single-row")
-        sel = _sel(ev, vis)
-        if sel:
-            _abrir_empresa(sel["id"])
-            st.session_state["go_e_tab_ver"] = ver + 1  # ao voltar, a lista vem sem seleção
-            st.rerun()
+    paginas = max(1, -(-len(vis) // _POR_PAGINA))
+    pag = min(st.session_state.get("go_e_pag", 1), paginas)
+    p1, p2, p3 = st.columns([4, 0.5, 0.5])
+    p1.caption(f"{len(vis)} de {len(empresas)} empresa(s) · pág {pag}/{paginas} · clique no nome da empresa para "
+               "abrir o cadastro")
+    if p2.button("", icon=":material/chevron_left:", key="go_e_ant", disabled=pag <= 1, use_container_width=True):
+        st.session_state["go_e_pag"] = pag - 1
+        st.rerun()
+    if p3.button("", icon=":material/chevron_right:", key="go_e_prox", disabled=pag >= paginas,
+                 use_container_width=True):
+        st.session_state["go_e_pag"] = pag + 1
+        st.rerun()
+    pesos = [0.6, 3, 2.2, 2, 1.5, 1.6, 0.7]
+    st.markdown("<style>[class*='st-key-go_e_abrir_'] button p{color:#4aa3df;font-weight:600;text-align:left}"
+                "[class*='st-key-go_e_abrir_'] button{padding:0;min-height:0;justify-content:flex-start}"
+                "[class*='st-key-go_e_lin_']{border-top:1px solid rgba(128,128,128,.25);padding-top:.4rem}</style>",
+                unsafe_allow_html=True)
+    with st.container(border=True):
+        h = st.columns(pesos)
+        for col, t in zip(h, ["**Cód.**", "**Razão social**", "**Nome fantasia**", "**CNPJ/CPF**", "**Cidade**",
+                              "**Regime**", "**Ativa**"]):
+            col.markdown(t)
+        for e in vis[(pag - 1) * _POR_PAGINA: pag * _POR_PAGINA]:
+            c = st.container(key=f"go_e_lin_{e['id']}").columns(pesos, vertical_alignment="center")
+            c[0].markdown(html.escape(str(e.get("codigo") or "")))
+            c[1].button(e["razao"], key=f"go_e_abrir_{e['id']}", type="tertiary", on_click=_abrir_empresa,
+                        args=(e["id"],), help="Abrir o cadastro da empresa")
+            c[2].markdown(html.escape(e.get("fantasia") or ""))
+            c[3].markdown(go.formatar_cnpj(e["cnpj"]))
+            c[4].markdown(html.escape(f"{e.get('cidade') or ''}{' [' + e['uf'] + ']' if e.get('uf') else ''}"))
+            c[5].markdown(html.escape(e.get("regime") or "Indefinido"))
+            c[6].markdown(_sn(e["ativa"]))
+        if not vis:
+            st.caption("Nenhuma empresa com esses filtros.")
 
 
 def _abrir_empresa(valor) -> None:
