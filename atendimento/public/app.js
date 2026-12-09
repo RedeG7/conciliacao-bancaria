@@ -941,7 +941,9 @@ function corpoMensagem(m) {
     }).join('');
   }
   // com o arquivo na tela, o rótulo [Documento]/[Vídeo] sobra: fica só o nome e a legenda
-  const texto = m.midia_url ? String(m.corpo || '').replace(/^\[(Documento|Vídeo)\]\s*/, '') : m.corpo;
+  let texto = m.midia_url ? String(m.corpo || '').replace(/^\[(Documento|Vídeo)\]\s*/, '') : m.corpo;
+  // nome de arquivo enviado antes da 1.21.1 com acento embaralhado ("SimulaÃ§Ã£o"): mostra certo
+  if (m.midia_url && /Ã[\u0080-¿]/.test(texto)) { try { texto = decodeURIComponent(escape(texto)); } catch { /* fica como está */ } }
   return midia + h(texto).replace(/\*([^*\n]+)\*/g, '<b>$1</b>');
 }
 

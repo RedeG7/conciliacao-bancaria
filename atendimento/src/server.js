@@ -29,6 +29,11 @@ const exigirPermissao = (chave) => (req, res, next) => (pode(req.usuario, chave)
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 16 * 1024 * 1024 } });
+// o navegador manda o nome em UTF-8, mas o multer lê como latin1 ("SimulaÃ§Ã£o" no lugar de "Simulação")
+function nomeDoArquivo(n) {
+  const s = String(n || 'arquivo');
+  try { const u = Buffer.from(s, 'latin1').toString('utf8'); return u.includes('�') ? s : u; } catch { return s; }
+}
 const uploadLote = multer({ storage: multer.memoryStorage(), limits: { fileSize: 16 * 1024 * 1024, files: 300 } });
 
 export const app = express();
@@ -197,7 +202,7 @@ api.post('/atendimentos/:id/mensagem', r(async (req, res) => {
 api.post('/atendimentos/:id/arquivo', upload.single('arquivo'), r(async (req, res) => {
   if (!req.file) throw new Error('Escolha o arquivo.');
   res.json(await atend.responderMidia(req.office, Number(req.params.id), req.usuario,
-    { buffer: req.file.buffer, mimetype: req.file.mimetype, nome: req.file.originalname }, String(req.body.legenda || '')));
+    { buffer: req.file.buffer, mimetype: req.file.mimetype, nome: nomeDoArquivo(req.file.originalname) }, String(req.body.legenda || '')));
 }));
 api.post('/mensagens/:id/encaminhar', r(async (req, res) => {
   const b = req.body || {};
