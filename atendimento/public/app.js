@@ -19,6 +19,7 @@ const ICONES = {
   clipe: '<path d="m20 11.5-8.2 8.2a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.4 8.4a1.7 1.7 0 0 1-2.4-2.4l7.7-7.7"/>',
   mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
   check: '<path d="m5 12 5 5 9-10"/>',
+  check2: '<path d="m2 12.5 4.5 4.5L15 7.5"/><path d="m10.5 16 1 1L20 7.5"/>',
   seta: '<path d="M15 5l-7 7 7 7"/>',
   mais: '<path d="M12 5v14M5 12h14"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
@@ -608,6 +609,14 @@ function aoApagarMensagem(m) {
   if (mudou) desenharMensagens();
 }
 
+// tiques como no WhatsApp: ✓ enviada, ✓✓ entregue, ✓✓ azul lida
+function tiques(m) {
+  if (m.autor === 'cliente' || m.autor === 'nota' || !m.wa_id || m.apagada_em) return '';
+  const st = Number(m.status_wa) || 1;
+  const t = st >= 3 ? 'Lida' : st === 2 ? 'Entregue' : 'Enviada';
+  return ` <span class="tique${st >= 3 ? ' lida' : ''}" title="${t}" aria-label="${t}">${ic(st >= 2 ? 'check2' : 'check', 'width="16" height="16"')}</span>`;
+}
+
 // pode editar: texto (sem arquivo) das suas (o gestor, qualquer uma da equipe); para o cliente, só até 15 minutos
 function podeEditar(m) {
   if (m.apagada_em || m.autor === 'cliente' || m.midia_url || !String(m.corpo || '').trim()) return false;
@@ -968,12 +977,12 @@ function desenharMensagens(rolar = false) {
         : m.autor === 'sistema' ? 'Mensagem automática'
           : m.autor === 'atendente' ? h(m.autor_nome || 'Atendente')
             : m.autor === 'cliente' && E.detalhe.atendimento.grupo && m.autor_nome ? h(m.autor_nome) : '';
-    const cit = m.dados?.resposta;
+    const cit = m.dados?.resposta && (m.dados.resposta.id || m.dados.resposta.corpo || m.dados.resposta.midia_tipo) ? m.dados.resposta : null;
     const citacao = cit ? `<div class="citacao" ${cit.id ? `data-acao="ir-msg" data-id="${cit.id}"` : ''}><b>${h(nomeAutorCitada(cit))}</b><span>${h(cit.corpo || (cit.midia_tipo ? `[${cit.midia_tipo}]` : ''))}</span></div>` : '';
     const apagada = m.apagada_em ? `<div class="aviso-apagada">🚫 ${m.apagada_por === 'Cliente' ? 'O cliente apagou esta mensagem' : `Mensagem apagada${m.apagada_por ? ` por ${h(m.apagada_por)}` : ''}`}</div>` : '';
     const lixo = podeApagar(m) ? `<button type="button" class="msg-apagar" data-acao="apagar-msg" data-id="${m.id}" title="Apagar mensagem" aria-label="Apagar mensagem">${ic('lixo', 'width="16" height="16"')}</button>` : '';
     const seta = m.apagada_em ? '' : `<button type="button" class="msg-seta" data-acao="menu-msg" data-id="${m.id}" title="Mais opções" aria-label="Mais opções da mensagem">${ic('seta-baixo', 'width="16" height="16"')}</button>`;
-    return `${sep}<div class="msg ${cls}${m.apagada_em ? ' apagada' : ''}" data-mid="${m.id}">${lixo}${seta}${autor ? `<div class="autor">${autor}</div>` : ''}${apagada}${citacao}${m.apagada_em ? `<div class="txt-apagado">${corpoMensagem(m)}</div>` : corpoMensagem(m)}<div class="rod">${m.editada_em && !m.apagada_em ? '<span class="editada">Editada</span> ' : ''}${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</div></div>`;
+    return `${sep}<div class="msg ${cls}${m.apagada_em ? ' apagada' : ''}" data-mid="${m.id}">${lixo}${seta}${autor ? `<div class="autor">${autor}</div>` : ''}${apagada}${citacao}${m.apagada_em ? `<div class="txt-apagado">${corpoMensagem(m)}</div>` : corpoMensagem(m)}<div class="rod">${m.editada_em && !m.apagada_em ? '<span class="editada">Editada</span> ' : ''}${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}${tiques(m)}</div></div>`;
   }).join('') || '<div class="vazio">Nenhuma mensagem ainda. Escreva a primeira.</div>';
   if (!rolar || perto) el.scrollTop = el.scrollHeight;
   $$('img', el).forEach((img) => img.addEventListener('load', () => { if (!rolar || perto) el.scrollTop = el.scrollHeight; }, { once: true }));
@@ -1014,6 +1023,32 @@ function desenharCompositor() {
   $('#enviar').onclick = enviar;
   $('#arquivo')?.addEventListener('change', (e) => enviarArquivo(e.target.files[0]));
   $('#gravar')?.addEventListener('click', gravarAudio);
+  // Ctrl+V com imagem (ou arquivo copiado): mostra a prévia para enviar
+  $('#texto').addEventListener('paste', (e) => {
+    if (E.modoCompositor === 'nota') return;
+    const arq = [...(e.clipboardData?.files || [])][0];
+    if (!arq) return;
+    e.preventDefault();
+    colarArquivo(arq);
+  });
+}
+
+function colarArquivo(arq) {
+  const img = arq.type.startsWith('image/');
+  const nome = arq.name && arq.name !== 'image.png' ? arq.name : `imagem-${new Date().toISOString().slice(0, 19).replace(/\D/g, '')}.${(arq.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`;
+  const arquivo = new File([arq], nome, { type: arq.type });
+  const url = img ? URL.createObjectURL(arquivo) : '';
+  const { el, fechar } = modal({
+    titulo: img ? 'Enviar imagem' : 'Enviar arquivo',
+    corpo: `${img ? `<img src="${url}" alt="Imagem colada" style="max-width:100%;max-height:50vh;display:block;margin:0 auto;border-radius:10px">` : `<div class="anexo" style="display:inline-flex">${ic('clipe', 'width="16" height="16"')} ${h(nome)}</div>`}
+      <input class="entrada" id="cola-legenda" placeholder="Legenda (opcional)" style="margin-top:12px">`,
+    pe: '<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="cola-ok">Enviar</button>',
+  });
+  const legenda = $('#cola-legenda', el);
+  setTimeout(() => legenda.focus(), 30);
+  const ir = () => { fechar(); if (url) URL.revokeObjectURL(url); enviarArquivo(arquivo, legenda.value.trim()); };
+  $('#cola-ok', el).onclick = ir;
+  legenda.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); ir(); } });
 }
 
 function sugerirRespostas(ta) {
@@ -1861,13 +1896,14 @@ function editarConexao(x = null) {
       <label class="campo"><span>Setor padrão</span><select class="entrada" id="x-setor"><option value="">Nenhum - a IA faz a triagem</option>${E.setores.map((s) => `<option value="${s.id}" ${s.id === x?.setor_id ? 'selected' : ''}>${h(s.nome)}</option>`).join('')}</select><small>As conversas deste número começam neste setor.</small></label>
       <label class="linha-chave" style="border:0;padding:4px 0"><span class="chave"><input type="checkbox" id="x-ia" ${x ? (x.ia_ativa ? 'checked' : '') : 'checked'}><span></span></span><span class="txt"><b>Assistente de IA nesta conexão</b><p>Desligado, as conversas vão direto para a fila.</p></span></label>
       <label class="linha-chave" style="border:0;padding:4px 0" id="x-bv-linha" ${x ? (x.ia_ativa ? 'hidden' : '') : 'hidden'}><span class="chave"><input type="checkbox" id="x-bv" ${x?.boas_vindas === false ? '' : 'checked'}><span></span></span><span class="txt"><b>Enviar mensagem automática com o protocolo</b><p>Quando o cliente chama, recebe "Recebemos sua mensagem... Seu protocolo é...". Desligado, o cliente não recebe nada até o atendente responder. O texto fica em Ajustes › Mensagens automáticas.</p></span></label>
+      <label class="linha-chave" style="border:0;padding:4px 0"><span class="chave"><input type="checkbox" id="x-ah" ${x?.aviso_horario === false ? '' : 'checked'}><span></span></span><span class="txt"><b>Enviar aviso de fora do horário</b><p>Fora do expediente ou no almoço, o cliente recebe o aviso com o horário de atendimento. Desligado, não recebe; a conversa entra na fila normalmente. O horário e o texto ficam em Ajustes › Horário e Mensagens automáticas.</p></span></label>
       <label class="linha-chave" style="border:0;padding:4px 0"><span class="chave"><input type="checkbox" id="x-grupos" ${x?.grupos ? 'checked' : ''}><span></span></span><span class="txt"><b>Receber mensagens de grupos</b><p>As conversas dos grupos em que este número participa entram na fila e podem ser respondidas por aqui. A assistente de IA não participa dos grupos.</p></span></label>`,
     pe: `${x ? '<button class="btn perigo" id="x-del" style="margin-right:auto">Excluir</button>' : ''}<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="x-ok">${x ? 'Salvar' : 'Criar e conectar'}</button>`,
     aoAbrir: (el, fechar) => {
       $('#x-ia', el).addEventListener('change', (e) => { $('#x-bv-linha', el).hidden = e.target.checked; });
       $('#x-ok', el).onclick = async () => {
         try {
-          const body = { nome: $('#x-nome', el).value, setorId: $('#x-setor', el).value, iaAtiva: $('#x-ia', el).checked, grupos: $('#x-grupos', el).checked, boasVindas: $('#x-bv', el).checked };
+          const body = { nome: $('#x-nome', el).value, setorId: $('#x-setor', el).value, iaAtiva: $('#x-ia', el).checked, grupos: $('#x-grupos', el).checked, boasVindas: $('#x-bv', el).checked, avisoHorario: $('#x-ah', el).checked };
           const r = await api(x ? `/conexoes/${x.id}` : '/conexoes', { method: x ? 'PUT' : 'POST', body });
           fechar();
           if (!x) await api(`/conexoes/${r.id}/conectar`, { method: 'POST' });

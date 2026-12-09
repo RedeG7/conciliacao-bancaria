@@ -246,6 +246,10 @@ ALTER TABLE conexoes ADD COLUMN IF NOT EXISTS historico_mensagens INTEGER;
 ALTER TABLE conexoes ADD COLUMN IF NOT EXISTS boas_vindas BOOLEAN NOT NULL DEFAULT TRUE;
 -- 1.20.0: mensagem editada (pela equipe ou pelo cliente)
 ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS editada_em TIMESTAMPTZ;
+-- 1.21.0: situação no WhatsApp das mensagens enviadas (1 enviada, 2 entregue, 3 lida)
+ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS status_wa SMALLINT;
+-- aviso automático de fora do horário / almoço, por conexão
+ALTER TABLE conexoes ADD COLUMN IF NOT EXISTS aviso_horario BOOLEAN NOT NULL DEFAULT TRUE;
 -- 1.13.0: nomes como estão salvos na agenda do celular (chegam ao ler o QR Code)
 CREATE TABLE IF NOT EXISTS agenda (
   office TEXT NOT NULL,

@@ -130,6 +130,8 @@ class Conexao {
       sock.ev.on('creds.update', saveCreds);
       sock.ev.on('connection.update', (u) => this.aoMudarConexao(sock, u).catch((e) => console.error('[wa] connection.update:', e)));
       sock.ev.on('messages.upsert', (m) => this.aoReceber(m).catch((e) => console.error('[wa] messages.upsert:', e)));
+      // tiques: entregue / lida das mensagens que este número enviou
+      sock.ev.on('messages.update', (l) => this.aoStatus(l).catch((e) => console.error('[wa] messages.update:', e)));
       sock.ev.on('messaging-history.set', (h) => this.aoHistorico(h).catch((e) => console.error('[wa] histórico:', e)));
       // nomes salvos na agenda do celular (sincronizados depois de ler o QR Code)
       sock.ev.on('contacts.upsert', (l) => this.aoContatos(l).catch((e) => console.error('[wa] contatos:', e)));
@@ -212,6 +214,15 @@ class Conexao {
     }
     const conhecido = this.lidParaNumero.get(remoteJid);
     return chaveTelefone(conhecido || remoteJid);
+  }
+
+  // status do WhatsApp: 2 servidor, 3 entregue, 4 lida, 5 ouvida
+  async aoStatus(lista = []) {
+    for (const u of lista || []) {
+      const st = Number(u?.update?.status);
+      if (!u?.key?.fromMe || !u.key.id || !(st >= 2)) continue;
+      await this.g.status?.({ conexaoId: this.id, office: this.office, waId: u.key.id, status: st >= 4 ? 3 : st === 3 ? 2 : 1 });
+    }
   }
 
   async aoReceber({ messages, type }) {

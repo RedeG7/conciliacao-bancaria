@@ -1,8 +1,18 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.20.1';
+export const VERSAO = '1.21.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.21.0',
+    data: '2026-12-09',
+    itens: [
+      'Tiques como no WhatsApp nas mensagens enviadas: ✓ enviada, ✓✓ entregue e ✓✓ azul quando o cliente lê (se o cliente desligou a confirmação de leitura, fica no ✓✓ cinza)',
+      'Colar imagem: copie uma imagem ou um print e aperte Ctrl+V na caixa de mensagem. Aparece a prévia com campo de legenda para enviar',
+      'Conexão: nova opção "Enviar aviso de fora do horário". Desligada, o cliente não recebe o aviso de fora do expediente ou do almoço; a conversa entra na fila normalmente',
+      'Citação de mensagem que o sistema não conhece não aparece mais como um quadro vazio',
+    ],
+  },
   {
     versao: '1.20.1',
     data: '2026-12-08',

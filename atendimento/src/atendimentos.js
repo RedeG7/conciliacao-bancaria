@@ -42,6 +42,20 @@ async function avisarMudanca(office, id) {
   return a;
 }
 
+// Tiques: 1 enviada, 2 entregue, 3 lida (só sobe, nunca volta)
+const statusPendente = new Map();
+export async function statusNoWhatsApp({ conexaoId, office, waId, status }) {
+  const m = await um('UPDATE mensagens SET status_wa = $3 WHERE conexao_id = $1 AND wa_id = $2 AND (status_wa IS NULL OR status_wa < $3) RETURNING *', [conexaoId, waId, status]);
+  if (!m) {
+    const atual = statusPendente.get(waId);
+    if (!atual || atual.status < status) statusPendente.set(waId, { status, em: Date.now() });
+    for (const [k, v] of statusPendente) if (Date.now() - v.em > 120000) statusPendente.delete(k);
+    return;
+  }
+  const dono = await um('SELECT id, setor_id, atendente_id, status, grupo, conexao_id FROM atendimentos WHERE id = $1', [m.atendimento_id]);
+  emitir(office, 'mensagem-alterada', m, dono);
+}
+
 export async function gravarMensagem({ atendimento, autor, autorId = null, autorNome = null, corpo = '', waId = null, midia = null, data = new Date(), dados = null }) {
   const m = await um(
     `INSERT INTO mensagens (atendimento_id, office, conexao_id, wa_id, autor, autor_id, autor_nome, corpo, midia_url, midia_tipo, criado_em, dados)
@@ -52,6 +66,12 @@ export async function gravarMensagem({ atendimento, autor, autorId = null, autor
       midia ? urlMidia(midia.arquivo) : null, midia?.tipo || null, data, dados ? JSON.stringify(dados) : null]
   );
   if (!m) return null; // eco repetido
+  // o WhatsApp às vezes confirma a entrega antes de a mensagem ser gravada
+  if (waId && statusPendente.has(waId)) {
+    const st = statusPendente.get(waId).status; statusPendente.delete(waId);
+    await q('UPDATE mensagens SET status_wa = $2 WHERE id = $1', [m.id, st]);
+    m.status_wa = st;
+  }
   await q('UPDATE atendimentos SET ultima_mensagem_em = GREATEST(ultima_mensagem_em, $2) WHERE id = $1', [atendimento.id, data]);
   const dono = await um('SELECT id, setor_id, atendente_id, status, grupo, conexao_id FROM atendimentos WHERE id = $1', [atendimento.id]);
   emitir(atendimento.office, 'mensagem', m, dono || atendimento);
@@ -216,7 +236,7 @@ export async function receberMensagem(ev) {
 
   // fora do horário (ou no almoço): avisa o cliente; a IA continua atendendo
   const horario = a.grupo ? null : situacaoHorario(cfg);
-  const fora = !!horario && !horario.aberto && ['ia', 'fila'].includes(a.status);
+  const fora = !!horario && !horario.aberto && ['ia', 'fila'].includes(a.status) && conexao.aviso_horario !== false;
   if (a.grupo) {
     if (novo) await avisarEquipe(a, cfg, 'Nova conversa de grupo na fila').catch(() => {});
   } else if (a.status === 'ia') {
