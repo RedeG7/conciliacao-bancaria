@@ -49,7 +49,7 @@ const CORES_AVATAR = ['#2563eb', '#7c3aed', '#0891b2', '#db2777', '#ea580c', '#1
 
 const E = {
   eu: null, setores: [], equipe: [], conexoes: [], respostas: [],
-  lista: [], abertos: [], filtro: (() => { try { return localStorage.getItem('atend.filtro') || 'fila'; } catch { return 'fila'; } })(), busca: '', setorFiltro: '',
+  lista: [], abertos: [], filtro: (() => { try { return localStorage.getItem('atend.filtro') || 'fila'; } catch { return 'fila'; } })(), busca: '', setorFiltro: '', conexaoGrupo: '',
   atualId: null, detalhe: null, modoCompositor: 'msg', resumoIA: null, mostrarDetalhe: false,
   rel: { de: '', ate: '', setor: '', atendente: '', conexao: '' },
 };
@@ -711,6 +711,7 @@ async function telaAtendimentos(id) {
             ${pode('iniciar') ? `<button class="btn primario icone" data-nova title="Nova conversa">${ic('mais')}</button>` : ''}
           </div>
           <div class="filtros-fila" id="filtros"></div>
+          <div class="filtros-fila" id="filtros-conexao" hidden></div>
           ${meusSetores().length > 1 ? `<select class="entrada" id="setor-filtro" style="height:32px;font-size:13px"><option value="">${meusSetores().length < E.setores.length ? 'Todos os meus setores' : 'Todos os setores'}</option>${meusSetores().map((s) => `<option value="${s.id}" ${String(s.id) === E.setorFiltro ? 'selected' : ''}>${h(s.nome)}</option>`).join('')}</select>` : ''}
         </div>
         <div class="lista" id="lista"></div>
@@ -775,10 +776,29 @@ function filtrar(lista) {
   const meu = E.eu.usuario.id;
   if (E.busca.trim()) return umPorContato(lista.filter((a) => !a.grupo || pode('grupos')));
   if (E.filtro === 'finalizado') return umPorContato(lista.filter((a) => a.status === 'finalizado'));
-  if (E.filtro === 'grupos') return lista.filter((a) => a.grupo && a.status !== 'finalizado');
+  if (E.filtro === 'grupos') return lista.filter((a) => a.grupo && a.status !== 'finalizado' && (!E.conexaoGrupo || String(a.conexao_id) === E.conexaoGrupo));
   const individuais = lista.filter((a) => !a.grupo);
   if (E.filtro === 'meus') return individuais.filter((a) => a.atendente_id === meu && a.status !== 'finalizado');
   return individuais.filter((a) => a.status === E.filtro);
+}
+
+// aba Grupos com mais de uma conexão: cada conexão com os grupos dela
+function desenharConexoesDosGrupos(grupos) {
+  const el = $('#filtros-conexao');
+  if (!el) return;
+  const porConexao = new Map();
+  for (const a of grupos) {
+    if (a.conexao_id == null) continue;
+    const c = porConexao.get(String(a.conexao_id)) || { nome: a.conexao_nome, n: 0 };
+    c.n++;
+    porConexao.set(String(a.conexao_id), c);
+  }
+  if (E.conexaoGrupo && !porConexao.has(E.conexaoGrupo)) E.conexaoGrupo = '';
+  el.hidden = E.filtro !== 'grupos' || !!E.busca.trim() || porConexao.size < 2;
+  if (el.hidden) { if (porConexao.size < 2) E.conexaoGrupo = ''; return; }
+  const opcoes = [['', 'Todos', grupos.length], ...[...porConexao].map(([id, c]) => [id, c.nome, c.n]).sort((x, y) => String(x[1]).localeCompare(String(y[1])))];
+  el.innerHTML = opcoes.map(([id, nome, n]) => `<button class="pilula ${E.conexaoGrupo === id ? 'ativa' : ''}" data-conexao-grupo="${h(id)}">${id ? '📱 ' : ''}${h(nome)} <b>${n}</b></button>`).join('');
+  $$('[data-conexao-grupo]', el).forEach((b) => b.onclick = () => { E.conexaoGrupo = b.dataset.conexaoGrupo; desenharLista(); });
 }
 
 function desenharLista() {
@@ -803,6 +823,7 @@ function desenharLista() {
     if (E.busca.trim()) { E.busca = ''; $('#busca').value = ''; carregarLista(); } // trocar de aba limpa a busca
     else if (tipoLista() !== E.tipoCarregado) carregarLista(); else desenharLista();
   });
+  desenharConexoesDosGrupos(grupos);
   // fila: quem chegou primeiro em cima; grupos e o resto: última mensagem em cima
   const itens = filtrar(E.lista).sort((x, y) => (x.status === 'fila' && y.status === 'fila' && !x.grupo && !y.grupo
     ? new Date(x.fila_em || x.criado_em) - new Date(y.fila_em || y.criado_em)
@@ -821,6 +842,7 @@ function desenharLista() {
         <div class="previa">${h(previa.split('\n')[0])}</div>
         <div class="l3">
           ${a.grupo && E.filtro !== 'grupos' ? '<span class="etiqueta grupo">👥 Grupo</span>' : ''}
+          ${a.grupo && a.conexao_nome && !$('#filtros-conexao')?.hidden ? `<span class="etiqueta" title="Conexão do grupo">📱 ${h(a.conexao_nome)}</span>` : ''}
           ${a.setor_nome ? `<span class="etiqueta"><span class="cor-ponto" style="background:${h(a.setor_cor)}"></span>${h(a.setor_nome)}</span>` : ''}
           ${a.origem === 'celular' ? '<span class="etiqueta">📱 Do celular</span>' : ''}
           ${a.origem === 'lote' ? '<span class="etiqueta finalizado">📎 Envio em lote</span>' : E.filtro !== a.status || E.busca.trim() ? `<span class="etiqueta ${a.status}">${STATUS[a.status]}</span>` : ''}

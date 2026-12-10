@@ -53,7 +53,7 @@ export async function statusNoWhatsApp({ conexaoId, office, waId, status }) {
     for (const [k, v] of statusPendente) if (Date.now() - v.em > 120000) statusPendente.delete(k);
     return;
   }
-  const dono = await um('SELECT id, setor_id, atendente_id, status, grupo, conexao_id, conexoes_grupo FROM atendimentos WHERE id = $1', [m.atendimento_id]);
+  const dono = await um('SELECT id, setor_id, atendente_id, status, grupo, conexao_id FROM atendimentos WHERE id = $1', [m.atendimento_id]);
   emitir(office, 'mensagem-alterada', m, dono);
 }
 
@@ -74,7 +74,7 @@ export async function gravarMensagem({ atendimento, autor, autorId = null, autor
     m.status_wa = st;
   }
   await q('UPDATE atendimentos SET ultima_mensagem_em = GREATEST(ultima_mensagem_em, $2) WHERE id = $1', [atendimento.id, data]);
-  const dono = await um('SELECT id, setor_id, atendente_id, status, grupo, conexao_id, conexoes_grupo FROM atendimentos WHERE id = $1', [atendimento.id]);
+  const dono = await um('SELECT id, setor_id, atendente_id, status, grupo, conexao_id FROM atendimentos WHERE id = $1', [atendimento.id]);
   emitir(atendimento.office, 'mensagem', m, dono || atendimento);
   return m;
 }
@@ -149,19 +149,43 @@ export async function receberMensagem(ev) {
 }
 
 // Conversa do grupo no escritório: uma só, qualquer que seja a conexão que recebeu.
-// Continua na conexão em que começou; troca só se aquela saiu do ar (desconectada) ou deixou de receber grupos.
+// Fica na conexão que criou o grupo. Se nenhuma do escritório criou, continua na que começou.
+// Só vai para outra se a dela foi desconectada, saiu do grupo ou deixou de receber grupos.
 async function conversaDoGrupo(conexao, ev) {
   const a = await um(
     `SELECT * FROM atendimentos WHERE office = $1 AND telefone = $2 AND grupo AND status <> 'finalizado' ORDER BY id LIMIT 1`,
     [conexao.office, ev.chave]
   );
   if (!a) return null;
-  const trocar = a.conexao_id !== conexao.id && !whatsapp.atendeGrupos(a.conexao_id);
-  if (!trocar && (a.conexao_id === conexao.id || a.conexoes_grupo.includes(conexao.id))) return a;
+  const certa = conexaoDoGrupo(a, conexao.id);
+  if (certa === a.conexao_id && (a.conexao_id === conexao.id || a.conexoes_grupo.includes(conexao.id))) return a;
   return um(
-    `UPDATE atendimentos SET conexao_id = CASE WHEN $3 THEN $2 ELSE conexao_id END,
+    `UPDATE atendimentos SET conexao_id = $3,
             conexoes_grupo = ARRAY(SELECT DISTINCT n FROM unnest(conexoes_grupo || conexao_id || $2::int) n WHERE n IS NOT NULL)
-      WHERE id = $1 RETURNING *`, [a.id, conexao.id, trocar]);
+      WHERE id = $1 RETURNING *`, [a.id, conexao.id, certa]);
+}
+const conexaoDoGrupo = (a, recebeu) => whatsapp.criadoraDoGrupo(a.office, a.telefone)
+  ?? (whatsapp.atendeGrupo(a.conexao_id, a.telefone) ? a.conexao_id : recebeu);
+
+// A conexão entrou no ar e o sistema soube em quais grupos ela está: cada conversa
+// de grupo aberta vai para a conexão que criou o grupo
+export async function organizarGrupos(c) {
+  if (!c.meusGrupos?.size) return 0;
+  const abertas = await todos(
+    `SELECT id, office, telefone, conexao_id FROM atendimentos
+      WHERE office = $1 AND grupo AND status <> 'finalizado' AND telefone = ANY($2::text[])`, [c.office, [...c.meusGrupos]]);
+  let mudou = 0;
+  for (const a of abertas) {
+    const certa = conexaoDoGrupo(a, c.id);
+    if (certa === a.conexao_id) continue;
+    await q(`UPDATE atendimentos SET conexao_id = $2,
+                   conexoes_grupo = ARRAY(SELECT DISTINCT n FROM unnest(conexoes_grupo || conexao_id || $2::int) n WHERE n IS NOT NULL)
+              WHERE id = $1`, [a.id, certa]);
+    await avisarMudanca(c.office, a.id);
+    mudou++;
+  }
+  if (mudou) console.log(`[grupos] ${mudou} conversas foram para a conexão que criou o grupo`);
+  return mudou;
 }
 // a mesma mensagem já chegou por outra conexão do grupo?
 const jaNoGrupo = (office, chave, waId) => um(
@@ -530,7 +554,7 @@ export async function apagarMensagem(office, msgId, usuario) {
 async function marcarApagada(office, m, por) {
   const b = await um('UPDATE mensagens SET apagada_em = NOW(), apagada_por = $2 WHERE id = $1 AND apagada_em IS NULL RETURNING *', [m.id, por]);
   if (!b) return m;
-  const dono = await um('SELECT id, setor_id, atendente_id, status, grupo, conexao_id, conexoes_grupo FROM atendimentos WHERE id = $1', [b.atendimento_id]);
+  const dono = await um('SELECT id, setor_id, atendente_id, status, grupo, conexao_id FROM atendimentos WHERE id = $1', [b.atendimento_id]);
   emitir(office, 'mensagem-apagada', b, dono);
   return b;
 }
@@ -571,7 +595,7 @@ export async function editarMensagem(office, msgId, usuario, texto) {
 
 async function marcarEditada(office, m, texto) {
   const b = await um('UPDATE mensagens SET corpo = $2, editada_em = NOW() WHERE id = $1 RETURNING *', [m.id, texto]);
-  const dono = await um('SELECT id, setor_id, atendente_id, status, grupo, conexao_id, conexoes_grupo FROM atendimentos WHERE id = $1', [b.atendimento_id]);
+  const dono = await um('SELECT id, setor_id, atendente_id, status, grupo, conexao_id FROM atendimentos WHERE id = $1', [b.atendimento_id]);
   emitir(office, 'mensagem-alterada', b, dono);
   return b;
 }

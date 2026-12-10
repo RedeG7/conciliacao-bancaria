@@ -64,9 +64,7 @@ export function podeVer(u, a) {
   if (!a) return false;
   if (a.atendente_id != null && Number(a.atendente_id) === Number(u?.id)) return true;
   // conexão fora das liberadas: não vê (vale junto com setores e permissões)
-  // (grupo: basta ter acesso a uma das conexões que estão nele)
-  if (a.conexao_id != null && !podeUsarConexao(u, a.conexao_id)
-    && !(a.grupo && (a.conexoes_grupo || []).some((id) => podeUsarConexao(u, id)))) return false;
+  if (a.conexao_id != null && !podeUsarConexao(u, a.conexao_id)) return false;
   const p = perms(u);
   // grupo fica aberto para toda a equipe: basta a permissão de grupos
   if (a.grupo) return !!p.grupos;
@@ -86,8 +84,7 @@ export function condicaoSQL(u, params, alias = 'a') {
   const base = condicaoBase(u, params, alias);
   if (!u || !limitaConexoes(u)) return base;
   params.push(u.conexoes.map(Number));
-  const n = params.length;
-  const conexao = `(${alias}.conexao_id = ANY($${n}::int[]) OR (${alias}.grupo AND ${alias}.conexoes_grupo && $${n}::int[]))`;
+  const conexao = `${alias}.conexao_id = ANY($${params.length}::int[])`;
   return base ? `(${conexao} AND ${base})` : conexao;
 }
 

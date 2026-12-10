@@ -70,15 +70,37 @@ class Conexao {
     this.cacheNumero = new Map();
     this.grupos = false; // recebe mensagens de grupos? (opção da conexão)
     this.nomesGrupos = new Map(); // jid do grupo -> { nome, em }
+    this.meusGrupos = null; // grupos em que este número está (null = ainda não consultado)
+    this.gruposCriados = new Set(); // grupos que este número criou
   }
 
   // Nome (assunto) do grupo, guardado por 1 hora
+  anotarGrupo(jid, meta) {
+    this.meusGrupos?.add(jid);
+    if (this.g.ehDaConexao(this, [meta.owner, meta.ownerPn])) this.gruposCriados.add(jid);
+    else this.gruposCriados.delete(jid);
+  }
+
+  // Ao conectar: em quais grupos este número está e quais foram criados por ele
+  async conhecerGrupos() {
+    if (!this.grupos || !this.socket || this.status !== 'conectado') return;
+    const todos = await this.socket.groupFetchAllParticipating();
+    const ids = Object.keys(todos || {});
+    if (!ids.length) return; // resposta vazia: não conclui nada
+    this.meusGrupos = new Set(ids);
+    this.gruposCriados = new Set();
+    for (const jid of ids) this.anotarGrupo(jid, todos[jid]);
+    console.log(`[wa] conexão #${this.id}: ${ids.length} grupos, ${this.gruposCriados.size} criados por ela`);
+    await this.g.aoConhecerGrupos?.(this);
+  }
+
   async nomeDoGrupo(jid) {
     const c = this.nomesGrupos.get(jid);
     if (c && Date.now() - c.em < 3600000) return c.nome;
     try {
       const meta = await this.socket?.groupMetadata(jid);
       const nome = meta?.subject || null;
+      if (meta) this.anotarGrupo(jid, meta);
       this.nomesGrupos.set(jid, { nome, em: Date.now() });
       return nome;
     } catch {
@@ -161,6 +183,7 @@ class Conexao {
       this.numero = numero;
       this.mudar('conectado', { numero });
       this.g.aoConectar?.(this, numero);
+      this.conhecerGrupos().catch((e) => console.error(`[wa] conexão #${this.id}: erro ao consultar os grupos:`, e?.message || e));
     }
     if (connection === 'close') {
       const codigo = lastDisconnect?.error?.output?.statusCode;
@@ -472,7 +495,10 @@ class Gerenciador {
 
   // liga/desliga o recebimento de grupos (opção "Receber grupos" da conexão)
   definirGrupos(id, office, aceita) {
-    this.pegar(id, office).grupos = !!aceita;
+    const c = this.pegar(id, office);
+    const ligou = aceita && !c.grupos;
+    c.grupos = !!aceita;
+    if (ligou) c.conhecerGrupos().catch((e) => console.error('[wa] erro ao consultar os grupos:', e?.message || e));
   }
 
   async conectar(id, office) {
@@ -554,6 +580,17 @@ class Gerenciador {
     return !!c && c.grupos && (c.status === 'conectado' || c.status === 'conectando');
   }
 
+  // a conexão pode responder neste grupo? (no ar, recebendo grupos e dentro dele)
+  atendeGrupo(id, jid) {
+    return this.atendeGrupos(id) && this.conexoes.get(Number(id)).meusGrupos?.has(jid) !== false;
+  }
+
+  // conexão do escritório que criou o grupo (null = outra pessoa criou, ou ainda não se sabe)
+  criadoraDoGrupo(office, jid) {
+    for (const c of this.conexoes.values()) if (c.office === office && c.gruposCriados.has(jid) && this.atendeGrupo(c.id, jid)) return c.id;
+    return null;
+  }
+
   // mensagem enviada pelo sistema por qualquer conexão do escritório
   enviadaPeloSistema(office, waId) {
     for (const c of this.conexoes.values()) if (c.office === office && c.idsDoSistema.has(waId)) return true;
@@ -562,17 +599,17 @@ class Gerenciador {
 
   // quem escreveu no grupo é uma das conexões do escritório? (pelo número ou pelo código "@lid")
   ehConexaoDoEscritorio(office, jids) {
-    const lista = jids.filter((j) => typeof j === 'string' && j);
-    const semAparelho = (j) => String(j || '').replace(/:\d+(?=@)/, '');
-    for (const c of this.conexoes.values()) {
-      if (c.office !== office) continue;
-      const lid = semAparelho(c.socket?.user?.lid);
-      const numero = c.numero ? chaveComparacao(c.numero) : '';
-      for (const j of lista) {
-        if (j.endsWith('@lid') ? lid && semAparelho(j) === lid : numero && chaveComparacao(chaveTelefone(j)) === numero) return true;
-      }
-    }
+    for (const c of this.conexoes.values()) if (c.office === office && this.ehDaConexao(c, jids)) return true;
     return false;
+  }
+
+  ehDaConexao(c, jids) {
+    const semAparelho = (j) => String(j || '').replace(/:\d+(?=@)/, '');
+    const lid = semAparelho(c.socket?.user?.lid);
+    const numero = c.numero ? chaveComparacao(c.numero) : '';
+    return jids.filter((j) => typeof j === 'string' && j).some((j) => (j.endsWith('@lid')
+      ? !!lid && semAparelho(j) === lid
+      : !!numero && chaveComparacao(chaveTelefone(j)) === numero));
   }
 
   // é o número da própria conexão? (avisos internos nunca vão para ele)

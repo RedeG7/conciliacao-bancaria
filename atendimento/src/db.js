@@ -268,7 +268,7 @@ ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS apagada_por TEXT;
 -- 1.19.0: foto de cada pessoa da equipe
 ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS foto TEXT;
 -- 1.21.2: grupo com várias conexões do escritório = uma conversa só.
--- conexoes_grupo: conexões que estão no grupo (quem pode usar qualquer uma delas vê a conversa)
+-- conexoes_grupo: conexões que já receberam mensagem do grupo; conexao_id é a dona (a que criou o grupo)
 -- unido_a: conversa repetida que foi juntada em outra (fica guardada, mas não aparece)
 ALTER TABLE atendimentos ADD COLUMN IF NOT EXISTS conexoes_grupo INTEGER[] NOT NULL DEFAULT '{}';
 ALTER TABLE atendimentos ADD COLUMN IF NOT EXISTS unido_a INTEGER;
