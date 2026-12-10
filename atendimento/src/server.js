@@ -127,7 +127,7 @@ api.get('/eventos', (req, res) => assinar(req.office, res, req.usuario));
 
 // atendimento de setor que a pessoa não atende: nem abre, nem mexe
 api.use('/atendimentos/:id', r(async (req, res, next) => {
-  const a = await um('SELECT id, setor_id, atendente_id, status, grupo FROM atendimentos WHERE office = $1 AND id = $2', [req.office, Number(req.params.id)]);
+  const a = await um('SELECT id, setor_id, atendente_id, status, grupo, conexao_id, conexoes_grupo FROM atendimentos WHERE office = $1 AND id = $2', [req.office, Number(req.params.id)]);
   if (!a || !podeVer(req.usuario, a)) return res.status(404).json({ erro: 'Atendimento não encontrado ou de outro setor.' });
   next();
 }));
@@ -136,7 +136,7 @@ api.use('/atendimentos/:id', r(async (req, res, next) => {
 api.get('/atendimentos', r(async (req, res) => {
   const { status = 'abertos', busca = '', setor, meus } = req.query;
   const params = [req.office];
-  const cond = ['a.office = $1'];
+  const cond = ['a.office = $1', 'a.unido_a IS NULL'];
   if (status === 'abertos') cond.push("a.status <> 'finalizado'");
   // status 'todos': a busca mostra também os finalizados (e os envios em lote)
   else if (['ia', 'fila', 'atendimento', 'finalizado'].includes(status)) cond.push(`a.status = '${status}'`);
@@ -156,7 +156,7 @@ api.get('/atendimentos', r(async (req, res) => {
   }
   const limite = status === 'finalizado' ? 200 : 500;
   const sql = `SELECT ${atend.CAMPOS_LISTA},
-         (SELECT COUNT(*)::int FROM atendimentos z WHERE z.office = a.office AND z.telefone = a.telefone) AS total_atendimentos
+         (SELECT COUNT(*)::int FROM atendimentos z WHERE z.office = a.office AND z.telefone = a.telefone AND z.unido_a IS NULL) AS total_atendimentos
        FROM atendimentos a
        LEFT JOIN contatos c ON c.id = a.contato_id
        LEFT JOIN setores s ON s.id = a.setor_id
@@ -178,8 +178,8 @@ api.get('/atendimentos/:id', r(async (req, res) => {
   const [mensagens, contato, anteriores] = await Promise.all([
     atend.mensagensDo(req.office, a.id),
     um(`SELECT c.*, (SELECT COALESCE(json_agg(json_build_object('tipo', i.tipo, 'numero', i.numero) ORDER BY i.id), '[]') FROM contato_identificadores i WHERE i.contato_id = c.id) AS identificadores FROM contatos c WHERE c.id = $1`, [a.contato_id]),
-    todos(`SELECT id, protocolo, status, assunto, criado_em, finalizado_em, avaliacao, setor_id, atendente_id, grupo, conexao_id FROM atendimentos
-            WHERE office = $1 AND telefone = $2 AND id <> $3 ORDER BY criado_em DESC LIMIT 30`, [req.office, a.telefone, a.id])
+    todos(`SELECT id, protocolo, status, assunto, criado_em, finalizado_em, avaliacao, setor_id, atendente_id, grupo, conexao_id, conexoes_grupo FROM atendimentos
+            WHERE office = $1 AND telefone = $2 AND id <> $3 AND unido_a IS NULL ORDER BY criado_em DESC LIMIT 30`, [req.office, a.telefone, a.id])
       .then((l) => l.filter((x) => podeVer(req.usuario, x)).slice(0, 10)),
   ]);
   // histórico do contato numa conversa só: as mensagens dos outros atendimentos

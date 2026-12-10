@@ -1,8 +1,16 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.21.1';
+export const VERSAO = '1.21.2';
 
 export const NOVIDADES = [
+  {
+    versao: '1.21.2',
+    data: '2026-12-10',
+    itens: [
+      'Correção: grupo com duas conexões do escritório dentro aparecia como duas conversas e a mensagem entrava em dobro. Agora cada grupo é uma conversa só, e a resposta sai por uma conexão só',
+      'As conversas repetidas de grupo que já existiam foram juntadas em uma, sem perder mensagens. Se a conexão do grupo for desconectada, a outra assume',
+    ],
+  },
   {
     versao: '1.21.1',
     data: '2026-12-09',

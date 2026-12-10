@@ -95,7 +95,11 @@ export async function importarHistorico({ conexaoId, office, itens }) {
     );
     const primeira = lista[0].data;
     const ultima = lista[lista.length - 1].data;
-    let a = await um(`SELECT id FROM atendimentos WHERE conexao_id = $1 AND telefone = $2 AND origem = 'celular' LIMIT 1`, [conexaoId, chave]);
+    // grupo: um histórico só no escritório, sem repetir o que outra conexão já trouxe
+    let a = grupo
+      ? await um(`UPDATE atendimentos SET conexoes_grupo = ARRAY(SELECT DISTINCT n FROM unnest(conexoes_grupo || conexao_id || $3::int) n WHERE n IS NOT NULL)
+                   WHERE id = (SELECT id FROM atendimentos WHERE office = $1 AND telefone = $2 AND origem = 'celular' AND unido_a IS NULL ORDER BY id LIMIT 1) RETURNING id`, [office, chave, conexaoId])
+      : await um(`SELECT id FROM atendimentos WHERE conexao_id = $1 AND telefone = $2 AND origem = 'celular' LIMIT 1`, [conexaoId, chave]);
     if (!a) {
       a = await um(
         `INSERT INTO atendimentos (office, protocolo, conexao_id, contato_id, telefone, status, origem, grupo, assunto, criado_em, finalizado_em, ultima_mensagem_em)
@@ -108,13 +112,15 @@ export async function importarHistorico({ conexaoId, office, itens }) {
       `INSERT INTO mensagens (atendimento_id, office, conexao_id, wa_id, autor, autor_nome, corpo, criado_em)
          SELECT $1, $2, $3, x.wa_id, x.autor, x.autor_nome, x.corpo, x.criado_em
            FROM unnest($4::text[], $5::text[], $6::text[], $7::text[], $8::timestamptz[]) AS x(wa_id, autor, autor_nome, corpo, criado_em)
+          WHERE NOT $9::boolean OR NOT EXISTS (SELECT 1 FROM mensagens y JOIN atendimentos o ON o.id = y.atendimento_id
+                                                WHERE y.wa_id = x.wa_id AND o.office = $2 AND o.telefone = $10)
        ON CONFLICT DO NOTHING`,
       [a.id, office, conexaoId,
         lista.map((m) => m.waId),
         lista.map((m) => (m.deMim ? 'atendente' : 'cliente')),
         lista.map((m) => (m.deMim ? 'Pelo celular' : grupo ? m.remetente || null : m.nome || null)),
         lista.map((m) => m.texto),
-        lista.map((m) => m.data)]
+        lista.map((m) => m.data), !!grupo, chave]
     );
     await q(
       `UPDATE atendimentos SET criado_em = LEAST(criado_em, $2), finalizado_em = GREATEST(finalizado_em, $3), ultima_mensagem_em = GREATEST(ultima_mensagem_em, $3) WHERE id = $1`,

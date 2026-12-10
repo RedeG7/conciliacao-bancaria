@@ -267,14 +267,19 @@ ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS apagada_em TIMESTAMPTZ;
 ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS apagada_por TEXT;
 -- 1.19.0: foto de cada pessoa da equipe
 ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS foto TEXT;
+-- 1.21.2: grupo com várias conexões do escritório = uma conversa só.
+-- conexoes_grupo: conexões que estão no grupo (quem pode usar qualquer uma delas vê a conversa)
+-- unido_a: conversa repetida que foi juntada em outra (fica guardada, mas não aparece)
+ALTER TABLE atendimentos ADD COLUMN IF NOT EXISTS conexoes_grupo INTEGER[] NOT NULL DEFAULT '{}';
+ALTER TABLE atendimentos ADD COLUMN IF NOT EXISTS unido_a INTEGER;
 UPDATE atendimentos SET origem = 'equipe' WHERE origem = 'cliente' AND assumido_em = criado_em AND fila_em = criado_em;
 
 -- 1.6.0: grupo fica sempre aberto e sem dono (só na aba Grupos)
 UPDATE atendimentos SET status = 'fila', atendente_id = NULL, assumido_em = NULL WHERE grupo AND status IN ('atendimento', 'ia');
 UPDATE atendimentos a SET status = 'fila', atendente_id = NULL, assumido_em = NULL, finalizado_em = NULL
-  WHERE a.grupo AND a.status = 'finalizado'
-    AND a.id = (SELECT MAX(b.id) FROM atendimentos b WHERE b.conexao_id = a.conexao_id AND b.telefone = a.telefone)
-    AND NOT EXISTS (SELECT 1 FROM atendimentos c WHERE c.conexao_id = a.conexao_id AND c.telefone = a.telefone AND c.status <> 'finalizado');
+  WHERE a.grupo AND a.status = 'finalizado' AND a.unido_a IS NULL
+    AND a.id = (SELECT MAX(b.id) FROM atendimentos b WHERE b.office = a.office AND b.telefone = a.telefone AND b.unido_a IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM atendimentos c WHERE c.office = a.office AND c.telefone = a.telefone AND c.status <> 'finalizado');
 `;
 
 export async function migrar() {

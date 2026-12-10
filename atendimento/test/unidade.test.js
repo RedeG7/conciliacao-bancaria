@@ -122,10 +122,12 @@ test('acesso por setor e permissões', async () => {
   assert.equal(podeVer(soFiscalWa, { setor_id: 1, atendente_id: null, status: 'fila', conexao_id: 7 }), true);
   assert.equal(podeVer(soFiscalWa, { setor_id: 1, atendente_id: null, status: 'fila', conexao_id: 8 }), false);
   assert.equal(podeVer(soFiscalWa, { setor_id: 1, atendente_id: null, status: 'fila', grupo: true, conexao_id: 8 }), false);
+  // grupo com duas conexões dentro: basta ter acesso a uma delas
+  assert.equal(podeVer(soFiscalWa, { setor_id: 1, atendente_id: null, status: 'fila', grupo: true, conexao_id: 8, conexoes_grupo: [7, 8] }), true);
   const pc = ['x'];
-  assert.equal(condicaoSQL(soFiscalWa, pc), 'a.conexao_id = ANY($2::int[])');
+  assert.equal(condicaoSQL(soFiscalWa, pc), '(a.conexao_id = ANY($2::int[]) OR (a.grupo AND a.conexoes_grupo && $2::int[]))');
   assert.deepEqual(pc, ['x', [7]]);
-  assert.equal(condicaoSQL({ ...fiscal, conexoes: [7] }, ['x']), '(a.conexao_id = ANY($4::int[]) AND (a.grupo OR (a.atendente_id = $3 OR ((a.setor_id = ANY($2::int[]))))))');
+  assert.equal(condicaoSQL({ ...fiscal, conexoes: [7] }, ['x']), '((a.conexao_id = ANY($4::int[]) OR (a.grupo AND a.conexoes_grupo && $4::int[])) AND (a.grupo OR (a.atendente_id = $3 OR ((a.setor_id = ANY($2::int[]))))))');
   assert.equal(permissoesEfetivas('gestor', {}).relatorios, true);
   assert.equal(permissoesEfetivas('atendente', {}).relatorios, false);
 });

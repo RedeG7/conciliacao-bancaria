@@ -10,6 +10,7 @@ import makeWASocket, {
   makeCacheableSignalKeyStore,
   fetchLatestBaileysVersion,
   downloadMediaMessage,
+  generateMessageIDV2,
 } from '@whiskeysockets/baileys';
 import QRCode from 'qrcode';
 import pino from 'pino';
@@ -248,8 +249,10 @@ class Conexao {
       }
       if (conteudo.protocolMessage || conteudo.reactionMessage || conteudo.senderKeyDistributionMessage && !textoDaMensagem(conteudo)) continue;
       let texto = textoDaMensagem(conteudo);
-      const deMim = !!msg.key.fromMe;
+      // no grupo, o que sai de outra conexão do escritório também é da equipe, não de um cliente
+      const deMim = !!msg.key.fromMe || (grupo && this.g.ehConexaoDoEscritorio(this.office, [msg.key.participant, msg.key.participantAlt, msg.key.participantPn]));
       const waId = msg.key.id;
+      if (grupo && waId && this.g.enviadaPeloSistema(this.office, waId)) continue;
       // eco do que o próprio sistema mandou: já está gravado
       if (deMim && waId && this.idsDoSistema.has(waId)) continue;
 
@@ -431,13 +434,12 @@ class Conexao {
     if (!this.socket || this.status !== 'conectado') throw new Error('Esta conexão de WhatsApp não está conectada.');
     const jid = chave.endsWith('@g.us') ? chave : await this.jidParaEnvio(chave);
     const quoted = citar?.waId ? { key: { remoteJid: jid, fromMe: !!citar.deMim, id: citar.waId }, message: { conversation: citar.texto || ' ' } } : undefined;
-    const enviada = await this.socket.sendMessage(jid, conteudo, quoted ? { quoted } : undefined);
-    const id = enviada?.key?.id || null;
-    if (id) {
-      this.idsDoSistema.add(id);
-      if (this.idsDoSistema.size > 2000) this.idsDoSistema.delete(this.idsDoSistema.values().next().value);
-    }
-    return id;
+    // o id é marcado antes de enviar: em grupo, outra conexão do escritório pode receber a mensagem na mesma hora
+    const id = generateMessageIDV2(this.socket.user?.id);
+    this.idsDoSistema.add(id);
+    if (this.idsDoSistema.size > 2000) this.idsDoSistema.delete(this.idsDoSistema.values().next().value);
+    const enviada = await this.socket.sendMessage(jid, conteudo, { messageId: id, ...(quoted ? { quoted } : {}) });
+    return enviada?.key?.id || null;
   }
 }
 
@@ -544,6 +546,33 @@ class Gerenciador {
     }
     const waId = await c.enviar(chave, conteudo);
     return { waId, arquivo, tipo };
+  }
+
+  // a conexão está no ar (ou voltando) e recebe grupos?
+  atendeGrupos(id) {
+    const c = this.conexoes.get(Number(id));
+    return !!c && c.grupos && (c.status === 'conectado' || c.status === 'conectando');
+  }
+
+  // mensagem enviada pelo sistema por qualquer conexão do escritório
+  enviadaPeloSistema(office, waId) {
+    for (const c of this.conexoes.values()) if (c.office === office && c.idsDoSistema.has(waId)) return true;
+    return false;
+  }
+
+  // quem escreveu no grupo é uma das conexões do escritório? (pelo número ou pelo código "@lid")
+  ehConexaoDoEscritorio(office, jids) {
+    const lista = jids.filter((j) => typeof j === 'string' && j);
+    const semAparelho = (j) => String(j || '').replace(/:\d+(?=@)/, '');
+    for (const c of this.conexoes.values()) {
+      if (c.office !== office) continue;
+      const lid = semAparelho(c.socket?.user?.lid);
+      const numero = c.numero ? chaveComparacao(c.numero) : '';
+      for (const j of lista) {
+        if (j.endsWith('@lid') ? lid && semAparelho(j) === lid : numero && chaveComparacao(chaveTelefone(j)) === numero) return true;
+      }
+    }
+    return false;
   }
 
   // é o número da própria conexão? (avisos internos nunca vão para ele)
