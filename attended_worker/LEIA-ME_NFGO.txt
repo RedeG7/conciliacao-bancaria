@@ -103,6 +103,29 @@ Nome novo e atualização automática (v3.5)
   Hub ele baixa e reabre sozinho, sem perguntar. Se estiver processando,
   espera terminar.
 
+Edge do robô, balão de senhas e dois PCs (v3.9)
+-----------------------------------------------
+- O robô usa um Edge só dele (perfil próprio, pasta
+  %LOCALAPPDATA%\RPAFiscalSefazGO\PerfilEdge), numa janela própria: sem os
+  seus favoritos, senhas salvas, páginas de inicialização ou abas
+  restauradas. O seu Edge do dia a dia não é usado nem fechado pelo robô
+  (a não ser que ele já esteja na tela "Consulta de Notas Recebidas").
+- Página errada (qualquer endereço fora da SEFAZ-GO): se for uma aba a mais
+  na janela do robô, ele fecha só essa aba; senão abre a página de login na
+  mesma aba; se não voltar, fecha a janela do robô e abre uma nova na página
+  de login. No máximo 5 vezes por lote.
+- Na primeira vez, o Edge do robô pode pedir o certificado e a verificação
+  "Verify you are human" de novo (perfil novo, sem cookies).
+- Depois de digitar o CPF, o Edge pode abrir o balão "Senhas salvas" por
+  cima do campo Senha. O programa fecha o balão (X ou Esc), põe o foco na
+  Senha sem clicar e só então digita. Se o CPF do campo mudar (login
+  guardado do Edge), ele não envia e avisa. O conteúdo do balão não é lido
+  nem vai para o log.
+- Cada programa só enxerga as execuções do escritório do usuário do Hub
+  logado nele. Com dois PCs do mesmo escritório aguardando o Hub, só o
+  primeiro que começar fica com a execução; o outro avisa no Andamento e
+  não processa (antes os dois podiam rodar a mesma execução).
+
 Início pela página de login (v3.8)
 ----------------------------------
 - O programa sempre entra pela página de login do portal:

@@ -38,6 +38,7 @@ mostra o passo exato onde parar.
 from __future__ import annotations
 
 import io
+import os
 import re
 import subprocess
 import sys
@@ -111,24 +112,83 @@ def _checar_parada() -> None:
 _TITULO_JANELA = r".*(Secretaria de Estado|Economia|Nota Fiscal Eletr|SEFAZ|Portal de Aplica|Acesso Restrito).*Edge.*"
 
 
-def abrir_portal() -> None:
-    """Abre o Edge numa JANELA PRÓPRIA (--new-window: não vira aba de outra
-    janela do Edge aberta pela pessoa) com acessibilidade ligada (sem isso o
-    conteúdo da página não aparece pra UI Automation), direto na página de
-    login do portal (URL_LOGIN)."""
-    _ULTIMA_JANELA["handle"] = None
-    subprocess.Popen(["cmd", "/c", "start", "", "msedge", "--new-window", "--force-renderer-accessibility", URL_LOGIN],
-                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+# Perfil PRÓPRIO do Edge para o robô (pasta separada do Edge do dia a dia):
+# sem favoritos, sem senhas salvas, sem as páginas de inicialização e abas
+# restauradas da pessoa. No Edge do dia a dia, abrir o Edge fechado
+# restaurava as abas/páginas de inicialização dela (ex.: login da AR Soluti
+# numa aba ao lado do portal) e o balão "Senhas salvas" cobria a Senha.
+# Também roda num processo só dele, então --force-renderer-accessibility
+# vale sempre (no Edge já aberto da pessoa a flag era ignorada).
+PERFIL_EDGE = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "RPAFiscalSefazGO" / "PerfilEdge"
 
 
-_ULTIMA_JANELA = {"handle": None}
+def _comando_edge(url: str) -> list:
+    return ["cmd", "/c", "start", "", "msedge", f"--user-data-dir={PERFIL_EDGE}", "--no-first-run",
+            "--no-default-browser-check", "--disable-sync", "--new-window", "--force-renderer-accessibility", url]
+
+
+def abrir_portal(esperar: bool = True) -> None:
+    """Abre o Edge do robô (perfil próprio, JANELA PRÓPRIA) com acessibilidade
+    ligada (sem isso o conteúdo da página não aparece pra UI Automation),
+    direto na página de login do portal (URL_LOGIN). esperar: guarda qual
+    janela nova apareceu - é a janela do robô, a única que ele fecha."""
+    _ULTIMA_JANELA.update(handle=None, robo=None)
+    try:
+        PERFIL_EDGE.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
+    antes = _handles_edge()
+    subprocess.Popen(_comando_edge(URL_LOGIN), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if not esperar:
+        return
+    prazo = time.time() + 30
+    while time.time() < prazo:
+        novos = _handles_edge() - antes
+        if novos:
+            h = sorted(novos)[0]
+            _ULTIMA_JANELA.update(handle=h, robo=h)
+            return
+        time.sleep(0.5)
+
+
+_ULTIMA_JANELA = {"handle": None, "robo": None}
+
+
+def _handles_edge() -> set:
+    handles = set()
+    for w in _janelas_edge():
+        try:
+            handles.add(w.handle)
+        except Exception:
+            pass
+    return handles
+
+
+def _janela_robo():
+    """Janela do Edge que o PRÓPRIO programa abriu (None se não tem/fechou)."""
+    h = _ULTIMA_JANELA.get("robo")
+    if not h:
+        return None
+    try:
+        win = Desktop(backend="uia").window(handle=h)
+        if win.exists(timeout=0):
+            return win.wrapper_object()
+    except Exception:
+        pass
+    _ULTIMA_JANELA["robo"] = None
+    return None
 
 
 def _janela_portal():
     """Janela do Edge no portal, ou None (sem erro). Se o título não bate
     (sessão expirada / tela de login / erro do portal trocam o título da
     aba), usa a MESMA janela do Edge achada antes, pelo handle - antes isso
-    virava "Não achei a janela do Edge" (ErroFatal) e parava o lote."""
+    virava "Não achei a janela do Edge" (ErroFatal) e parava o lote.
+    A janela que o próprio programa abriu (perfil do robô) vem primeiro."""
+    robo = _janela_robo()
+    if robo is not None:
+        _ULTIMA_JANELA["handle"] = robo.handle
+        return robo
     try:
         candidatas = Desktop(backend="uia").windows(title_re=_TITULO_JANELA)
     except Exception:
@@ -212,39 +272,61 @@ _REINICIOS = {"vezes": 0}
 MAX_REINICIOS_NAVEGADOR = 5  # por lote - evita ficar fechando/abrindo sem fim
 
 
+def _no_portal_robo() -> bool:
+    w = _janela_portal()
+    return w is not None and _no_portal(w) is True
+
+
 def reiniciar_navegador(log, motivo: str = "") -> None:
-    """Fecha a janela do Edge do portal (com todas as abas) e abre de novo
-    na página de login (URL_LOGIN) - daí preparar_portal faz a
-    autenticação com o CPF/senha do Hub (só na página do portal) e volta
-    à Consulta de Notas Recebidas."""
+    """Saiu do portal (página errada): sai dela e abre a página de login.
+    1. Aba errada a mais na janela do robô -> fecha SÓ essa aba (Ctrl+W).
+    2. Senão, abre a página de login na própria aba (endereço na barra).
+    3. Não voltou -> fecha a janela do ROBÔ (nunca a janela do dia a dia da
+       pessoa) e abre uma janela nova na página de login.
+    Daí preparar_portal faz a autenticação com o CPF/senha do Hub (só na
+    página do portal) e volta à Consulta de Notas Recebidas."""
     _REINICIOS["vezes"] += 1
     if _REINICIOS["vezes"] > MAX_REINICIOS_NAVEGADOR:
-        raise ErroFatal(f"Já fechei e reabri o Edge {MAX_REINICIOS_NAVEGADOR} vezes neste lote e ele continua "
-                        "saindo do portal — confira o Edge (favoritos/abas que abrem sozinhas) e clique em Iniciar.")
-    log(f"  ↻ {motivo or 'saiu do portal'} — fechando o Edge e abrindo o portal da SEFAZ-GO de novo...")
-    win = _janela_portal()
+        raise ErroFatal(f"Já saí de página errada {MAX_REINICIOS_NAVEGADOR} vezes neste lote e o Edge continua "
+                        "saindo do portal — confira o Edge e clique em Iniciar.")
+    log(f"  ↻ {motivo or 'saiu do portal'} — saindo da página errada e abrindo a página de login da SEFAZ-GO...")
+    _login_de_novo_esperado()
+    win = _janela_robo()
     if win is not None:
+        if len(_descendentes(win, "TabItem")) > 1:
+            try:
+                win.set_focus()
+                time.sleep(0.3)
+                win.type_keys("^w", set_foreground=True)
+                time.sleep(2)
+            except Exception:
+                pass
+            if _no_portal_robo():
+                log("  → fechei a aba errada — a aba do portal continua")
+                return
+        if _navegar_para(URL_LOGIN) and _esperar(_no_portal_robo, 15, 1):
+            log("  → abri a página de login da SEFAZ-GO na janela do robô")
+            return
         try:
             win.close()
         except Exception:
             pass
         # "Fechar todas as guias?" do Edge
         def _fechou():
-            for janela in _janelas_edge():
-                b = _achar_rapido(janela, "Fechar tudo") or _achar_rapido(janela, "Close all")
-                if b is not None:
-                    _acionar(b)
+            b = _achar_rapido(win, "Fechar tudo") or _achar_rapido(win, "Close all")
+            if b is not None:
+                _acionar(b)
             try:
                 return not win.exists(timeout=0)
             except Exception:
                 return True
         if not _esperar(_fechou, 15, 0.5):
-            log("  ⚠️  o Edge não fechou sozinho — abrindo o portal numa janela nova mesmo assim")
-    _ULTIMA_JANELA["handle"] = None
-    _login_de_novo_esperado()
+            log("  ⚠️  a janela do robô não fechou sozinha — abrindo uma janela nova mesmo assim")
+    _ULTIMA_JANELA.update(handle=None, robo=None)
     time.sleep(2)
     abrir_portal()
     time.sleep(4)
+    log("  → abri uma janela nova do Edge na página de login da SEFAZ-GO")
 
 
 def _login_de_novo_esperado() -> None:
@@ -1130,13 +1212,80 @@ def _foco_na_barra_endereco(win) -> bool:
         return False
 
 
-def _focar_campo(edit) -> None:
-    """Foco no campo da PÁGINA (clique nele; set_focus como reserva) e
-    confere que o foco não ficou na barra de endereço."""
+_NOMES_BALAO_SENHAS = ("senhas salvas", "saved passwords", "gerenciar senhas", "manage passwords",
+                       "senha salva", "saved password")
+_BOTOES_FECHAR_BALAO = ("fechar", "close", "x", "×")
+
+
+def _fechar_balao_senhas(campo=None) -> bool:
+    """Balão "Senhas salvas" do Edge (abre embaixo do campo CPF com os logins
+    guardados e cobre o campo Senha): fecha no X do próprio balão e manda
+    Esc no campo. O conteúdo do balão (CPFs/usuários guardados) não é lido
+    nem vai pro log - só o nome do balão e do botão. True se achou o balão."""
+    achou = False
+    janelas = []
     try:
-        edit.click_input()
+        janelas = [w for w in Desktop(backend="uia").windows()
+                   if (w.element_info.class_name or "").startswith("Chrome_WidgetWin")]
     except Exception:
-        edit.set_focus()
+        pass
+    for janela in janelas:
+        try:
+            nomes = [(el, _texto(el).lower()) for el in janela.descendants()
+                     if el.element_info.control_type in ("Pane", "Group", "Window", "Text", "List", "Custom")]
+        except Exception:
+            continue
+        for el, n in nomes:
+            if not any(b in n for b in _NOMES_BALAO_SENHAS):
+                continue
+            achou = True
+            # sobe até o contêiner do balão e clica no X dele
+            alvo = el
+            for _ in range(4):
+                try:
+                    botoes = [b for b in alvo.descendants(control_type="Button")
+                              if _texto(b).lower() in _BOTOES_FECHAR_BALAO]
+                except Exception:
+                    botoes = []
+                if botoes:
+                    try:
+                        _acionar(botoes[0])
+                    except Exception:
+                        pass
+                    break
+                try:
+                    alvo = alvo.parent()
+                except Exception:
+                    break
+                if alvo is None:
+                    break
+            break
+        if achou:
+            break
+    if campo is not None:
+        try:
+            campo.type_keys("{ESC}", set_foreground=False)
+        except Exception:
+            pass
+    time.sleep(0.3)
+    return achou
+
+
+def _focar_campo(edit, sem_clique: bool = False) -> None:
+    """Foco no campo da PÁGINA (clique nele; set_focus como reserva) e
+    confere que o foco não ficou na barra de endereço. sem_clique: só
+    set_focus (campo Senha: um clique ali podia cair no balão "Senhas
+    salvas" do Edge e escolher um login guardado)."""
+    try:
+        if sem_clique:
+            edit.set_focus()
+        else:
+            edit.click_input()
+    except Exception:
+        try:
+            edit.set_focus()
+        except Exception:
+            edit.click_input()
     time.sleep(0.25)
     if _foco_na_barra_endereco(_janela_portal() or edit):
         edit.set_focus()
@@ -1207,12 +1356,23 @@ def _autenticar(win, log) -> None:
                 "Preencha no Edge.")
             _ULTIMA_AUTENTICACAO["falhou"] = True
             return
+    # o Edge abre o balão "Senhas salvas" embaixo do CPF, por cima da Senha
+    if _fechar_balao_senhas(cpf):
+        log("  → balão 'Senhas salvas' do Edge aberto — fechei (X/Esc) antes da senha")
     try:
-        _focar_campo(senha)
+        _focar_campo(senha, sem_clique=True)
+        _fechar_balao_senhas(senha)  # ao focar a Senha o balão pode abrir de novo
         senha.type_keys("^a{DELETE}", set_foreground=False)
         senha.type_keys(_literal(_CREDENCIAL["senha"]), with_spaces=True, pause=0.03, set_foreground=False)
     except Exception as exc:
         log(f"  ⚠️  Não consegui digitar a senha: {exc}")
+        return
+    _fechar_balao_senhas(senha)
+    if cpf is not None and _CREDENCIAL["cpf"] and re.sub(r"\D", "", _valor(cpf)) != _CREDENCIAL["cpf"]:
+        # um login guardado do balão trocou o CPF: não envia
+        log("  ⚠️  O CPF do campo mudou depois de digitar a senha (login guardado do Edge?) — não vou enviar. "
+            "Preencha no Edge.")
+        _ULTIMA_AUTENTICACAO["falhou"] = True
         return
     if _foco_na_barra_endereco(win):
         log("  ⚠️  O foco foi para a barra de endereço — não vou enviar. Preencha no Edge.")
@@ -1291,10 +1451,11 @@ def preparar_portal(log=print, deve_parar=None, timeout: float = TIMEOUT_CHEGAR_
     win = _janela_portal()
     if win is not None and _no_portal(win) is not False and no_formulario(win):
         return conectar_janela()
-    if win is None or _no_portal(win) is False:
-        # sem janela no portal (ou a janela achada é de outro site): abre a
-        # página de login numa janela nova - não mexe na janela da pessoa
-        log("Edge não estava aberto no portal da SEFAZ — abrindo a página de login do portal...")
+    if _janela_robo() is None:
+        # sem a janela do robô (a da pessoa só serve se já estiver no
+        # formulário, visto acima): abre a página de login no Edge do robô -
+        # não mexe nas janelas da pessoa (favoritos, senhas salvas, outras abas)
+        log("Abrindo a página de login do portal da SEFAZ-GO no Edge do robô...")
         abrir_portal()
         if _esperar(lambda: (lambda w: w is not None and _no_portal(w) is True)(_janela_portal()), 30, 1) is None:
             log("  ⚠️  a janela do portal ainda não apareceu — sigo esperando")
@@ -2543,7 +2704,15 @@ def processar_execucao_hub(token: str, pasta_raiz: Path, deve_parar=None, log=pr
     except ErroParado:
         log("⏹ Parado antes de começar — a execução continua na fila do Hub.")
         return
-    hub_api.iniciar_execucao(token, execucao_id)
+    try:
+        hub_api.iniciar_execucao(token, execucao_id)
+    except hub_api.ErroHubApi as exc:
+        if "erro 409" in str(exc):
+            # outro PC do mesmo escritório pegou esta execução antes
+            log(f"ℹ️  A execução #{execucao_id} já foi iniciada por outro programa (outro PC do escritório) — "
+                "não vou processar aqui.")
+            return
+        raise
 
     # sinal de vida pro Hub a cada 30 s (as esperas do download passam de 10
     # min): sem ele a tela acharia que o programa foi fechado
