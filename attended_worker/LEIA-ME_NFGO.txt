@@ -84,8 +84,9 @@ Download e sessão expirada (v3.4)
   feito. Se não der na hora, o pedido fica pendente e é baixado no fim da
   empresa, antes da próxima.
 - O Andamento é gravado também em Documentos\RPA NF GO - log.txt, com hora.
-- Ordem: para cada empresa, Saída e logo em seguida a Entrada (o pedido que
-  ficar pendente é baixado antes de passar para a próxima empresa).
+- Ordem: para cada empresa, Entrada e logo em seguida a Saída (desde a
+  v3.11; antes era Saída primeiro). O pedido que
+  ficar pendente é baixado antes de passar para a próxima empresa.
 - Datas sem "código na URL": calendário com o mouse, depois o teclado do
   calendário (Ctrl+Home, PgUp, Ctrl+setas, Enter), depois digitação. A barra
   de endereço só é usada em último caso e, se a aba sair do formulário, o
@@ -102,6 +103,12 @@ Nome novo e atualização automática (v3.5)
 - Ao abrir (e a cada 1 hora com o programa aberto), se houver versão nova no
   Hub ele baixa e reabre sozinho, sem perguntar. Se estiver processando,
   espera terminar.
+
+Ordem Entrada e depois Saída (v3.11)
+------------------------------------
+- Para cada empresa, o programa faz primeiro a Entrada e logo em seguida a
+  Saída (antes era Saída primeiro). Vale para execuções novas e para as que
+  já estão na fila do Hub.
 
 Download e pasta de destino (v3.10)
 -----------------------------------

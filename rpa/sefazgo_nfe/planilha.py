@@ -2,9 +2,9 @@
 
 Mesmo padrão de rpa/issweb/planilha.py: a planilha vira bytes numa linha de
 rpa_execucoes e cada empresa vira linhas em rpa_empresas. Cada empresa gera
-DUAS linhas de fila (obrigacao SAIDA e ENTRADA, nessa ordem): o portal da
-SEFAZ-GO consulta um tipo de nota por vez (Saída, depois "Nova consulta"
-com a mesma Inscrição Estadual para Entrada), e cada consulta tem seu próprio
+DUAS linhas de fila (obrigacao ENTRADA e SAIDA, nessa ordem): o portal da
+SEFAZ-GO consulta um tipo de nota por vez (Entrada, depois "Nova consulta"
+com a mesma Inscrição Estadual para Saída), e cada consulta tem seu próprio
 ZIP, quantidade de notas e print de evidência.
 """
 
@@ -20,7 +20,7 @@ COLUNA_RAZAO_SOCIAL = "Razão Social"
 # dos outros módulos do Hub, reaproveitada)
 COLUNAS_CNPJ = ["CNPJ", "CNPJ/CPF"]
 COLUNAS_OBRIGATORIAS = [COLUNA_CODIGO, COLUNA_IE]
-TIPOS_NOTA = ["SAIDA", "ENTRADA"]
+TIPOS_NOTA = ["ENTRADA", "SAIDA"]
 
 
 class PlanilhaInvalida(Exception):
@@ -65,7 +65,7 @@ def gerar_planilha(linhas: list[dict]) -> bytes:
 
 def ler_empresas(conteudo: bytes) -> list[dict]:
     """Retorna [{'codigo', 'cnpj_cpf', 'razao_social', 'inscricao_estadual',
-    'obrigacao'}] - duas entradas por linha da planilha (SAIDA e ENTRADA).
+    'obrigacao'}] - duas entradas por linha da planilha (ENTRADA e SAIDA).
     Linha sem Inscrição Estadual é ignorada (não dá pra consultar sem ela)."""
     try:
         wb = load_workbook(BytesIO(conteudo), data_only=True)

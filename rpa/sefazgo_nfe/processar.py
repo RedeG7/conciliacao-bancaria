@@ -1,9 +1,9 @@
 """Processamento de uma linha da fila do RPA NF GO (empresa + tipo de nota)
 — chamado pelo worker via rpa.registry.processar_empresa.
 
-A planilha gera duas linhas por empresa, SAIDA e depois ENTRADA (ver
-planilha.py): o worker processa em ordem de id, então a Entrada de uma
-empresa roda logo depois da Saída dela, na mesma sessão - igual ao
+A planilha gera duas linhas por empresa, ENTRADA e depois SAIDA (ver
+planilha.py): o worker processa em ordem de id, então a Saída de uma
+empresa roda logo depois da Entrada dela, na mesma sessão - igual ao
 roteiro manual ("Nova consulta" com a mesma Inscrição Estadual).
 
 Para cada linha:
