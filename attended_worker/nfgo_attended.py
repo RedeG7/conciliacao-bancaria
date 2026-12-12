@@ -814,13 +814,16 @@ REABRIR_ACESSO_RESTRITO_S = 90  # parado numa tela desconhecida por esse tempo -
 
 # CPF/senha do Acesso Restrito cadastrados no Hub (tela do RPA NF GO) - só
 # em memória enquanto o programa roda; usados na "nova autenticação"
-_CREDENCIAL = {"cpf": "", "senha": ""}
+# certificado: nome do titular (pessoa ou empresa) cadastrado no Hub - é
+# por ele que o certificado é escolhido na janela do Edge (nunca o 1º da lista)
+_CREDENCIAL = {"cpf": "", "senha": "", "certificado": ""}
 _ULTIMA_AUTENTICACAO = {"quando": 0.0, "falhou": False}
 
 
-def definir_credencial(cpf: str, senha: str) -> None:
-    _CREDENCIAL.update(cpf=re.sub(r"\D", "", cpf or ""), senha=senha or "")
+def definir_credencial(cpf: str, senha: str, certificado: str = "") -> None:
+    _CREDENCIAL.update(cpf=re.sub(r"\D", "", cpf or ""), senha=senha or "", certificado=(certificado or "").strip())
     _ULTIMA_AUTENTICACAO.update(quando=0.0, falhou=False)
+    _AVISO_CERTIFICADO.update(quando=0.0, confirmados=[])
 
 
 def _literal(texto: str) -> str:
@@ -837,23 +840,148 @@ def _janelas_edge() -> list:
         return []
 
 
-def _confirmar_certificado(log) -> bool:
-    """Janela "Selecionar um certificado" do Edge (login com certificado do
-    escritório): confirma o certificado que o Edge já deixa selecionado."""
+# certificados que o Windows/Edge listam mas não servem pro portal (vêm
+# antes do certificado da pessoa na lista - era o que o OK/Enter pegava)
+_CERT_IGNORAR = ("ms-organization", "microsoft", "windows hello", "localhost")
+_AVISO_CERTIFICADO = {"quando": 0.0, "confirmados": []}
+_TITULOS_JANELA_CERTIFICADO = ("selecionar um certificado", "selecione um certificado", "select a certificate")
+MAX_CERTIFICADOS_POR_JANELA_S = (3, 5 * 60)  # 3 janelas de certificado em 5 min = loop: para de confirmar
+
+
+def _sem_acento(texto: str) -> str:
+    import unicodedata
+    t = unicodedata.normalize("NFKD", texto or "")
+    return "".join(c for c in t if not unicodedata.combining(c)).upper()
+
+
+def _janelas_certificado() -> list:
+    """Janela "Selecionar um certificado para autenticação" do Edge (dentro
+    da janela do Edge ou como janela própria)."""
+    achadas = []
+    candidatos = []
     for janela in _janelas_edge():
         try:
-            candidatos = [janela] + janela.descendants(control_type="Window")
+            candidatos += [janela] + janela.descendants(control_type="Window")
         except Exception:
             continue
-        for dlg in candidatos:
-            if "certificado" not in _texto(dlg).lower() and "certificate" not in _texto(dlg).lower():
-                continue
-            ok = _achar(dlg, ["OK"], tipos=("Button",), exato=True)
-            if ok is not None:
-                _acionar(ok)
-                log("  → confirmei o certificado na janela do Edge")
-                time.sleep(2)
-                return True
+    try:
+        candidatos += Desktop(backend="uia").windows()
+    except Exception:
+        pass
+    for dlg in candidatos:
+        # título da própria janela do certificado - não a janela do Edge
+        # cujo título de aba fale em "Certificado Digital"
+        t = _texto(dlg).lower()
+        if any(x in t for x in _TITULOS_JANELA_CERTIFICADO) and dlg not in achadas:
+            achadas.append(dlg)
+    return achadas
+
+
+def _texto_item(item) -> str:
+    """Texto da linha da lista (titular + emissor + série, nas células)."""
+    partes = [_texto(item)]
+    try:
+        partes += [_texto(c) for c in item.descendants()]
+    except Exception:
+        pass
+    return " | ".join(p for p in partes if p)
+
+
+def _itens_certificado(dlg) -> list:
+    for tipo in ("DataItem", "ListItem", "TreeItem"):
+        itens = [it for it in _descendentes(dlg, tipo) if _texto_item(it)]
+        if itens:
+            return itens
+    return []
+
+
+def _escolher_certificado(textos: list[str]) -> tuple[int | None, str]:
+    """Índice do certificado certo na lista e o motivo (pro log).
+
+    1. Nome do titular cadastrado no Hub (pessoa ou empresa) - sem acento/caixa.
+    2. Sem nome no Hub: o CPF de acesso do Hub no certificado (e-CPF traz
+       "NOME:CPF" no titular).
+    3. Sem os dois: o único certificado que sobra tirando os do Windows
+       (MS-Organization-Access etc.).
+    Nada disso -> None: NÃO confirma (o 1º da lista é o errado)."""
+    nome = _sem_acento(_CREDENCIAL["certificado"])
+    if nome:
+        for i, t in enumerate(textos):
+            if nome in _sem_acento(t):
+                return i, f"titular '{_CREDENCIAL['certificado']}' cadastrado no Hub"
+        return None, (f"o certificado '{_CREDENCIAL['certificado']}' (cadastrado no Hub) não está na lista do Edge "
+                      "— instale-o no Windows ou confira o nome no Hub")
+    cpf = _CREDENCIAL["cpf"]
+    if len(cpf) == 11:
+        for i, t in enumerate(textos):
+            if cpf in re.sub(r"\D", "", t):
+                return i, "CPF de acesso do Hub no certificado"
+    validos = [i for i, t in enumerate(textos) if not any(x in t.lower() for x in _CERT_IGNORAR)]
+    if len(validos) == 1:
+        return validos[0], "único certificado de pessoa/empresa na lista"
+    return None, ("mais de um certificado na lista e nenhum titular cadastrado no Hub — cadastre o nome do titular "
+                  "em RPA NF GO > Credenciais > Certificado")
+
+
+def _selecionar_item(item) -> None:
+    try:
+        item.select()
+    except Exception:
+        try:
+            item.click_input()
+        except Exception:
+            pass
+    time.sleep(0.4)
+
+
+def _item_selecionado(item) -> bool:
+    try:
+        return bool(item.is_selected())
+    except Exception:
+        return True  # sem como conferir (alguns Edge não expõem): confia no select
+
+
+def _confirmar_certificado(log) -> bool:
+    """Janela "Selecionar um certificado" do Edge: escolhe o certificado
+    pelo titular (ver _escolher_certificado) e só então clica OK. Antes
+    clicava OK no que o Edge deixava marcado - o 1º da lista, um
+    MS-Organization-Access - e o portal recusava: loop "Entrar de novo" ->
+    certificado -> mensagem/Voltar até parar."""
+    for dlg in _janelas_certificado():
+        ok = _achar(dlg, ["OK"], tipos=("Button",), exato=True)
+        if ok is None:
+            continue
+        agora = time.time()
+        recentes = [t for t in _AVISO_CERTIFICADO["confirmados"] if agora - t < MAX_CERTIFICADOS_POR_JANELA_S[1]]
+        _AVISO_CERTIFICADO["confirmados"] = recentes
+        if len(recentes) >= MAX_CERTIFICADOS_POR_JANELA_S[0]:
+            if agora - _AVISO_CERTIFICADO["quando"] > 120:
+                _AVISO_CERTIFICADO["quando"] = agora
+                log("  ⚠️  O portal pediu o certificado várias vezes seguidas — não vou confirmar de novo sozinho. "
+                    "Escolha o certificado na janela do Edge (ou entre com CPF e senha na página).")
+            return False
+        itens = _itens_certificado(dlg)
+        textos = [_texto_item(it) for it in itens]
+        indice, motivo = _escolher_certificado(textos)
+        if indice is None:
+            if agora - _AVISO_CERTIFICADO["quando"] > 120:
+                _AVISO_CERTIFICADO["quando"] = agora
+                lista = "; ".join(t.split(" | ")[0] for t in textos) or "(lista não lida)"
+                log(f"  ⚠️  Janela do certificado aberta, mas não vou escolher sozinho: {motivo}. "
+                    f"Certificados na lista: {lista}. Escolha no Edge e clique OK.")
+            return False
+        item = itens[indice]
+        _selecionar_item(item)
+        if not _item_selecionado(item):
+            _selecionar_item(item)
+        if not _item_selecionado(item):
+            log("  ⚠️  Não consegui marcar o certificado certo na lista — escolha no Edge e clique OK.")
+            return False
+        _acionar(ok)
+        _AVISO_CERTIFICADO["confirmados"].append(agora)
+        log(f"  → escolhi o certificado '{textos[indice].split(' | ')[0]}' ({motivo}) e confirmei")
+        time.sleep(2)
+        return True
     return False
 
 
@@ -891,21 +1019,48 @@ def _edits_da_pagina(win) -> list:
     return [e for e in campos if not _eh_barra_endereco(e)]
 
 
+def _botao_login(win):
+    """Botão Autenticar/Entrar da página (nome exato; senão começando com
+    ele - ex.: "AUTENTICAR" com ícone, "Entrar »")."""
+    botao = _achar(win, _BOTOES_LOGIN, tipos=("Button",), exato=True)
+    if botao is not None:
+        return botao
+    alvos = [b.lower() for b in _BOTOES_LOGIN]
+    for el in _descendentes(win, "Button"):
+        n = _texto(el).lower()
+        if n and any(n.startswith(a) for a in alvos):
+            return el
+    return None
+
+
+def _formulario_login(win) -> bool:
+    """Página com os campos CPF e Senha (portalsefaz-apps/auth/login-form ou
+    "nova autenticação")."""
+    return any(_eh_senha(e) for e in _edits_da_pagina(win))
+
+
 def _tela_autenticacao(win, textos: str) -> bool:
     t = textos.lower()
     if "consulta de notas" in t:
         return False
-    return "nova autentica" in t or (
-        _achar(win, _BOTOES_LOGIN, tipos=("Button",), exato=True) is not None
-        and any(_eh_senha(e) for e in _edits_da_pagina(win))
-    )
+    if "nova autentica" in t:
+        return True
+    if not _formulario_login(win):
+        return False
+    # campo de senha na página + botão de login, ou o endereço/textos de login
+    return (_botao_login(win) is not None or "login-form" in _url_atual(win).lower()
+            or ("cpf" in t and "senha" in t))
 
 
 def _eh_senha(edit) -> bool:
     try:
-        return bool(edit.element_info.element.CurrentIsPassword)
+        if bool(edit.element_info.element.CurrentIsPassword):
+            return True
     except Exception:
-        return False
+        pass
+    # reserva: alguns Edge não expõem IsPassword - o nome do campo diz
+    n = _texto(edit).lower()
+    return "senha" in n or "password" in n
 
 
 def _campo_cpf(edits: list, senha):
@@ -1025,7 +1180,7 @@ def _autenticar(win, log) -> None:
         log("  ⚠️  O foco foi para a barra de endereço — não vou enviar. Preencha no Edge.")
         _ULTIMA_AUTENTICACAO["falhou"] = True
         return
-    botao = _achar(win, _BOTOES_LOGIN, tipos=("Button",), exato=True)
+    botao = _botao_login(win)
     if botao is not None:
         _acionar(botao)
     else:
@@ -1090,7 +1245,7 @@ def preparar_portal(log=print, deve_parar=None, timeout: float = TIMEOUT_CHEGAR_
     """Garante o Edge na tela "Consulta de Notas Recebidas".
 
     - Edge não aberto no portal -> abre sozinho (Acesso Restrito).
-    - Janela do certificado -> confirma o certificado selecionado.
+    - Janela do certificado -> escolhe o certificado pelo titular do Hub e confirma.
     - "Este módulo requer nova autenticação" -> CPF/senha do Hub + Autenticar.
     - Card "Acesso Restrito" / "Baixar XML NFE" -> clica.
     - "Verify you are human" -> espera a pessoa (nunca clica).
@@ -1139,7 +1294,12 @@ def preparar_portal(log=print, deve_parar=None, timeout: float = TIMEOUT_CHEGAR_
                 time.sleep(2)
                 continue
             clicou = False
+            pagina_de_login = _formulario_login(win)
             for textos_botao, rotulo in _PASSOS_ATE_FORMULARIO:
+                if rotulo == "Entrar de novo" and pagina_de_login:
+                    # página com CPF e Senha: entra por eles (como antes), nunca
+                    # pelo link "Certificado Digital" - era o loop do certificado
+                    continue
                 if rotulo == "Home":
                     # tela desconhecida (mensagem qualquer): Voltar antes do Home
                     if _voltar_se_sem_permissao(win, textos, log, qualquer_mensagem=True):
@@ -2318,7 +2478,9 @@ def processar_execucao_hub(token: str, pasta_raiz: Path, deve_parar=None, log=pr
 
     try:
         cred = hub_api.credencial_nfgo(token)
-        definir_credencial(cred.get("cpf", ""), cred.get("senha", ""))
+        definir_credencial(cred.get("cpf", ""), cred.get("senha", ""), cred.get("certificado", ""))
+        if cred.get("certificado"):
+            log(f"Certificado a escolher no Edge: {cred['certificado']} (cadastrado no Hub).")
         if not cred.get("senha"):
             log("ℹ️  Sem CPF/senha do Acesso Restrito no Hub — se o portal pedir nova autenticação, preencha no Edge.")
     except hub_api.ErroHubApi as exc:

@@ -103,6 +103,23 @@ Nome novo e atualização automática (v3.5)
   Hub ele baixa e reabre sozinho, sem perguntar. Se estiver processando,
   espera terminar.
 
+Certificado e login (v3.7)
+--------------------------
+- Janela "Selecionar um certificado" do Edge: o programa escolhe o
+  certificado pelo nome do titular cadastrado no Hub (RPA NF GO >
+  Credenciais > Certificado - nome da empresa ou da pessoa, ou o arquivo
+  .pfx com a senha, de onde o nome é lido). Sem nome no Hub, usa o
+  certificado com o CPF de acesso; sem isso, o único que não é do Windows
+  (MS-Organization-Access é ignorado). Se não tiver certeza, não clica OK:
+  avisa no Andamento com a lista de certificados, para você escolher.
+- Se o portal pedir o certificado 3 vezes em 5 minutos, o programa para de
+  confirmar sozinho (evita o loop certificado > mensagem > Voltar).
+- Na página de login com os campos CPF e Senha, ele entra por eles (como nas
+  versões anteriores) e não clica mais em "Certificado Digital".
+- O .pfx e a senha do certificado ficam cifrados no Hub e não vão para o PC;
+  o programa recebe só o nome do titular. O certificado precisa estar
+  instalado no Windows.
+
 Saiu do portal (v3.6)
 ---------------------
 - Se a aba do Edge sair do portal da SEFAZ-GO (clique errado, favorito, outra

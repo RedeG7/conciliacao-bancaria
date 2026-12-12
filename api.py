@@ -435,9 +435,13 @@ def credencial_nfgo(authorization: Optional[str] = Header(None)):
     guarda só em memória enquanto roda (nunca em disco)."""
     usuario = _usuario_autenticado(authorization)
     cred = rpa_core.obter_credencial(usuario["escritorio_id"], "sefazgo_portal")
+    # certificado: só o NOME do titular, pra escolher na janela do Edge - o
+    # .pfx e a senha do certificado nunca saem do Hub por aqui
+    cert = rpa_core.tem_credencial(usuario["escritorio_id"], "sefazgo_certificado")
+    titular = (cert or {}).get("cnpj") or ""
     if not cred:
-        return {"cpf": "", "senha": ""}
-    return {"cpf": cred["cnpj"], "senha": cred["senha"]}
+        return {"cpf": "", "senha": "", "certificado": titular}
+    return {"cpf": cred["cnpj"], "senha": cred["senha"], "certificado": titular}
 
 
 class ExecucaoInterromperBody(BaseModel):
