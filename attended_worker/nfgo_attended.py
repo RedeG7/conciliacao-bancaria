@@ -57,7 +57,13 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 MODULO = "sefazgo_nfe"
-URL_ACESSO_RESTRITO = "https://www.sefaz.go.gov.br/netaccess/000System/acessoRestrito/"
+# Entrada do programa: SEMPRE a página de login com CPF e Senha do Portal de
+# Aplicações e Serviços (indicada pelo escritório). Antes abria
+# www.sefaz.go.gov.br/netaccess/.../acessoRestrito/ - a entrada antiga POR
+# CERTIFICADO: ela pedia o certificado no Edge e levava a outro portal em vez
+# do login (era o "sai e entra em outro portal" ao iniciar a 3.7).
+URL_LOGIN = "https://portal.sefaz.go.gov.br/portalsefaz-apps/auth/login-form"
+URL_ACESSO_RESTRITO = URL_LOGIN  # nome antigo, mantido para quem importa
 
 TIMEOUT_PADRAO_S = 20
 TIMEOUT_PESQUISA_S = 120
@@ -106,9 +112,12 @@ _TITULO_JANELA = r".*(Secretaria de Estado|Economia|Nota Fiscal Eletr|SEFAZ|Port
 
 
 def abrir_portal() -> None:
-    """Abre o Edge com acessibilidade ligada (sem isso o conteúdo da página
-    não aparece pra UI Automation) direto no Acesso Restrito."""
-    subprocess.Popen(["cmd", "/c", "start", "msedge", "--force-renderer-accessibility", URL_ACESSO_RESTRITO],
+    """Abre o Edge numa JANELA PRÓPRIA (--new-window: não vira aba de outra
+    janela do Edge aberta pela pessoa) com acessibilidade ligada (sem isso o
+    conteúdo da página não aparece pra UI Automation), direto na página de
+    login do portal (URL_LOGIN)."""
+    _ULTIMA_JANELA["handle"] = None
+    subprocess.Popen(["cmd", "/c", "start", "", "msedge", "--new-window", "--force-renderer-accessibility", URL_LOGIN],
                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
@@ -125,11 +134,18 @@ def _janela_portal():
     except Exception:
         candidatas = []
     if candidatas:
+        # o título casa com qualquer site com "Economia"/"SEFAZ" no nome: fica
+        # com a janela cuja aba está MESMO no portal (pelo endereço); depois a
+        # janela já usada; só então a primeira
+        escolhida = next((w for w in candidatas if _no_portal(w) is True), None)
+        if escolhida is None and _ULTIMA_JANELA["handle"]:
+            escolhida = next((w for w in candidatas if getattr(w, "handle", None) == _ULTIMA_JANELA["handle"]), None)
+        escolhida = escolhida or candidatas[0]
         try:
-            _ULTIMA_JANELA["handle"] = candidatas[0].handle
+            _ULTIMA_JANELA["handle"] = escolhida.handle
         except Exception:
             pass
-        return candidatas[0]
+        return escolhida
     if _ULTIMA_JANELA["handle"]:
         try:
             win = Desktop(backend="uia").window(handle=_ULTIMA_JANELA["handle"])
@@ -142,7 +158,10 @@ def _janela_portal():
 
 # endereços do portal (Acesso Restrito, Baixar XML NF-e, verificação da
 # Cloudflare dele...). Fora disso o programa NÃO digita credencial nenhuma.
-_HOSTS_PORTAL = (".go.gov.br",)
+# só a SEFAZ-GO: portal.sefaz (login), www.sefaz (menu do Acesso Restrito) e
+# nfeweb.sefaz (Consulta de Notas Recebidas). Antes valia qualquer .go.gov.br
+# (ex.: o site da Economia), e o programa não percebia que tinha saído.
+_HOSTS_PORTAL = (".sefaz.go.gov.br",)
 
 
 class ErroForaDoPortal(ErroAttended):
@@ -195,7 +214,7 @@ MAX_REINICIOS_NAVEGADOR = 5  # por lote - evita ficar fechando/abrindo sem fim
 
 def reiniciar_navegador(log, motivo: str = "") -> None:
     """Fecha a janela do Edge do portal (com todas as abas) e abre de novo
-    no Acesso Restrito - daí preparar_portal faz certificado, nova
+    na página de login (URL_LOGIN) - daí preparar_portal faz a
     autenticação com o CPF/senha do Hub (só na página do portal) e volta
     à Consulta de Notas Recebidas."""
     _REINICIOS["vezes"] += 1
@@ -222,9 +241,18 @@ def reiniciar_navegador(log, motivo: str = "") -> None:
         if not _esperar(_fechou, 15, 0.5):
             log("  ⚠️  o Edge não fechou sozinho — abrindo o portal numa janela nova mesmo assim")
     _ULTIMA_JANELA["handle"] = None
+    _login_de_novo_esperado()
     time.sleep(2)
     abrir_portal()
     time.sleep(4)
+
+
+def _login_de_novo_esperado() -> None:
+    """O próprio programa abriu a página de login (Edge reaberto, sessão
+    expirada): pedir CPF/senha de novo é esperado, não "senha recusada".
+    Sem isso, reabrir o Edge logo depois de um login caía na trava de 60 s
+    ("pediu a senha de novo logo depois de autenticar") e não entrava mais."""
+    _ULTIMA_AUTENTICACAO["quando"] = 0.0
 
 
 def conectar_janela():
@@ -267,9 +295,18 @@ def _edge_na_frente() -> None:
         pass
 
 
+def _sem_icone(texto: str) -> str:
+    """Tira os ícones de fonte (Font Awesome: caracteres de "uso privado",
+    U+E000-U+F8FF) e espaços das pontas. No portal o botão de login se
+    chama " Autenticar" (ícone de cadeado antes) - com o ícone, o nome
+    nunca batia com "Autenticar" e o programa não achava o botão."""
+    import unicodedata
+    return "".join(c for c in (texto or "") if unicodedata.category(c) != "Co").strip()
+
+
 def _texto(el) -> str:
     try:
-        return (el.window_text() or "").strip()
+        return _sem_icone(el.window_text() or "")
     except Exception:
         return ""
 
@@ -806,8 +843,9 @@ _PASSOS_ATE_FORMULARIO = [
     (["Baixar XML NFE", "Baixar XML NF-e"], "Baixar XML NFE"),
     (["Acesso Restrito"], "Acesso Restrito"),
     # sessão expirada: o portal mostra o aviso com um link/botão pra entrar de novo
-    (["Efetuar login", "Fazer login", "Entrar novamente", "Acessar novamente", "Login com certificado",
-      "Certificado Digital"], "Entrar de novo"),
+    # (só detecta: o programa ABRE a página de login pelo endereço, não clica
+    # no link - "Certificado Digital" saiu: era a entrada por certificado)
+    (["Efetuar login", "Fazer login", "Entrar novamente", "Acessar novamente"], "Entrar de novo"),
     (["Home"], "Home"),  # último recurso: volta pro menu do Acesso Restrito
 ]
 REABRIR_ACESSO_RESTRITO_S = 90  # parado numa tela desconhecida por esse tempo -> abre o Acesso Restrito de novo
@@ -1251,11 +1289,15 @@ def preparar_portal(log=print, deve_parar=None, timeout: float = TIMEOUT_CHEGAR_
     - "Verify you are human" -> espera a pessoa (nunca clica).
     Chegou no formulário -> devolve a janela."""
     win = _janela_portal()
-    if win is not None and no_formulario(win):
+    if win is not None and _no_portal(win) is not False and no_formulario(win):
         return conectar_janela()
-    if win is None:
-        log("Edge não estava aberto no portal da SEFAZ — abrindo agora...")
+    if win is None or _no_portal(win) is False:
+        # sem janela no portal (ou a janela achada é de outro site): abre a
+        # página de login numa janela nova - não mexe na janela da pessoa
+        log("Edge não estava aberto no portal da SEFAZ — abrindo a página de login do portal...")
         abrir_portal()
+        if _esperar(lambda: (lambda w: w is not None and _no_portal(w) is True)(_janela_portal()), 30, 1) is None:
+            log("  ⚠️  a janela do portal ainda não apareceu — sigo esperando")
 
     log("Indo até a tela 'Consulta de Notas Recebidas'...")
     ultimo_clique: dict = {}
@@ -1306,6 +1348,15 @@ def preparar_portal(log=print, deve_parar=None, timeout: float = TIMEOUT_CHEGAR_
                         clicou = True
                         break
                 el = _achar(win, textos_botao, tipos=("Hyperlink", "Button", "ListItem"))
+                if el is not None and rotulo == "Entrar de novo":
+                    if time.time() - ultimo_clique.get(rotulo, 0) > 20:
+                        ultimo_clique[rotulo] = time.time()
+                        log("  → sessão expirada — abrindo a página de login do portal")
+                        _login_de_novo_esperado()
+                        if not _navegar_para(URL_LOGIN):
+                            abrir_portal()
+                        clicou = True
+                    break
                 # não repete o mesmo clique antes de a página ter tempo de abrir
                 if el is not None and time.time() - ultimo_clique.get(rotulo, 0) > 10:
                     try:
@@ -1325,8 +1376,9 @@ def preparar_portal(log=print, deve_parar=None, timeout: float = TIMEOUT_CHEGAR_
         if time.time() - ultimo_progresso > REABRIR_ACESSO_RESTRITO_S and reabriu < 3:
             reabriu += 1
             ultimo_progresso = time.time()
-            log("  ↻ tela sem caminho conhecido (sessão expirada?) — abrindo o Acesso Restrito de novo...")
-            if not _navegar_para(URL_ACESSO_RESTRITO):
+            log("  ↻ tela sem caminho conhecido (sessão expirada?) — abrindo a página de login do portal de novo...")
+            _login_de_novo_esperado()
+            if not _navegar_para(URL_LOGIN):
                 abrir_portal()
             time.sleep(3)
             continue
