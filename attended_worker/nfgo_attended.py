@@ -63,6 +63,7 @@ TIMEOUT_PADRAO_S = 20
 TIMEOUT_PESQUISA_S = 120
 TIMEOUT_FILA_DOWNLOAD_S = 15 * 60   # o portal enfileira o pacote ("pode demorar alguns minutos")
 TIMEOUT_VERIFICACAO_S = 5 * 60      # tempo pra pessoa clicar na verificação, se ela pedir
+TIMEOUT_PENDENTE_S = 10 * 60        # pedido pendente, no fim da empresa (inclui entrar de novo se a sessão caiu)
 
 TEXTOS_TIPO = {"ENTRADA": ["Entrada"], "SAIDA": ["Saída", "Saida"]}
 
@@ -110,13 +111,32 @@ def abrir_portal() -> None:
                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
+_ULTIMA_JANELA = {"handle": None}
+
+
 def _janela_portal():
-    """Janela do Edge no portal, ou None (sem erro)."""
+    """Janela do Edge no portal, ou None (sem erro). Se o título não bate
+    (sessão expirada / tela de login / erro do portal trocam o título da
+    aba), usa a MESMA janela do Edge achada antes, pelo handle - antes isso
+    virava "Não achei a janela do Edge" (ErroFatal) e parava o lote."""
     try:
         candidatas = Desktop(backend="uia").windows(title_re=_TITULO_JANELA)
     except Exception:
-        return None
-    return candidatas[0] if candidatas else None
+        candidatas = []
+    if candidatas:
+        try:
+            _ULTIMA_JANELA["handle"] = candidatas[0].handle
+        except Exception:
+            pass
+        return candidatas[0]
+    if _ULTIMA_JANELA["handle"]:
+        try:
+            win = Desktop(backend="uia").window(handle=_ULTIMA_JANELA["handle"])
+            if win.exists(timeout=0):
+                return win.wrapper_object()
+        except Exception:
+            pass
+    return None
 
 
 def conectar_janela():
@@ -175,6 +195,15 @@ def _descendentes(win, tipo: str) -> list:
 def _todos_os_textos(win) -> str:
     partes = [_texto(t) for t in _descendentes(win, "Text")]
     return "\n".join(p for p in partes if p)
+
+
+def _eh_tela_historico(textos: str) -> bool:
+    """Tela "Histórico de Download de XMLs" (título no singular; o botão do
+    formulário é "Histórico de Downloads de XMLs"). Antes só "histórico de
+    downloads" contava: no histórico sem linhas legíveis o programa achava
+    que tinha saído dele e navegava pra fora no meio da espera."""
+    t = (textos or "").lower()
+    return "histórico de download" in t or "historico de download" in t
 
 
 def _achar(win, textos: list[str], tipos=("Button", "Hyperlink", "ListItem", "Text"), exato=False):
@@ -331,6 +360,42 @@ def _escolher_no_calendario(win, edit, data: str, log) -> None:
     log(f"  (data {data} escolhida no calendário)")
 
 
+def _data_pelo_teclado(win, edit, data: str, log) -> None:
+    """Calendário (jQuery datepicker) pelo TECLADO, com o foco no campo -
+    funciona com o campo somente leitura e não usa a barra de endereço:
+    Ctrl+Home = hoje; PgUp/PgDn = mês anterior/seguinte; Ctrl+←/→ = dia
+    anterior/seguinte; Enter = escolhe o dia marcado."""
+    import calendar
+    import datetime as _dt
+    dia, mes, ano = (int(x) for x in data.split("/"))
+    alvo = _dt.date(ano, mes, dia)
+    atual = _dt.date.today()
+    teclas = ["^{HOME}"]
+    # PgUp/PgDn mantêm o dia (limitado ao fim do mês), como o datepicker faz
+    while (atual.year, atual.month) != (alvo.year, alvo.month):
+        para_tras = (atual.year, atual.month) > (alvo.year, alvo.month)
+        m, a = (atual.month - 1, atual.year) if para_tras else (atual.month + 1, atual.year)
+        if m == 0:
+            m, a = 12, a - 1
+        elif m == 13:
+            m, a = 1, a + 1
+        atual = _dt.date(a, m, min(atual.day, calendar.monthrange(a, m)[1]))
+        teclas.append("{PGUP}" if para_tras else "{PGDN}")
+    diff = (alvo - atual).days
+    teclas += ["^{RIGHT}" if diff > 0 else "^{LEFT}"] * abs(diff)
+    _edge_na_frente()
+    try:
+        edit.click_input()
+    except Exception:
+        edit.set_focus()
+    time.sleep(0.5)
+    edit.type_keys("".join(teclas) + "{ENTER}", pause=0.03, set_foreground=False)
+    time.sleep(0.4)
+    if re.sub(r"\D", "", _valor(edit)) != re.sub(r"\D", "", data):
+        raise ErroAttended(f"[data] o teclado do calendário não colocou {data} (ficou '{_valor(edit)}')")
+    log(f"  (data {data} escolhida pelo teclado do calendário)")
+
+
 def _colar(texto: str, win) -> bool:
     """Põe o texto na área de transferência, cola (Ctrl+V) e devolve o que
     a pessoa tinha copiado antes. False se não deu (aí digita)."""
@@ -386,22 +451,25 @@ def _colar(texto: str, win) -> bool:
 
 
 def _datas_pela_pagina(win, data_inicial: str, data_final: str, log) -> None:
-    """Campos do Período são SOMENTE LEITURA com calendário (jQuery
-    datepicker): não aceitam digitação - no robô do servidor só pegaram
-    definindo o valor dentro da própria página. Aqui faz o mesmo pela barra
-    de endereço DESTA aba (javascript: digitado - o Edge só bloqueia quando
-    é colado): põe as duas datas nos 2 primeiros campos de data visíveis,
-    usando a API do datepicker quando existir e disparando input/change."""
+    """ÚLTIMO RECURSO (calendário, teclado e digitação falharam): põe as
+    datas pela barra de endereço DESTA aba com um javascript: - é o "código
+    na URL" que aparecia antes de cada data. Antes era o 2º passo, e tinha
+    dois defeitos: (1) só achava campos que JÁ tinham uma data (campo vazio
+    ficava de fora e nada mudava); (2) se o Edge não rodasse o código, o
+    Enter fazia uma busca e a aba saía do portal. Agora acha os campos do
+    datepicker mesmo vazios e, se a aba sair do portal, volta (Alt+←)."""
     codigo = (
         "javascript:void(function(){var a=['%s','%s'];"
         "var L=[].filter.call(document.querySelectorAll('input'),function(e){"
-        "return /^[0-9]{2}.[0-9]{2}.[0-9]{4}$/.test(e.value)&&e.offsetParent!==null});"
+        "return e.offsetParent!==null&&(/hasDatepicker/.test(e.className)"
+        "||/^[0-9]{2}.[0-9]{2}.[0-9]{4}$/.test(e.value))});"
         "var s=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;"
         "L.slice(0,2).forEach(function(e,i){var r=e.readOnly;e.readOnly=false;"
         "try{if(window.jQuery&&jQuery(e).hasClass('hasDatepicker'))jQuery(e).datepicker('setDate',a[i])}catch(x){}"
         "s.call(e,a[i]);['input','change','keyup','blur'].forEach(function(t){"
         "e.dispatchEvent(new Event(t,{bubbles:true}))});e.readOnly=r})}())"
     ) % (data_inicial, data_final)
+    log("  ⚠️  calendário e digitação não pegaram as datas — último recurso: colocando pela barra de endereço")
     try:
         _edge_na_frente()
         win.set_focus()
@@ -419,7 +487,17 @@ def _datas_pela_pagina(win, data_inicial: str, data_final: str, log) -> None:
         # o Edge deixa o texto digitado na barra (ele não navega) até algo
         # resetar: Esc devolve o endereço da página e o foco volta pra ela
         win.type_keys("{ESC}{ESC}", set_foreground=False)
-        time.sleep(0.2)
+        time.sleep(0.5)
+        w = _janela_portal()
+        if w is None or not no_formulario(w):
+            # o Edge tratou o texto como busca/endereço e saiu do formulário
+            log("  ⚠️  a aba saiu do formulário depois da barra de endereço — voltando (Alt+←)")
+            try:
+                (w or win).type_keys("%{LEFT}", set_foreground=False)
+                time.sleep(2)
+            except Exception:
+                pass
+            return
         titulo = _achar(win, ["Consulta de Notas Recebidas"], tipos=("Text",))
         if titulo is not None:
             try:
@@ -442,7 +520,7 @@ def _salvar_diagnostico_calendario(win) -> None:
         pass
 
 
-def _preencher_data(win, edit, data: str, log) -> None:
+def _preencher_data(win, edit, data: str, log, com_calendario: bool = True) -> None:
     """Data no formato do portal (01/09/2026). Digitação primeiro (sem Esc,
     que em alguns calendários desfaz o valor; Tab confirma), depois apagando
     com Backspace, valor pela acessibilidade e, por fim, pelo calendário."""
@@ -477,6 +555,8 @@ def _preencher_data(win, edit, data: str, log) -> None:
     if ok():
         return
     antes = _valor(edit)
+    if not com_calendario:
+        raise ErroAttended(f"[data] a digitação não pegou {data} (ficou '{antes}')")
     _escolher_no_calendario(win, edit, data, log)
     if not ok():
         raise ErroAttended(f"[data] o campo não aceitou {data} (ficou '{_valor(edit)}'; antes '{antes}')")
@@ -615,14 +695,14 @@ def garantir_formulario(win, timeout: float = TIMEOUT_PADRAO_S, log=print):
     if no_formulario(win):
         return win
     botao = _achar(win, ["Nova consulta", "Nova Consulta", "Nova pesquisa"])
-    if botao is None and _linhas_historico(win):
+    if botao is None and (_eh_tela_historico(_todos_os_textos(win)) or _linhas_historico(win)):
         # depois do download o portal fica no "Histórico de Download de XMLs"
         botao = _achar(win, ["Voltar"], tipos=("Hyperlink", "Button", "Text"), exato=True)
     if botao is not None:
         _acionar(botao)
     win2 = _esperar(lambda: (lambda w: w if no_formulario(w) else None)(conectar_janela()), timeout, 1)
     if win2 is None:
-        win2 = preparar_portal(log, timeout=5 * 60)
+        win2 = preparar_portal(log, timeout=TIMEOUT_CHEGAR_FORMULARIO_S)
     if win2 is None:
         raise ErroFatal(
             "A tela 'Consulta de Notas Recebidas' não está aberta no Edge (sessão expirada?). Faça o "
@@ -636,8 +716,12 @@ _PASSOS_ATE_FORMULARIO = [
     # (textos do botão/link, rótulo pro log) - clicados sozinhos quando aparecem
     (["Baixar XML NFE", "Baixar XML NF-e"], "Baixar XML NFE"),
     (["Acesso Restrito"], "Acesso Restrito"),
+    # sessão expirada: o portal mostra o aviso com um link/botão pra entrar de novo
+    (["Efetuar login", "Fazer login", "Entrar novamente", "Acessar novamente", "Login com certificado",
+      "Certificado Digital"], "Entrar de novo"),
     (["Home"], "Home"),  # último recurso: volta pro menu do Acesso Restrito
 ]
+REABRIR_ACESSO_RESTRITO_S = 90  # parado numa tela desconhecida por esse tempo -> abre o Acesso Restrito de novo
 
 # CPF/senha do Acesso Restrito cadastrados no Hub (tela do RPA NF GO) - só
 # em memória enquanto o programa roda; usados na "nova autenticação"
@@ -744,12 +828,25 @@ def _autenticar(win, log) -> None:
         _acionar(botao)
     else:
         senha.type_keys("{ENTER}", set_foreground=False)
-    _ULTIMA_AUTENTICACAO["quando"] = time.time()
-    log("  → nova autenticação feita com o CPF/senha do Hub")
-    time.sleep(3)
+    log("  → nova autenticação enviada com o CPF/senha do Hub — aguardando o portal...")
+    # Espera a tela de autenticação SAIR antes de seguir. Antes eram 3 s
+    # fixos: com o portal lento a mesma tela ainda estava lá, contava como
+    # "pediu a senha de novo" e o programa nunca mais autenticava sozinho no
+    # lote (era o que impedia voltar depois que a sessão expirava).
+    def _saiu():
+        w = _janela_portal()
+        return w is not None and not _tela_autenticacao(w, _todos_os_textos(w))
+    if _esperar(_saiu, TIMEOUT_AUTENTICACAO_S, 1):
+        _ULTIMA_AUTENTICACAO["quando"] = time.time()
+        log("  ✔ nova autenticação aceita")
+    else:
+        _ULTIMA_AUTENTICACAO["falhou"] = True
+        log(f"  ⚠️  Depois de {TIMEOUT_AUTENTICACAO_S} s o portal continua pedindo CPF e senha — confira os dados "
+            "cadastrados no Hub. Não vou tentar de novo sozinho (evita bloquear o acesso); preencha no Edge.")
 
 
 _ULTIMO_VOLTAR = {"quando": 0.0}
+TIMEOUT_AUTENTICACAO_S = 45
 
 
 def _sem_permissao(textos: str) -> bool:
@@ -772,7 +869,7 @@ def _voltar_se_sem_permissao(win, textos: str, log, qualquer_mensagem: bool = Fa
                                       or "atenção" in t or "atencao" in t):
         return False
     if not _sem_permissao(textos) and (
-            arquivos.sem_resultado(textos) or "consulta de notas" in t or "histórico de downloads" in t):
+            arquivos.sem_resultado(textos) or "consulta de notas" in t or _eh_tela_historico(textos)):
         # "Sem Resultados!" sozinho também vem com Atenção - é resultado, não
         # erro. Com "não tem permissão" junto (print do escritório), volta.
         return False
@@ -807,6 +904,8 @@ def preparar_portal(log=print, deve_parar=None, timeout: float = TIMEOUT_CHEGAR_
     ultimo_clique: dict = {}
     avisou_verificacao = False
     prazo = time.time() + timeout
+    ultimo_progresso = time.time()   # último clique/autenticação que fez a página andar
+    reabriu = 0
     while time.time() < prazo:
         if deve_parar and deve_parar():
             raise ErroParado("Parado antes de começar.")
@@ -820,12 +919,14 @@ def preparar_portal(log=print, deve_parar=None, timeout: float = TIMEOUT_CHEGAR_
             textos = _todos_os_textos(win)
             if _tela_autenticacao(win, textos):
                 _autenticar(win, log)
+                ultimo_progresso = time.time()
                 time.sleep(2)
                 continue
             if "verify you are human" in textos.lower():
                 if not avisou_verificacao:
                     log("  ⚠️  A Cloudflare pediu confirmação: clique em 'Verify you are human' no Edge.")
                     avisou_verificacao = True
+                ultimo_progresso = time.time()
                 time.sleep(2)
                 continue
             if _voltar_se_sem_permissao(win, textos, log):
@@ -850,11 +951,39 @@ def preparar_portal(log=print, deve_parar=None, timeout: float = TIMEOUT_CHEGAR_
                         pass
                     break
             if clicou:
+                ultimo_progresso = time.time()
                 time.sleep(2)
                 continue
+        # nada conhecido na tela (aviso de sessão expirada sem link, página de
+        # erro, aba em branco): abre o Acesso Restrito de novo na mesma janela
+        if time.time() - ultimo_progresso > REABRIR_ACESSO_RESTRITO_S and reabriu < 3:
+            reabriu += 1
+            ultimo_progresso = time.time()
+            log("  ↻ tela sem caminho conhecido (sessão expirada?) — abrindo o Acesso Restrito de novo...")
+            if not _navegar_para(URL_ACESSO_RESTRITO):
+                abrir_portal()
+            time.sleep(3)
+            continue
         time.sleep(2)
     raise ErroFatal(f"Passaram {int(timeout // 60)} minutos sem chegar na tela 'Consulta de Notas Recebidas'. "
                     "Clique em Iniciar de novo quando ela estiver aberta.")
+
+
+def _navegar_para(url: str) -> bool:
+    """Digita o endereço na barra do Edge do portal (Ctrl+L) - mesma janela,
+    mesma sessão do certificado. False se não achou a janela."""
+    win = _janela_portal()
+    if win is None:
+        return False
+    try:
+        win.set_focus()
+        time.sleep(0.3)
+        win.type_keys("^l", set_foreground=True)
+        time.sleep(0.3)
+        win.type_keys(_literal(url) + "{ENTER}", pause=0.01, set_foreground=False)
+        return True
+    except Exception:
+        return False
 
 
 def _aguardar_verificacao(win, log) -> None:
@@ -900,29 +1029,29 @@ def pesquisar(win, data_inicial: str, data_final: str, ie: str, tipo: str, log):
                    for c, d in ((periodo[0], data_inicial), (periodo[1], data_final)))
 
     if not _datas_ok():
-        # 1º pelo calendário do próprio campo (como uma pessoa faz - nada
-        # aparece na barra de endereço); só se não der, pela barra
+        # cada data: calendário com o mouse (como uma pessoa faz) > teclado
+        # do calendário > digitação. Nada disso usa a barra de endereço.
+        # Antes, a 1ª falha do calendário pulava direto pro javascript: na
+        # barra de endereço (o "código na URL" antes da data).
         for campo, data in ((periodo[0], data_inicial), (periodo[1], data_final)):
-            if re.sub(r"\D", "", _valor(campo)) == re.sub(r"\D", "", data):
-                continue
-            try:
-                _escolher_no_calendario(win, campo, data, log)
-            except ErroParado:
-                raise
-            except Exception as exc:
-                log(f"  (calendário não serviu pra {data}: {exc})")
-                _salvar_diagnostico_calendario(win)
-                break
-            finally:
-                _fechar_calendario(win)
+            for metodo in (_escolher_no_calendario, _data_pelo_teclado,
+                           lambda w, c, d, lg: _preencher_data(w, c, d, lg, com_calendario=False)):
+                if re.sub(r"\D", "", _valor(campo)) == re.sub(r"\D", "", data):
+                    break
+                try:
+                    metodo(win, campo, data, log)
+                except ErroParado:
+                    raise
+                except Exception as exc:
+                    log(f"  ({exc})")
+                    if metodo is _escolher_no_calendario:
+                        _salvar_diagnostico_calendario(win)
+                finally:
+                    _fechar_calendario(win)
         if not _datas_ok():
-            _datas_pela_pagina(win, data_inicial, data_final, log)
+            _datas_pela_pagina(win, data_inicial, data_final, log)  # último recurso
     win = conectar_janela()
     periodo = _edits_abaixo_do_rotulo(win, r"^\s*Per[ií]odo") or periodo
-    for campo, data in ((periodo[0], data_inicial), (periodo[1], data_final)):
-        if re.sub(r"\D", "", _valor(campo)) != re.sub(r"\D", "", data):
-            _preencher_data(win, campo, data, log)
-            _fechar_calendario(win)
 
     # confere tudo de novo (a página pode apagar campo ao perder o foco)
     for campo, valor in ((periodo[0], data_inicial), (periodo[1], data_final), (campo_ie, ie)):
@@ -1269,7 +1398,8 @@ def _linhas_historico(win) -> list[dict]:
         mesma_linha = [t for t, rt in textos if abs((rt.top + rt.bottom) / 2 - meio) <= 12]
         # Aguardando... -> Em processamento... -> Concluído (ou erro)
         situacao = next((t for t in mesma_linha if not _RX_ARQUIVO_HISTORICO.search(t)
-                         and re.search(r"(?i)\b(aguardando|em processamento|processando|conclu|erro|falh|cancel)", t)), "")
+                         and re.search(r"(?i)\b(aguardando|em processamento|processando|conclu|dispon|finaliz|"
+                                       r"erro|falh|cancel|expir)", t)), "")
         quando = None
         for t in mesma_linha:
             md = re.match(r"(\d{2})/(\d{2})/(\d{4})\s+(\d{2}):(\d{2})(?::(\d{2}))?", t)
@@ -1284,13 +1414,81 @@ def _linhas_historico(win) -> list[dict]:
             ((b, abs((rb.top + rb.bottom) / 2 - meio)) for b, rb in botoes),
             key=lambda x: x[1], default=(None, 999),
         )
+        el_botao = botao[0] if botao[1] <= 30 else None
         linhas.append({
             "arquivo": nome, "ie": m.group(1), "inicio": m.group(2), "fim": m.group(3),
             "situacao": situacao, "topo": r.top, "solicitado_em": quando,
-            "botao": botao[0] if botao[1] <= 30 else None,
+            "botao": el_botao, "botao_ativo": el_botao is not None and _habilitado(el_botao),
         })
     linhas.sort(key=lambda l: l["topo"])
     return linhas
+
+
+def _habilitado(el) -> bool:
+    try:
+        return bool(el.is_enabled())
+    except Exception:
+        return True
+
+
+def _pronta(linha: dict) -> bool:
+    """Linha do histórico pronta pra baixar: "Concluído"/"Disponível", ou -
+    quando a situação vem só como ícone/barra sem texto pra acessibilidade -
+    nenhuma situação de andamento e o "Baixar XML" da linha habilitado.
+    Antes só o texto "Conclu..." contava: com a situação sem texto o
+    programa esperava os 15 minutos inteiros com o pacote já pronto."""
+    sit = linha["situacao"] or ""
+    if re.search(r"(?i)\b(conclu|dispon|finaliz)", sit):
+        return True
+    if re.search(r"(?i)\b(aguardando|em processamento|processando)", sit):
+        return False
+    return linha.get("botao_ativo", False)
+
+
+def _cancelar_reenvio(log) -> bool:
+    """F5 numa página que veio de um envio de formulário abre o diálogo do
+    Edge "Confirmar reenvio do formulário" - ele trava a página (a lista
+    nunca atualizava) e o "Continuar" faria um pedido de download
+    DUPLICADO. Cancela e devolve True pra trocar o F5 pelo caminho
+    Voltar > Histórico de Downloads de XMLs."""
+    for janela in _janelas_edge():
+        try:
+            candidatos = janela.descendants(control_type="Window")  # o diálogo, nunca a página
+        except Exception:
+            continue
+        for dlg in candidatos:
+            txt = (_texto(dlg) + " " + " ".join(_texto(t) for t in _descendentes(dlg, "Text")[:15])).lower()
+            if "reenvi" not in txt and "resubmi" not in txt:
+                continue
+            cancelar = _achar(dlg, ["Cancelar", "Cancel"], tipos=("Button",), exato=True)
+            if cancelar is not None:
+                _acionar(cancelar)
+                log("  (o F5 pediu pra reenviar o formulário — cancelei; atualizo pelo botão do histórico)")
+                time.sleep(1)
+                return True
+    return False
+
+
+def _atualizar_historico(w, log, estado: dict) -> None:
+    """Atualiza a lista do histórico (não atualiza sozinha). F5; se o Edge
+    pedir reenvio do formulário, cancela e passa a usar Voltar > botão
+    "Histórico de Downloads de XMLs" (GET-safe, sem pedido duplicado)."""
+    if not estado.get("sem_f5"):
+        try:
+            w.type_keys("{F5}")
+        except Exception:
+            pass
+        time.sleep(2)
+        if not _cancelar_reenvio(log):
+            return
+        estado["sem_f5"] = True
+    voltar = _achar(w, ["Voltar"], tipos=("Hyperlink", "Button", "Text"), exato=True)
+    if voltar is not None:
+        _acionar(voltar)
+        time.sleep(2)
+    w2 = _janela_portal()
+    if w2 is not None and no_formulario(w2):
+        _abrir_historico(w2, log)
 
 
 def _abrir_historico(win, log) -> bool:
@@ -1307,13 +1505,23 @@ def _abrir_historico(win, log) -> bool:
 
 
 def _voltar_ao_historico(log) -> None:
-    """Saiu da tela do histórico antes de baixar (nova autenticação, outra
-    página...): caminho do escritório - Baixar XML NFE > formulário >
-    "Histórico de Downloads de XMLs" (no fim da página)."""
-    log("  Saiu do histórico antes de baixar — voltando: Baixar XML NFE > Histórico de Downloads de XMLs...")
-    win = preparar_portal(log, timeout=5 * 60)
+    """Saiu da tela do histórico antes de baixar (sessão expirada, nova
+    autenticação, outra página...): entra de novo (certificado, CPF/senha,
+    Acesso Restrito > Baixar XML NFE) e abre "Histórico de Downloads de
+    XMLs" (no fim do formulário). O pedido continua na fila do portal; se
+    não der pra voltar agora, vira PENDENTE e é baixado no fim da empresa
+    (antes era erro comum e o pedido já feito se perdia)."""
+    log("  Saiu do histórico antes de baixar (sessão expirada?) — entrando de novo: "
+        "Acesso Restrito > Baixar XML NFE > Histórico de Downloads de XMLs...")
+    try:
+        win = preparar_portal(log, timeout=TIMEOUT_CHEGAR_FORMULARIO_S)
+    except ErroParado:
+        raise
+    except ErroAttended as exc:
+        raise ErroDownloadPendente(f"[download] não consegui entrar de novo no portal para voltar ao histórico: {exc}") from exc
     if not _abrir_historico(win, log):
-        raise ErroAttended("[download] não achei o botão 'Histórico de Downloads de XMLs' no formulário")
+        raise ErroDownloadPendente("[download] entrei de novo, mas não achei o botão 'Histórico de Downloads de XMLs' "
+                                   "no formulário")
 
 
 _VISTOS: set = set()   # arquivos já vistos no histórico nesta sessão
@@ -1322,6 +1530,11 @@ _VISTOS: set = set()   # arquivos já vistos no histórico nesta sessão
 class ErroDownloadPendente(ErroAttended):
     """O pedido foi feito, mas o arquivo não foi baixado a tempo - fica na
     lista pra baixar depois do histórico (ex.: Entrada, ao terminar a Saída)."""
+
+
+class ErroPedidoRecusado(ErroAttended):
+    """O portal marcou o pedido como erro/cancelado/expirado - não adianta
+    esperar por ele no histórico."""
 
 
 def _prefixo_pedido(ie: str, data_inicial: str, data_final: str) -> str:
@@ -1354,12 +1567,22 @@ def baixar_todos(win, log, ie: str, data_inicial: str, data_final: str, pasta_de
     _acionar(baixar)
     log("  Pedido de download enviado — aguardando a linha deste pedido no histórico do portal...")
     time.sleep(3)
+    pedido = {"prefixo": prefixo, "referencia": referencia, "antes": antes}
     try:
         return _aguardar_e_baixar(prefixo, referencia, antes, log, TIMEOUT_FILA_DOWNLOAD_S, mais_recente=True,
                                   pasta_destino=pasta_destino)
     except ErroDownloadPendente as exc:
-        exc.pedido = {"prefixo": prefixo, "referencia": referencia, "antes": antes}
+        exc.pedido = pedido
         raise
+    except (ErroParado, ErroPedidoRecusado):
+        raise
+    except Exception as exc:
+        # o pedido JÁ está na fila do portal (sessão caiu, janela trocou...):
+        # não perde - volta ao histórico e baixa no fim da empresa
+        novo = ErroDownloadPendente(f"[download] {exc} — o pedido já foi feito; tento baixar pelo histórico "
+                                    "no fim da empresa")
+        novo.pedido = pedido
+        raise novo from exc
 
 
 def _aguardar_e_baixar(prefixo: str, referencia: float, antes: set, log, timeout: float,
@@ -1380,14 +1603,25 @@ def _aguardar_e_baixar(prefixo: str, referencia: float, antes: set, log, timeout
     alvo = None
     situacao_anterior = ""
     estado_anterior = ""
+    estado_refresh: dict = {}
     while time.time() < prazo:
         _checar_parada()
-        w = conectar_janela()
+        w = _janela_portal()
+        if w is None:
+            # janela sumiu/trocou de título (sessão expirada): entra de novo e
+            # volta ao histórico em vez de parar o lote inteiro (ErroFatal)
+            if time.time() - ultima_volta > 45:
+                ultima_volta = time.time()
+                _voltar_ao_historico(log)
+            else:
+                time.sleep(3)
+            continue
+        textos_tela = _todos_os_textos(w)
         linhas = _linhas_historico(w)
-        if not linhas and _voltar_se_sem_permissao(w, _todos_os_textos(w), log):
+        if not linhas and _voltar_se_sem_permissao(w, textos_tela, log):
             time.sleep(2)
             continue
-        na_tela_historico = "histórico de downloads" in _todos_os_textos(w).lower()
+        na_tela_historico = _eh_tela_historico(textos_tela)
         if not linhas and na_tela_historico:
             # está no histórico mas não leu as linhas (ainda carregando?) -
             # NÃO sai daqui; atualiza e tenta de novo
@@ -1395,8 +1629,9 @@ def _aguardar_e_baixar(prefixo: str, referencia: float, antes: set, log, timeout
                 log("  Histórico aberto, mas ainda sem linhas legíveis — atualizando...")
                 estado_anterior = "sem_linhas"
         elif not linhas and time.time() - ultima_volta > 45:
-            # fora do histórico: do formulário é só o botão; de outra tela,
-            # refaz o caminho até ele (o pedido continua na fila do portal)
+            # fora do histórico: do formulário é só o botão; de outra tela
+            # (sessão expirada, nova autenticação...) entra de novo e volta
+            # ao histórico - o pedido continua na fila do portal
             ultima_volta = time.time()
             if not (no_formulario(w) and _abrir_historico(w, log)):
                 _voltar_ao_historico(log)
@@ -1418,45 +1653,60 @@ def _aguardar_e_baixar(prefixo: str, referencia: float, antes: set, log, timeout
                     "pedido ainda. Aguardando...")
                 estado_anterior = estado
         if nossa is not None:
-            if nossa["situacao"] != situacao_anterior:
-                log(f"  Histórico: {nossa['arquivo']} — {nossa['situacao'] or '?'}")
-                situacao_anterior = nossa["situacao"]
-            if re.search(r"(?i)\b(erro|falh|cancel)", nossa["situacao"]):
-                raise ErroAttended(f"[download] o portal marcou o pedido {nossa['arquivo']} como '{nossa['situacao']}'")
-            if re.search(r"(?i)\bconclu", nossa["situacao"]):
+            rotulo_sit = nossa["situacao"] or ("botão Baixar XML habilitado" if nossa["botao_ativo"] else "?")
+            if rotulo_sit != situacao_anterior:
+                log(f"  Histórico: {nossa['arquivo']} — {rotulo_sit}")
+                situacao_anterior = rotulo_sit
+            if re.search(r"(?i)\b(erro|falh|cancel|expir)", nossa["situacao"]):
+                raise ErroPedidoRecusado(f"[download] o portal marcou o pedido {nossa['arquivo']} como "
+                                         f"'{nossa['situacao']}'")
+            if _pronta(nossa):
                 if nossa["botao"] is None:
                     if estado_anterior != "sem_botao:" + nossa["arquivo"]:
-                        log(f"  ⚠️  {nossa['arquivo']} está Concluído, mas não achei o 'Baixar XML' da linha — tentando de novo...")
+                        log(f"  ⚠️  {nossa['arquivo']} está pronto, mas não achei o 'Baixar XML' da linha — tentando de novo...")
                         estado_anterior = "sem_botao:" + nossa["arquivo"]
                 else:
                     alvo = nossa
-                    _acionar(nossa["botao"])
+                    referencia_arquivo = time.time() - 5
+                    # clique numa thread: se o Edge abrir a janela "Salvar como"
+                    # (modal), o invoke() da UI Automation pode só voltar quando
+                    # ela fechar - e quem fecha é o laço abaixo. Era o "trava
+                    # na hora de clicar em Baixar XML".
+                    import threading
+                    threading.Thread(target=_acionar, args=(nossa["botao"],), daemon=True).start()
                     log(f"  Pacote pronto — baixando {nossa['arquivo']} (pedido de "
                         f"{time.strftime('%d/%m %H:%M:%S', time.localtime(nossa['solicitado_em'])) if nossa['solicitado_em'] else '?'})...")
                     break
         if time.time() - ultimo_refresh >= INTERVALO_ATUALIZAR_HISTORICO_S:
-            try:
-                w.type_keys("{F5}")  # a lista não atualiza sozinha (gravação: o escritório recarregava)
-            except Exception:
-                pass
+            _atualizar_historico(w, log, estado_refresh)  # a lista não atualiza sozinha
             ultimo_refresh = time.time()
-            time.sleep(4)
+            time.sleep(2)
             continue
         time.sleep(3)
     if alvo is None:
-        raise ErroDownloadPendente(f"[download] a linha deste pedido ({prefixo}*.zip) não ficou 'Concluído' no "
+        raise ErroDownloadPendente(f"[download] a linha deste pedido ({prefixo}*.zip) não ficou pronta no "
                                    f"histórico em {int(timeout // 60)} min — tento baixar de novo no fim da empresa")
 
-    referencia_arquivo = time.time() - 5
     _DIAG_DOWNLOAD.update(desde=0.0, avisou=False, erro="")
-    prazo = time.time() + 5 * 60
+    inicio = time.time()
+    prazo = inicio + 5 * 60
+    avisou_nome = False
     while time.time() < prazo:
         _checar_parada()
         arquivo = _novo_arquivo_downloads(pastas_download, referencia_arquivo, alvo["arquivo"])
+        if arquivo is None and time.time() - inicio > 60:
+            # o portal pode servir o arquivo com outro nome que o da coluna
+            # "Arquivo": depois de 1 min aceita o .zip novo que chegou após o clique
+            arquivo = _novo_arquivo_downloads(pastas_download, referencia_arquivo)
+            if arquivo is not None and not avisou_nome:
+                log(f"  (o arquivo chegou como {arquivo.name}, não {alvo['arquivo']} — usando ele)")
+                avisou_nome = True
         if arquivo is not None:
             _JA_BAIXADOS.add(alvo["arquivo"])
             try:
-                conectar_janela().type_keys("{ESC}")  # fecha o painel de Downloads do Edge
+                w = _janela_portal()
+                if w is not None:
+                    w.type_keys("{ESC}")  # fecha o painel de Downloads do Edge
             except Exception:
                 pass
             return arquivo
@@ -1557,18 +1807,18 @@ def _salvar_zip(baixado: Path, pasta: Path, tipo: str, mm_aaaa: str, qtd_portal,
 
 
 def baixar_pendentes(pendentes: list, log) -> list:
-    """Pedidos feitos mas não baixados (ex.: a Entrada demorou na fila e o
-    programa seguiu pra Saída): com a Saída da empresa terminada, volta ao
-    "Histórico de Downloads de XMLs" e baixa cada um - a linha mais ANTIGA
-    desta IE/período que apareceu depois do pedido e não foi baixada (a da
-    Saída já foi). Devolve [(pendente, resultado|None, erro|None)]."""
+    """Pedidos feitos mas não baixados (ex.: a Saída demorou na fila e o
+    programa seguiu pra Entrada): com as duas consultas da empresa feitas,
+    volta ao "Histórico de Downloads de XMLs" e baixa cada um - a linha mais
+    ANTIGA desta IE/período que apareceu depois do pedido e não foi baixada
+    (a da outra consulta já foi). Devolve [(pendente, resultado|None, erro|None)]."""
     saida = []
     for p in pendentes:
         tipo_txt = "Saída" if p["tipo"] == "SAIDA" else "Entrada"
         log(f"\n↻ Baixando a {tipo_txt} que ficou pendente ({p['prefixo']}*.zip)...")
         try:
-            baixado = _aguardar_e_baixar(p["prefixo"], p["referencia"], p["antes"], log, 5 * 60, mais_recente=False,
-                                         pasta_destino=p["pasta"])
+            baixado = _aguardar_e_baixar(p["prefixo"], p["referencia"], p["antes"], log, TIMEOUT_PENDENTE_S,
+                                         mais_recente=False, pasta_destino=p["pasta"])
             r = _salvar_zip(baixado, p["pasta"], p["tipo"], p["mm_aaaa"], p["qtd_portal"], p["print_png"])
             log(f"  ✅ {tipo_txt} baixada — SEFAZ: {r['qtd_notas_portal']} · XML no ZIP: {r['qtd_xml']} {r['observacao']}")
             saida.append((p, r, None))
@@ -1578,6 +1828,20 @@ def baixar_pendentes(pendentes: list, log) -> list:
             log(f"  ❌ {tipo_txt} continua sem baixar: {exc}")
             saida.append((p, None, exc))
     return saida
+
+
+_ORDEM_TIPO = {"SAIDA": 0, "ENTRADA": 1}
+
+
+def ordenar_consultas(empresas: list[dict]) -> list[dict]:
+    """Saída e, logo em seguida, a Entrada da MESMA empresa, mantendo a
+    ordem das empresas da planilha. A fila do Hub vem por id (Entrada,
+    Saída) e no Reprocessar pode vir só uma das duas ou fora de ordem."""
+    primeira = {}
+    for i, e in enumerate(empresas):
+        primeira.setdefault(e.get("codigo"), i)
+    return sorted(empresas, key=lambda e: (primeira[e.get("codigo")],
+                                            _ORDEM_TIPO.get((e.get("obrigacao") or "").upper(), 9)))
 
 
 def _competencia(mm_aaaa: str) -> dict:
@@ -1728,6 +1992,7 @@ def processar_planilha(caminho_planilha: Path, pasta_raiz: Path, mm_aaaa: str = 
         raise ErroAttended(f"[planilha] {exc}") from exc
     if not empresas:
         raise ErroAttended("[planilha] nenhuma empresa com Inscrição Estadual na planilha")
+    empresas = ordenar_consultas(empresas)
     competencia = _competencia(mm_aaaa)
     log(f"Planilha {Path(caminho_planilha).name} — competência {competencia['mm_aaaa']} "
         f"({competencia['data_inicial']} a {competencia['data_final']}), "
@@ -1810,7 +2075,7 @@ def processar_execucao_hub(token: str, pasta_raiz: Path, deve_parar=None, log=pr
     if not execucao_id:
         log("Nenhuma execução do RPA NF GO na fila do Hub. Crie uma no Hub (🧾 RPA NF GO) e clique em Iniciar de novo.")
         return
-    empresas = pendente.get("empresas") or []
+    empresas = ordenar_consultas(pendente.get("empresas") or [])
     competencia = _competencia(pendente.get("competencia") or "")
     log(f"Execução #{execucao_id} — competência {competencia['mm_aaaa']} "
         f"({competencia['data_inicial']} a {competencia['data_final']}), {len(empresas)} consulta(s).")
@@ -1859,7 +2124,7 @@ def _processar_lote_hub(token, execucao_id, empresas, competencia, pasta_raiz, d
     pendentes: list = []
 
     def _fim_da_empresa(idx: int) -> None:
-        """Terminou a última consulta da empresa (Saída): baixa o que ficou
+        """Terminou a última consulta da empresa (Entrada): baixa o que ficou
         pendente dela no histórico e atualiza a grade do Hub."""
         nonlocal alguma_ok
         proxima = empresas[idx + 1]["codigo"] if idx + 1 < len(empresas) else None

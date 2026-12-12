@@ -2313,6 +2313,54 @@ def _bloco_credenciais_certificado_senha(
     return cred_portal
 
 
+def _planilha_salva_nfgo(escritorio_id: str, modulo_id: str) -> dict | None:
+    """Planilha da execução mais recente do RPA NF GO (fica gravada em
+    rpa_execucoes.planilha_original): é a "planilha salva" do escritório."""
+    return next((e for e in rpa_core.listar_execucoes(escritorio_id, modulo_id) if e.get("planilha_original")), None)
+
+
+def _bloco_planilha_salva_nfgo(escritorio_id: str, modulo_id: str, usuario: str, competencia: str,
+                               pasta_destino: str) -> None:
+    """Próximos meses sem subir as empresas de novo: escolhe a competência
+    acima e "Processar" cria a execução com a última planilha enviada."""
+    salva = _planilha_salva_nfgo(escritorio_id, modulo_id)
+    if salva is None:
+        return
+    try:
+        empresas = rpa_registry.ler_empresas(modulo_id, bytes(salva["planilha_original"]))
+    except Exception as exc:
+        st.warning(f"A planilha salva ({salva.get('planilha_nome') or 'sem nome'}) não pôde ser lida: {exc}. "
+                   "Envie uma planilha nova abaixo.")
+        return
+    with st.container(border=True):
+        enviada = salva.get("criado_em")
+        st.markdown(
+            f"**📋 Planilha salva:** {salva.get('planilha_nome') or 'planilha'} · "
+            f"{_resumo_empresas_planilha(empresas, True)}"
+            + (f" · enviada em {enviada:%d/%m/%Y}" if enviada else "")
+        )
+        with st.expander("Ver empresas da planilha salva"):
+            st.dataframe(
+                [{"Código": e["codigo"], "Empresa": e["razao_social"], "CNPJ": e["cnpj_cpf"],
+                  "Inscrição Estadual": e["inscricao_estadual"]} for e in empresas if e["obrigacao"] == "SAIDA"],
+                use_container_width=True, hide_index=True,
+            )
+        ativa = next((e for e in rpa_core.listar_execucoes(escritorio_id, modulo_id)
+                      if e["status"] in (rpa_core.STATUS_PENDENTE, rpa_core.STATUS_RODANDO)
+                      and (e.get("competencia") or "") == competencia), None)
+        if ativa is not None:
+            st.caption(f"Já existe a execução #{ativa['id']} da competência {competencia} na fila ou rodando.")
+        if st.button(f"🚀 Processar {competencia} com a planilha salva", type="primary",
+                     key=f"processar_salva_{modulo_id}", disabled=ativa is not None):
+            execucao_id = rpa_core.criar_execucao(
+                escritorio_id, modulo_id, bytes(salva["planilha_original"]), salva.get("planilha_nome") or "planilha.xlsx",
+                usuario, empresas, competencia, pasta_destino=pasta_destino.strip(),
+            )
+            _flash("flash_rpa_hub", f"✅ Execução #{execucao_id} criada com a planilha salva — competência "
+                                    f"{competencia}, {_resumo_empresas_planilha(empresas, True)} na fila.")
+            st.rerun()
+
+
 def _bloco_programa_nfgo(escritorio_id: str) -> None:
     """Download do programa do PC do RPA NF GO (attended_worker/gui_nfgo.py):
     a consulta de notas da SEFAZ-GO tem verificação da Cloudflare que não
@@ -2497,8 +2545,11 @@ def _tela_rpa_hub(modulos: list | None = None, titulo: str = "Hub de RPAs", icon
                      "ENTRADA e SAIDA, com ENTRADA_MMAAAA.zip, SAIDA_MMAAAA.zip e o print de cada consulta. "
                      "Os mesmos arquivos também ficam no \"Baixar tudo (.zip)\" abaixo.",
             )
+        if _eh_nfgo:
+            _bloco_planilha_salva_nfgo(escritorio_id, modulo_id, usuario, competencia_escolhida, pasta_destino)
         up_planilha = st.file_uploader(
-            "Planilha de empresas (.xlsx)", type=["xlsx"], key=f"up_planilha_{modulo_id}",
+            "Planilha de empresas (.xlsx)" if not _eh_nfgo else "Ou envie uma planilha nova (.xlsx) — ela passa a ser a salva",
+            type=["xlsx"], key=f"up_planilha_{modulo_id}",
         )
         if up_planilha:
             conteudo = up_planilha.getvalue()
@@ -2514,7 +2565,7 @@ def _tela_rpa_hub(modulos: list | None = None, titulo: str = "Hub de RPAs", icon
                             [
                                 {"Código": e["codigo"], "Empresa": e["razao_social"], "CNPJ": e["cnpj_cpf"],
                                  "Inscrição Estadual": e["inscricao_estadual"]}
-                                for e in empresas if e["obrigacao"] == "ENTRADA"
+                                for e in empresas if e["obrigacao"] == "SAIDA"
                             ],
                             use_container_width=True, hide_index=True,
                         )

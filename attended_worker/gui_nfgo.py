@@ -36,6 +36,7 @@ NOME_APP = "RPA NF GO"
 # serve pra guardar config entre execuções.
 _PASTA_APP = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 CONFIG_PATH = _PASTA_APP / "nfgo_attended_config.json"
+_ARQUIVO_LOG = Path.home() / "Documents" / "RPA NF GO - log.txt"
 
 # _MEIPASS: pasta temporária onde o PyInstaller extrai os arquivos
 # empacotados (--add-data) em modo --onefile - é de lá que o VERSION
@@ -311,6 +312,16 @@ class App(tk.Tk):
             self.pasta_var.set(caminho)
 
     def _log(self, texto: str) -> None:
+        # cópia do Andamento em arquivo, com hora - pra achar o passo exato
+        # onde travou depois (Documentos\RPA NF GO - log.txt)
+        try:
+            _ARQUIVO_LOG.parent.mkdir(parents=True, exist_ok=True)
+            if _ARQUIVO_LOG.exists() and _ARQUIVO_LOG.stat().st_size > 5 * 1024 * 1024:
+                _ARQUIVO_LOG.replace(_ARQUIVO_LOG.with_name("RPA NF GO - log (anterior).txt"))
+            with _ARQUIVO_LOG.open("a", encoding="utf-8") as f:
+                f.write(time.strftime("%d/%m/%Y %H:%M:%S ") + texto + "\n")
+        except Exception:
+            pass
         # só acompanha o fim se já estava no fim - quem subiu a barra pra
         # ler não é puxado de volta a cada linha nova
         no_fim = self.txt_log.yview()[1] >= 0.999
