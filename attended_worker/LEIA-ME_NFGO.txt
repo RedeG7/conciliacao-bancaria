@@ -102,3 +102,13 @@ Nome novo e atualização automática (v3.5)
 - Ao abrir (e a cada 1 hora com o programa aberto), se houver versão nova no
   Hub ele baixa e reabre sozinho, sem perguntar. Se estiver processando,
   espera terminar.
+
+Saiu do portal (v3.6)
+---------------------
+- Se a aba do Edge sair do portal da SEFAZ-GO (clique errado, favorito, outra
+  aba - ex.: login da AR Soluti), o programa fecha o Edge, abre o portal de
+  novo, entra (certificado e CPF/senha do Hub) e refaz a mesma empresa e
+  período. Se o download já tinha sido pedido, só volta ao Histórico e baixa.
+- O CPF e a senha do Hub só são digitados numa página do portal da SEFAZ-GO
+  (endereço terminado em go.gov.br) - nunca em outro site.
+- No máximo 5 reaberturas por lote; depois disso o programa para e avisa.
