@@ -104,6 +104,30 @@ Nome novo e atualização automática (v3.5)
   Hub ele baixa e reabre sozinho, sem perguntar. Se estiver processando,
   espera terminar.
 
+CPF não apaga mais ao digitar a senha (v3.12)
+----------------------------------------------
+- O campo CPF do portal tem máscara (000.000.000-00) e a tecla Esc nele
+  desfaz o que foi digitado. Desde a v3.9 o programa mandava Esc no CPF para
+  fechar o balão "Senhas salvas" do Edge, e o CPF ficava vazio. Agora o
+  balão é fechado pelo X e o Esc vai só no campo Senha.
+- Depois de digitar a senha o programa confere de novo o CPF (o valor não
+  vai para o Andamento). Se estiver vazio ou diferente do Hub, digita o CPF
+  e a senha mais uma vez; se ainda assim não ficar, não envia e avisa.
+- O Edge do robô (perfil próprio) fica com o gerenciador de senhas e o
+  preenchimento automático desligados: não oferece nem preenche logins
+  guardados no CPF. O Edge do dia a dia da pessoa não é alterado. A mudança
+  vale na próxima vez que o programa abrir o Edge do robô (feche a janela
+  dele se estiver aberta).
+- CPF e senha só são digitados na janela que o próprio programa abriu
+  (Edge do robô). Se a página de login aberta for a do Edge do dia a dia
+  (perfil "Pessoal", com as senhas salvas da pessoa), o programa abre o Edge
+  do robô e entra por ele; se não conseguir, avisa e não digita nada.
+- Antes de digitar, confere que o Edge do robô está mesmo na frente (as
+  teclas vão para a janela da frente); se outra janela ficou na frente, não
+  digita e tenta de novo.
+- O CPF é digitado só com os números, um pouco mais devagar, para a máscara
+  do campo acompanhar.
+
 Ordem Entrada e depois Saída (v3.11)
 ------------------------------------
 - Para cada empresa, o programa faz primeiro a Entrada e logo em seguida a

@@ -129,8 +129,12 @@ PASTA_BAIXANDO = PERFIL_EDGE.parent / "Baixando"
 
 def _configurar_downloads_do_perfil() -> None:
     """Preferências do perfil do robô: download direto em PASTA_BAIXANDO,
-    sem perguntar onde salvar. Só mexe nessas chaves (o resto do arquivo
-    fica como o Edge deixou)."""
+    sem perguntar onde salvar, e gerenciador de senhas / preenchimento
+    automático DESLIGADOS (v3.12: o Edge trocava o CPF digitado por um login
+    guardado e abria o balão "Senhas salvas"). Só mexe nessas chaves (o
+    resto do arquivo fica como o Edge deixou); os logins guardados em si
+    não são lidos nem apagados. Só vale para o perfil do robô, não para o
+    Edge do dia a dia da pessoa."""
     import json
     try:
         PASTA_BAIXANDO.mkdir(parents=True, exist_ok=True)
@@ -140,12 +144,17 @@ def _configurar_downloads_do_perfil() -> None:
             dados = json.loads(pref.read_text(encoding="utf-8")) if pref.exists() else {}
         except Exception:
             dados = {}
-        dl = dados.setdefault("download", {})
-        if dl.get("default_directory") == str(PASTA_BAIXANDO) and dl.get("prompt_for_download") is False:
-            return
-        dl.update(default_directory=str(PASTA_BAIXANDO), prompt_for_download=False, directory_upgrade=True)
+        antes = json.dumps(dados, sort_keys=True)
+        dados.setdefault("download", {}).update(
+            default_directory=str(PASTA_BAIXANDO), prompt_for_download=False, directory_upgrade=True)
         dados.setdefault("savefile", {})["default_directory"] = str(PASTA_BAIXANDO)
-        pref.write_text(json.dumps(dados), encoding="utf-8")
+        # sem oferecer/preencher senhas nem formulários no perfil do robô
+        dados["credentials_enable_service"] = False
+        dados["credentials_enable_autosignin"] = False
+        dados.setdefault("profile", {})["password_manager_enabled"] = False
+        dados.setdefault("autofill", {}).update(enabled=False, profile_enabled=False, credit_card_enabled=False)
+        if json.dumps(dados, sort_keys=True) != antes:
+            pref.write_text(json.dumps(dados), encoding="utf-8")
     except Exception:
         pass
 
@@ -161,28 +170,44 @@ def abrir_portal(esperar: bool = True) -> None:
     direto na página de login do portal (URL_LOGIN). esperar: guarda qual
     janela nova apareceu - é a janela do robô, a única que ele fecha."""
     robo_aberto = _janela_robo() is not None
-    _ULTIMA_JANELA.update(handle=None, robo=None)
+    _ULTIMA_JANELA.update(handle=None, robo=None, pid_robo=None)
     try:
         PERFIL_EDGE.mkdir(parents=True, exist_ok=True)
     except Exception:
         pass
     if not robo_aberto:
-        _configurar_downloads_do_perfil()  # com o Edge do robô fechado (senão ele regrava o arquivo)
+        _configurar_downloads_do_perfil()  # downloads + sem senhas salvas; com o Edge do robô fechado (senão ele regrava o arquivo)
     antes = _handles_edge()
+    pids_antes = {_pid_janela(w) for w in _janelas_edge()} - {None}
     subprocess.Popen(_comando_edge(URL_LOGIN), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if not esperar:
         return
-    prazo = time.time() + 30
+    # A janela do robô é a janela NOVA de um processo do Edge que não existia
+    # antes (o perfil próprio roda num processo separado do Edge da pessoa).
+    # Uma janela nova do processo do Edge da pessoa (ex.: ela abriu uma
+    # janela agora) não conta. Sem saber o processo (pid), fica a janela nova.
+    prazo = time.time() + 45
     while time.time() < prazo:
-        novos = _handles_edge() - antes
-        if novos:
-            h = sorted(novos)[0]
-            _ULTIMA_JANELA.update(handle=h, robo=h)
+        novas = [w for w in _janelas_edge() if getattr(w, "handle", None) not in antes]
+        do_robo = [w for w in novas if _pid_janela(w) is not None and _pid_janela(w) not in pids_antes]
+        sem_pid = [w for w in novas if _pid_janela(w) is None]
+        escolhida = (do_robo or sem_pid or [None])[0]
+        if escolhida is not None:
+            _ULTIMA_JANELA.update(handle=escolhida.handle, robo=escolhida.handle, pid_robo=_pid_janela(escolhida))
             return
         time.sleep(0.5)
 
 
-_ULTIMA_JANELA = {"handle": None, "robo": None}
+_ULTIMA_JANELA = {"handle": None, "robo": None, "pid_robo": None}
+
+
+def _pid_janela(w):
+    """Processo da janela (None se não deu pra ler)."""
+    try:
+        pid = w.element_info.process_id
+        return int(pid) if pid else None
+    except Exception:
+        return None
 
 
 def _handles_edge() -> set:
@@ -206,8 +231,20 @@ def _janela_robo():
             return win.wrapper_object()
     except Exception:
         pass
+    # a janela fechou, mas o Edge do robô (mesmo processo) tem outra
+    pid = _ULTIMA_JANELA.get("pid_robo")
+    if pid:
+        outra = next((w for w in _janelas_edge() if _pid_janela(w) == pid), None)
+        if outra is not None:
+            _ULTIMA_JANELA["robo"] = outra.handle
+            return outra
     _ULTIMA_JANELA["robo"] = None
     return None
+
+
+def _eh_janela_robo(win) -> bool:
+    robo = _janela_robo()
+    return robo is not None and win is not None and getattr(win, "handle", None) == robo.handle
 
 
 def _janela_portal():
@@ -353,7 +390,7 @@ def reiniciar_navegador(log, motivo: str = "") -> None:
                 return True
         if not _esperar(_fechou, 15, 0.5):
             log("  ⚠️  a janela do robô não fechou sozinha — abrindo uma janela nova mesmo assim")
-    _ULTIMA_JANELA.update(handle=None, robo=None)
+    _ULTIMA_JANELA.update(handle=None, robo=None, pid_robo=None)
     time.sleep(2)
     abrir_portal()
     time.sleep(4)
@@ -406,6 +443,29 @@ def _edge_na_frente() -> None:
         time.sleep(0.25)
     except Exception:
         pass
+
+
+def _portal_na_frente(win) -> bool:
+    """A janela do portal está MESMO em primeiro plano (as teclas vão pra
+    ela)? Tenta trazer; False se outra janela continuou na frente. Sem
+    como saber (fora do Windows), True."""
+    try:
+        import ctypes
+        u32 = ctypes.windll.user32
+    except Exception:
+        return True
+    for _ in range(2):
+        try:
+            if u32.GetForegroundWindow() == win.handle:
+                return True
+            win.set_focus()
+            time.sleep(0.3)
+        except Exception:
+            pass
+    try:
+        return u32.GetForegroundWindow() == win.handle
+    except Exception:
+        return True
 
 
 def _sem_icone(texto: str) -> str:
@@ -1252,7 +1312,13 @@ def _fechar_balao_senhas(campo=None) -> bool:
     """Balão "Senhas salvas" do Edge (abre embaixo do campo CPF com os logins
     guardados e cobre o campo Senha): fecha no X do próprio balão e manda
     Esc no campo. O conteúdo do balão (CPFs/usuários guardados) não é lido
-    nem vai pro log - só o nome do balão e do botão. True se achou o balão."""
+    nem vai pro log - só o nome do balão e do botão. True se achou o balão.
+
+    NUNCA passe o campo CPF aqui: o CPF do portal tem máscara (jquery
+    inputmask, undoOnEscape) e Esc nele desfaz o que foi digitado - o campo
+    volta ao valor de quando ganhou o foco, ou seja, VAZIO. Era isso que
+    apagava o CPF ao ir para a senha (v3.9 a 3.11). O Esc vai só no campo
+    Senha, que não tem máscara."""
     achou = False
     janelas = []
     try:
@@ -1337,13 +1403,34 @@ def _digitar_conferindo(edit, texto: str, so_digitos: bool = False) -> bool:
             if _foco_na_barra_endereco(_janela_portal() or edit):
                 return False  # nunca digita credencial na barra de endereço
             edit.type_keys("^a{DELETE}", set_foreground=False)
-            edit.type_keys(_literal(texto), pause=0.03, set_foreground=False)
-            time.sleep(0.3)
+            if so_digitos:
+                # campo com máscara (CPF): só os números, sem pressa, e
+                # espera a máscara terminar de formatar antes de conferir
+                edit.type_keys(re.sub(r"\D", "", texto), pause=0.08, set_foreground=False)
+                time.sleep(0.6)
+            else:
+                edit.type_keys(_literal(texto), pause=0.03, set_foreground=False)
+                time.sleep(0.3)
         except Exception:
             pass
         if ok():
             return True
     return False
+
+
+def _cpf_no_campo(cpf) -> bool:
+    """O campo CPF tem os 11 dígitos do CPF do Hub? (não loga o valor)"""
+    return re.sub(r"\D", "", _valor(cpf)) == re.sub(r"\D", "", _CREDENCIAL["cpf"])
+
+
+def _digitar_senha(senha) -> None:
+    """Foco na Senha sem clique (o clique podia cair no balão), fecha o
+    balão (Esc só aqui, no campo Senha) e digita a senha do Hub."""
+    _focar_campo(senha, sem_clique=True)
+    _fechar_balao_senhas(senha)  # ao focar a Senha o balão pode abrir de novo
+    senha.type_keys("^a{DELETE}", set_foreground=False)
+    senha.type_keys(_literal(_CREDENCIAL["senha"]), with_spaces=True, pause=0.03, set_foreground=False)
+    _fechar_balao_senhas(senha)
 
 
 def _autenticar(win, log) -> None:
@@ -1370,6 +1457,13 @@ def _autenticar(win, log) -> None:
     if no_portal is False or (no_portal is None and not re.match(_TITULO_JANELA, _texto(win) or "")):
         log("  ⚠️  Página de login FORA do portal da SEFAZ-GO — não vou digitar CPF/senha aqui.")
         return
+    # CPF/senha só na janela que o PRÓPRIO programa abriu (perfil do robô,
+    # sem senhas salvas). No Edge do dia a dia da pessoa (perfil "Pessoal")
+    # o preenchimento automático dela trocava o CPF e a senha.
+    if not _eh_janela_robo(win):
+        log("  ⚠️  Esta página de login está no Edge do dia a dia (não é o Edge do robô) — "
+            "não vou digitar CPF/senha nela.")
+        return
     edits = _edits_da_pagina(win)
     senha = next((e for e in edits if _eh_senha(e)), None)
     if senha is None:
@@ -1377,34 +1471,51 @@ def _autenticar(win, log) -> None:
         return
     cpf = _campo_cpf(edits, senha)
     _edge_na_frente()
+    if not _portal_na_frente(win):
+        log("  ⚠️  Outra janela ficou na frente do Edge do robô — não vou digitar CPF/senha "
+            "(as teclas iriam para ela). Tento de novo em seguida.")
+        return
     if _CREDENCIAL["cpf"]:
         if cpf is None:
             log("  ⚠️  Não achei o campo CPF na página de login — não vou digitar nada (preencha no Edge).")
             _ULTIMA_AUTENTICACAO["falhou"] = True
             return
         if not _digitar_conferindo(cpf, _CREDENCIAL["cpf"], so_digitos=True):
-            log(f"  ⚠️  O campo CPF não ficou com o CPF do Hub (ficou '{_valor(cpf)}') — não vou enviar a senha. "
-                "Preencha no Edge.")
+            log("  ⚠️  O campo CPF não ficou com o CPF do Hub — não vou enviar a senha. Preencha no Edge.")
             _ULTIMA_AUTENTICACAO["falhou"] = True
             return
-    # o Edge abre o balão "Senhas salvas" embaixo do CPF, por cima da Senha
-    if _fechar_balao_senhas(cpf):
-        log("  → balão 'Senhas salvas' do Edge aberto — fechei (X/Esc) antes da senha")
+    # o Edge abre o balão "Senhas salvas" embaixo do CPF, por cima da Senha.
+    # Fecha pelo X (sem Esc no CPF: a máscara do campo apagaria o CPF) e o
+    # Esc, se precisar, vai no campo Senha depois do foco.
+    if _fechar_balao_senhas():
+        log("  → balão 'Senhas salvas' do Edge aberto — fechei antes da senha")
     try:
-        _focar_campo(senha, sem_clique=True)
-        _fechar_balao_senhas(senha)  # ao focar a Senha o balão pode abrir de novo
-        senha.type_keys("^a{DELETE}", set_foreground=False)
-        senha.type_keys(_literal(_CREDENCIAL["senha"]), with_spaces=True, pause=0.03, set_foreground=False)
+        if not _portal_na_frente(win):
+            log("  ⚠️  Outra janela ficou na frente do Edge do robô — não vou digitar a senha.")
+            return
+        _digitar_senha(senha)
     except Exception as exc:
         log(f"  ⚠️  Não consegui digitar a senha: {exc}")
         return
-    _fechar_balao_senhas(senha)
-    if cpf is not None and _CREDENCIAL["cpf"] and re.sub(r"\D", "", _valor(cpf)) != _CREDENCIAL["cpf"]:
-        # um login guardado do balão trocou o CPF: não envia
-        log("  ⚠️  O CPF do campo mudou depois de digitar a senha (login guardado do Edge?) — não vou enviar. "
-            "Preencha no Edge.")
-        _ULTIMA_AUTENTICACAO["falhou"] = True
-        return
+    if cpf is not None and _CREDENCIAL["cpf"] and not _cpf_no_campo(cpf):
+        # o CPF sumiu (ou foi trocado por um login guardado do Edge) depois
+        # da senha: redigita o CPF e a senha UMA vez e confere de novo.
+        # O valor do campo nunca vai pro log.
+        log("  → o CPF do campo ficou vazio/diferente depois da senha — digitando CPF e senha de novo")
+        ok = _digitar_conferindo(cpf, _CREDENCIAL["cpf"], so_digitos=True)
+        _fechar_balao_senhas()
+        if ok:
+            try:
+                _digitar_senha(senha)
+            except Exception as exc:
+                log(f"  ⚠️  Não consegui digitar a senha: {exc}")
+                return
+        if not (ok and _cpf_no_campo(cpf)):
+            log("  ⚠️  O CPF não permaneceu no campo depois de digitar a senha (tentei 2 vezes) — "
+                "não vou enviar. Preencha no Edge.")
+            _ULTIMA_AUTENTICACAO["falhou"] = True
+            return
+        log("  ✔ CPF conferido de novo no campo")
     if _foco_na_barra_endereco(win):
         log("  ⚠️  O foco foi para a barra de endereço — não vou enviar. Preencha no Edge.")
         _ULTIMA_AUTENTICACAO["falhou"] = True
@@ -1494,6 +1605,7 @@ def preparar_portal(log=print, deve_parar=None, timeout: float = TIMEOUT_CHEGAR_
     log("Indo até a tela 'Consulta de Notas Recebidas'...")
     ultimo_clique: dict = {}
     avisou_verificacao = False
+    abriu_robo, avisou_robo = 0, False
     prazo = time.time() + timeout
     ultimo_progresso = time.time()   # último clique/autenticação que fez a página andar
     reabriu = 0
@@ -1513,6 +1625,21 @@ def preparar_portal(log=print, deve_parar=None, timeout: float = TIMEOUT_CHEGAR_
                 return conectar_janela()
             textos = _todos_os_textos(win)
             if _tela_autenticacao(win, textos):
+                if not _eh_janela_robo(win):
+                    # a página de login achada é do Edge da pessoa: abre (de
+                    # novo) o Edge do robô e entra por ele
+                    if abriu_robo < 3:
+                        abriu_robo += 1
+                        log("  → a página de login aberta é do Edge do dia a dia — abrindo o Edge do robô "
+                            "(sem senhas salvas) para entrar por ele")
+                        abrir_portal()
+                        _esperar(lambda: _janela_robo() is not None, 30, 1)
+                    elif not avisou_robo:
+                        avisou_robo = True
+                        log("  ⚠️  Não consegui abrir o Edge do robô — não vou digitar CPF/senha no Edge do "
+                            "dia a dia. Feche o Edge e clique em Iniciar de novo.")
+                    time.sleep(2)
+                    continue
                 _autenticar(win, log)
                 ultimo_progresso = time.time()
                 time.sleep(2)
