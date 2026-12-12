@@ -285,6 +285,37 @@ def salvar_credencial_certificado(
         conn.commit()
 
 
+def atualizar_titular_credencial(escritorio_id: str, sistema: str, titular: str, atualizado_por: str) -> None:
+    """Troca só o titular (nome do certificado) de uma credencial - mantém
+    o .pfx e a senha já guardados. Sem credencial ainda: cria só com o nome
+    (senha vazia cifrada, sem .pfx)."""
+    with auth.conectar() as conn:
+        conn.execute("""
+            INSERT INTO rpa_credenciais (escritorio_id, sistema, cnpj, senha_cifrada, atualizado_por)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (escritorio_id, sistema) DO UPDATE SET
+                cnpj = EXCLUDED.cnpj,
+                atualizado_em = now(),
+                atualizado_por = EXCLUDED.atualizado_por
+        """, (escritorio_id, sistema, titular, _fernet().encrypt(b""), atualizado_por))
+        conn.commit()
+
+
+def titular_do_pfx(pfx_bytes: bytes, senha: str) -> str:
+    """Nome do titular (CN) do certificado A1 - confere a senha. Erro claro
+    se a senha estiver errada ou o arquivo não for um .pfx."""
+    from cryptography.hazmat.primitives.serialization import pkcs12
+    from cryptography.x509.oid import NameOID
+    try:
+        _chave, cert, _cadeia = pkcs12.load_key_and_certificates(pfx_bytes, (senha or "").encode("utf-8"))
+    except ValueError as exc:
+        raise ValueError("Senha do certificado incorreta ou arquivo inválido.") from exc
+    if cert is None:
+        raise ValueError("O arquivo não tem certificado.")
+    cns = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+    return (cns[0].value if cns else cert.subject.rfc4514_string()).strip()
+
+
 def obter_credencial_certificado(escritorio_id: str, sistema: str) -> Optional[dict]:
     """Decifra e retorna {'cnpj', 'pfx_bytes', 'senha'} - só o worker deve
     chamar isso. Mesmo motivo de InvalidToken de obter_credencial()."""

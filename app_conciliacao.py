@@ -2317,6 +2317,57 @@ def _bloco_credenciais_certificado_senha(
     return cred_portal
 
 
+def _bloco_certificado_nfgo(escritorio_id: str, sistema_cert: str, usuario: str) -> None:
+    """Certificado que o programa do PC escolhe na janela "Selecionar um
+    certificado" do Edge. O que conta é o NOME do titular (empresa ou
+    pessoa), igual ao da lista do Edge: o programa marca a linha com esse
+    nome e só então clica OK (antes confirmava o 1º da lista, um
+    MS-Organization-Access). O .pfx é opcional: serve pra ler o nome exato do
+    titular e conferir a senha; fica cifrado aqui e não vai para o PC."""
+    cred = rpa_core.tem_credencial(escritorio_id, sistema_cert)
+    if cred:
+        st.caption(
+            f"✅ Certificado escolhido no Edge: **{cred['cnpj']}** · "
+            f"atualizado em {cred['atualizado_em']:%d/%m/%Y %H:%M} por {cred['atualizado_por']}"
+        )
+    else:
+        st.caption("ℹ️ Nenhum certificado cadastrado — com mais de um certificado no Windows, o programa "
+                   "não escolhe sozinho (usa o do CPF de acesso, se achar).")
+    with st.expander("Cadastrar / atualizar certificado (empresa ou titular)"):
+        st.caption(
+            "Informe o nome da empresa ou do titular do certificado como aparece na lista do Edge "
+            "(ex.: DANIEL CARLOS SILVA RIBEIRO). Se enviar o arquivo .pfx/.p12 com a senha, o nome é lido "
+            "do próprio certificado. O certificado precisa estar instalado no Windows do PC."
+        )
+        with st.form(f"credencial_cert_nfgo_{escritorio_id}", clear_on_submit=True):
+            nome_cert = st.text_input("Nome da empresa / titular do certificado")
+            up_certificado = st.file_uploader("Certificado digital A1 (.pfx/.p12) — opcional", type=["pfx", "p12"])
+            senha_cert = st.text_input("Senha do certificado", type="password")
+            salvar_cert = st.form_submit_button("Salvar", type="primary")
+        if salvar_cert:
+            nome = re.sub(r"\s+", " ", nome_cert or "").strip()
+            if up_certificado is not None:
+                if not senha_cert:
+                    st.error("Informe a senha do certificado.")
+                    return
+                pfx = up_certificado.getvalue()
+                try:
+                    titular = rpa_core.titular_do_pfx(pfx, senha_cert)
+                except ValueError as exc:
+                    st.error(str(exc))
+                    return
+                # e-CPF/e-CNPJ: "NOME:documento" - na lista do Edge o nome basta
+                nome = nome or titular.split(":")[0].strip()
+                rpa_core.salvar_credencial_certificado(escritorio_id, sistema_cert, nome, pfx, senha_cert, usuario)
+            elif not nome:
+                st.error("Informe o nome da empresa/titular ou envie o arquivo do certificado.")
+                return
+            else:
+                rpa_core.atualizar_titular_credencial(escritorio_id, sistema_cert, nome, usuario)
+            _flash("flash_rpa_hub", f"✅ Certificado salvo — o programa vai escolher '{nome}' na janela do Edge.")
+            st.rerun()
+
+
 def _planilha_salva_nfgo(escritorio_id: str, modulo_id: str) -> dict | None:
     """"Planilha salva" do escritório: a lista editada no Hub
     (rpa_planilhas_salvas); se ainda não houver, a planilha da execução mais
@@ -2558,6 +2609,7 @@ def _tela_rpa_hub(modulos: list | None = None, titulo: str = "Hub de RPAs", icon
         # CPF + senha do Acesso Restrito: o programa do PC usa na tela
         # "Este módulo requer nova autenticação" (o certificado fica no Windows)
         _bloco_credenciais_certificado_senha(modulo_id, modulo_info, escritorio_id, usuario, com_certificado=False)
+        _bloco_certificado_nfgo(escritorio_id, modulo_info["sistema_credencial"], usuario)
         cred = True
     elif tipo_auth == "certificado_senha":
         cred = _bloco_credenciais_certificado_senha(modulo_id, modulo_info, escritorio_id, usuario)
