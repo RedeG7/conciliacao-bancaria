@@ -120,6 +120,34 @@ _TITULO_JANELA = r".*(Secretaria de Estado|Economia|Nota Fiscal Eletr|SEFAZ|Port
 # Também roda num processo só dele, então --force-renderer-accessibility
 # vale sempre (no Edge já aberto da pessoa a flag era ignorada).
 PERFIL_EDGE = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "RPAFiscalSefazGO" / "PerfilEdge"
+# onde o Edge do robô grava o .zip (sem perguntar): o programa pega dali e
+# move para a pasta da empresa (Pasta onde salvar > RPA NF GO > empresa >
+# MMAAAA > ENTRADA|SAIDA). Pasta conhecida = não depende da Downloads do
+# Windows (OneDrive, outro disco) nem da janela "Salvar como".
+PASTA_BAIXANDO = PERFIL_EDGE.parent / "Baixando"
+
+
+def _configurar_downloads_do_perfil() -> None:
+    """Preferências do perfil do robô: download direto em PASTA_BAIXANDO,
+    sem perguntar onde salvar. Só mexe nessas chaves (o resto do arquivo
+    fica como o Edge deixou)."""
+    import json
+    try:
+        PASTA_BAIXANDO.mkdir(parents=True, exist_ok=True)
+        pref = PERFIL_EDGE / "Default" / "Preferences"
+        pref.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            dados = json.loads(pref.read_text(encoding="utf-8")) if pref.exists() else {}
+        except Exception:
+            dados = {}
+        dl = dados.setdefault("download", {})
+        if dl.get("default_directory") == str(PASTA_BAIXANDO) and dl.get("prompt_for_download") is False:
+            return
+        dl.update(default_directory=str(PASTA_BAIXANDO), prompt_for_download=False, directory_upgrade=True)
+        dados.setdefault("savefile", {})["default_directory"] = str(PASTA_BAIXANDO)
+        pref.write_text(json.dumps(dados), encoding="utf-8")
+    except Exception:
+        pass
 
 
 def _comando_edge(url: str) -> list:
@@ -132,11 +160,14 @@ def abrir_portal(esperar: bool = True) -> None:
     ligada (sem isso o conteúdo da página não aparece pra UI Automation),
     direto na página de login do portal (URL_LOGIN). esperar: guarda qual
     janela nova apareceu - é a janela do robô, a única que ele fecha."""
+    robo_aberto = _janela_robo() is not None
     _ULTIMA_JANELA.update(handle=None, robo=None)
     try:
         PERFIL_EDGE.mkdir(parents=True, exist_ok=True)
     except Exception:
         pass
+    if not robo_aberto:
+        _configurar_downloads_do_perfil()  # com o Edge do robô fechado (senão ele regrava o arquivo)
     antes = _handles_edge()
     subprocess.Popen(_comando_edge(URL_LOGIN), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if not esperar:
@@ -1722,7 +1753,7 @@ def print_do_erro() -> "bytes | None":
         return None
 
 
-def _guardar_print_erro(pasta_raiz: Path, empresa: dict, competencia: dict, png: "bytes | None", erro: str = "") -> None:
+def _guardar_print_erro(pasta_raiz: Path, empresa: dict, competencia: dict, png: "bytes | None", erro: str = "") -> "Path | None":
     """Print + texto do erro + árvore de elementos da janela, em
     RPA NF GO/_ERROS/<MMAAAA>/ (mesmo nome, .png e .txt)."""
     try:
@@ -1734,8 +1765,9 @@ def _guardar_print_erro(pasta_raiz: Path, empresa: dict, competencia: dict, png:
         win = _janela_portal()
         arvore = arvore_da_janela(win) if win is not None else "(janela do portal não encontrada)"
         (pasta / f"{base}.txt").write_text(f"ERRO: {erro}\n\n{arvore}", encoding="utf-8")
+        return pasta
     except Exception:
-        pass
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -1746,7 +1778,7 @@ def _pastas_download() -> list[Path]:
     """Onde o Edge pode salvar: pasta Downloads do Windows (pode estar em
     outro disco/OneDrive), a pasta configurada no próprio Edge (Configurações
     > Downloads > Local) e a Downloads do perfil."""
-    pastas = [Path.home() / "Downloads"]
+    pastas = [PASTA_BAIXANDO, Path.home() / "Downloads"]
     try:
         import ctypes
         from ctypes import wintypes
@@ -1765,7 +1797,7 @@ def _pastas_download() -> list[Path]:
     try:
         import json
         dados = Path.home() / "AppData" / "Local" / "Microsoft" / "Edge" / "User Data"
-        for pref in list(dados.glob("*/Preferences")):
+        for pref in list(PERFIL_EDGE.glob("*/Preferences")) + list(dados.glob("*/Preferences")):
             try:
                 d = json.loads(pref.read_text(encoding="utf-8", errors="ignore"))
                 pasta = (d.get("download") or {}).get("default_directory")
@@ -2316,7 +2348,9 @@ def processar_consulta(empresa: dict, competencia: dict, pasta_raiz: Path, log) 
     pasta = pasta_raiz.joinpath(*arquivos.pasta_relativa(
         empresa["codigo"], empresa.get("razao_social") or "", mm_aaaa, tipo,
     ).split("/"))
-    pasta.mkdir(parents=True, exist_ok=True)
+    # a pasta da empresa só é criada quando há o que gravar (resultado da
+    # pesquisa): antes era criada aqui e, se o portal falhasse antes do
+    # resultado, ficava vazia - parecia que o download não salvava
 
     for tentativa in (1, 2, 3):
         try:
@@ -2342,6 +2376,7 @@ def processar_consulta(empresa: dict, competencia: dict, pasta_raiz: Path, log) 
 
     textos = _todos_os_textos(win)
     print_png = print_da_janela(win)
+    pasta.mkdir(parents=True, exist_ok=True)
     (pasta / arquivos.nome_evidencia(tipo, mm_aaaa)).write_bytes(print_png)
     qtd_portal = arquivos.extrair_quantidade(textos)
     try:
@@ -2393,8 +2428,11 @@ def _salvar_zip(baixado: Path, pasta: Path, tipo: str, mm_aaaa: str, qtd_portal,
     except arquivos.ArquivoInvalido as exc:
         raise ErroAttended(f"[download] {exc}") from exc
 
+    pasta.mkdir(parents=True, exist_ok=True)
     destino = pasta / arquivos.nome_zip(tipo, mm_aaaa)
     destino.write_bytes(zip_bytes)
+    if not destino.exists() or destino.stat().st_size != len(zip_bytes):
+        raise ErroAttended(f"[download] não consegui gravar {destino} — confira a pasta e o espaço em disco")
     try:
         baixado.unlink()
     except OSError:
@@ -2785,7 +2823,9 @@ def _processar_lote_hub(token, execucao_id, empresas, competencia, pasta_raiz, d
             except Exception as exc:
                 log(f"  ❌ {exc}")
                 png = print_do_erro()
-                _guardar_print_erro(pasta_raiz, empresa, competencia, png, str(exc))
+                onde = _guardar_print_erro(pasta_raiz, empresa, competencia, png, str(exc))
+                if onde:
+                    log(f"  (print e detalhes do erro em {onde})")
                 parcial = getattr(exc, "parcial", None) or {}
                 hub_api.erro_empresa(
                     token, empresa["id"], str(exc) or type(exc).__name__, screenshot_png=png,
@@ -2804,6 +2844,8 @@ def _processar_lote_hub(token, execucao_id, empresas, competencia, pasta_raiz, d
             )
             alguma_ok = alguma_ok or r["status"] == "CONCLUIDO"
             log(f"  ✅ {r['movimento']} — SEFAZ: {r['qtd_notas_portal']} · XML no ZIP: {r['qtd_xml']} {r['observacao']}")
+            if r.get("zip_path"):
+                log(f"  💾 salvo em {r['zip_path']}")
             _fim_da_empresa(idx)
     except ErroParado as exc:
         motivo = "Cancelado pelo usuário" if "Hub" in str(exc) else "Parado no programa do PC"

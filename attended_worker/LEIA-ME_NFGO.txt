@@ -103,6 +103,19 @@ Nome novo e atualização automática (v3.5)
   Hub ele baixa e reabre sozinho, sem perguntar. Se estiver processando,
   espera terminar.
 
+Download e pasta de destino (v3.10)
+-----------------------------------
+- O Edge do robô grava o .zip direto em
+  %LOCALAPPDATA%\RPAFiscalSefazGO\Baixando (sem perguntar onde salvar). O
+  programa confere o arquivo e move para a "Pasta onde salvar":
+  RPA NF GO\<código - empresa>\<MMAAAA>\ENTRADA ou SAIDA\ENTRADA_MMAAAA.zip
+  (junto com o print da pesquisa). O Andamento mostra "salvo em ...".
+- A pasta da empresa só é criada quando a pesquisa dá resultado. Antes ela
+  era criada no começo e, se o portal falhasse antes do resultado, ficava
+  vazia.
+- Quando uma consulta dá erro, o print e os detalhes ficam em
+  RPA NF GO\_ERROS\<MMAAAA>\ (o Andamento mostra o caminho).
+
 Edge do robô, balão de senhas e dois PCs (v3.9)
 -----------------------------------------------
 - O robô usa um Edge só dele (perfil próprio, pasta
