@@ -12,8 +12,8 @@ Como usar
 2. Abra o programa "RPA NF GO" (atalho na Área de Trabalho).
 3. No programa: usuário/senha do Hub, pasta de destino, "Iniciar".
    Se o Edge não estiver aberto no portal, o programa abre sozinho.
-4. Na janela do Edge, quando pedir: escolha o certificado do escritório e
-   faça a nova autenticação. O programa clica sozinho em "Acesso Restrito"
+4. O programa abre a página de login do portal e entra com o CPF/senha
+   cadastrados no Hub. O programa clica sozinho em "Acesso Restrito"
    e "Baixar XML NFE" e começa assim que abrir a tela
    "Consulta de Notas Recebidas" (espera até 15 minutos).
 5. Deixe o Edge em primeiro plano sem mexer até terminar. Se aparecer
@@ -102,6 +102,22 @@ Nome novo e atualização automática (v3.5)
 - Ao abrir (e a cada 1 hora com o programa aberto), se houver versão nova no
   Hub ele baixa e reabre sozinho, sem perguntar. Se estiver processando,
   espera terminar.
+
+Início pela página de login (v3.8)
+----------------------------------
+- O programa sempre entra pela página de login do portal:
+  https://portal.sefaz.go.gov.br/portalsefaz-apps/auth/login-form
+  Sem o portal aberto, ele abre essa página numa janela nova do Edge (não
+  mexe nas janelas que você já tinha abertas). Antes abria o endereço
+  antigo de entrada por certificado (www.sefaz.go.gov.br/netaccess), que
+  pedia o certificado e levava a outro portal.
+- Sessão expirada, tela desconhecida ou Edge reaberto: volta para essa mesma
+  página de login pelo endereço (não clica em links).
+- Só conta como "portal" o que é da SEFAZ-GO (portal.sefaz, www.sefaz e
+  nfeweb.sefaz.go.gov.br). Outro site, mesmo do governo de Goiás, faz o
+  programa fechar o Edge e abrir a página de login de novo.
+- O botão de login do portal ("Autenticar", com ícone de cadeado) agora é
+  achado pelo nome.
 
 Certificado e login (v3.7)
 --------------------------
