@@ -29,7 +29,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hub_api  # noqa: E402
 import nfgo_attended as core  # noqa: E402
 
-NOME_APP = "RPA NF GO"
+NOME_APP = "RPA Fiscal Sefaz GO"   # nome da janela, do atalho e do .exe (até a v3.4: "RPA NF GO" / nfgo_attended.exe)
+NOME_APP_ANTIGO = "RPA NF GO"      # atalho antigo da Área de Trabalho - removido na troca de nome
 
 # quando empacotado como .exe (PyInstaller --onefile), sys.executable é o
 # próprio .exe; __file__ aponta pra pasta temporária de extração, que não
@@ -112,6 +113,10 @@ def _atualizar_atalho_desktop(exe_path: Path, forcar: bool) -> None:
     try:
         desktop = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Desktop"
         atalho = desktop / f"{NOME_APP}.lnk"
+        antigo = desktop / f"{NOME_APP_ANTIGO}.lnk"
+        if antigo.exists():
+            antigo.unlink(missing_ok=True)  # atalho "RPA NF GO" das versões antigas
+            forcar = True
         if atalho.exists() and not forcar:
             return
         script = (
@@ -164,6 +169,31 @@ class _LogParaWidget:
 
     def flush(self) -> None:
         pass
+
+
+def _migrar_nome_do_exe() -> bool:
+    """Versões até a 3.4 baixam a atualização como nfgo_attended_vX.exe.
+    Na 1ª abertura com o nome antigo: copia pra "RPA Fiscal Sefaz GO vX.exe"
+    na mesma pasta, aponta o atalho pra ela (e apaga o "RPA NF GO.lnk") e
+    abre a cópia. True = abriu a cópia e este processo deve fechar."""
+    if not getattr(sys, "frozen", False):
+        return False
+    atual = Path(sys.executable).resolve()
+    if atual.name.lower().startswith(NOME_APP.lower()):
+        return False
+    novo = atual.with_name(f"{NOME_APP} v{VERSAO_ATUAL}.exe")
+    try:
+        if not novo.exists() or novo.stat().st_size != atual.stat().st_size:
+            import shutil
+            shutil.copy2(atual, novo)
+    except Exception:
+        return False  # sem permissão na pasta etc.: segue com o nome antigo
+    _atualizar_atalho_desktop(novo, True)
+    try:
+        subprocess.Popen(["cmd", "/c", "start", "", str(novo)], creationflags=_SEM_JANELA)
+    except Exception:
+        return False
+    return True
 
 
 class App(tk.Tk):
@@ -606,8 +636,16 @@ class App(tk.Tk):
     # auto-atualização (mesmo esquema do gui.py, com rotas/nome próprios)
     # ------------------------------------------------------------------
 
+    INTERVALO_ATUALIZACAO_MS = 60 * 60 * 1000  # programa aberto aguardando o Hub também se atualiza
+
     def _checar_atualizacao(self) -> None:
+        """Ao abrir (e a cada 60 min) confere a versão no Hub e, se houver
+        nova, ATUALIZA SOZINHO - sem a pergunta "Atualizar agora?". Nunca no
+        meio de um processamento: espera ele terminar."""
         if not getattr(sys, "frozen", False):
+            return
+        self.after(self.INTERVALO_ATUALIZACAO_MS, self._checar_atualizacao)
+        if getattr(self, "_atualizando", False):
             return
         threading.Thread(target=self._checar_atualizacao_bg, daemon=True).start()
 
@@ -619,18 +657,23 @@ class App(tk.Tk):
         except Exception:
             return
         if _versao_maior(versao_nova, VERSAO_ATUAL):
-            self.after(0, self._perguntar_atualizar, versao_nova)
+            self.after(0, self._atualizar_sozinho, versao_nova)
 
-    def _perguntar_atualizar(self, versao_nova: str) -> None:
-        if messagebox.askyesno(
-            "Atualização disponível",
-            f"Tem uma versão nova (v{versao_nova} — você está na v{VERSAO_ATUAL}).\n\n"
-            "Atualizar agora? O programa baixa a versão nova e reabre sozinho.",
-        ):
-            threading.Thread(target=self._baixar_e_atualizar_bg, args=(versao_nova,), daemon=True).start()
-            self._log(f"Baixando a versão {versao_nova}...")
+    def _atualizar_sozinho(self, versao_nova: str) -> None:
+        if getattr(self, "_atualizando", False):
+            return
+        if self._rodando or getattr(self, "_evento_gravar", None) is not None:
+            # processando/gravando: tenta de novo daqui a 1 min
+            self.lbl_aguardando.configure(text=f"Versão nova v{versao_nova} disponível — atualizo quando terminar.")
+            self.after(60_000, self._atualizar_sozinho, versao_nova)
+            return
+        self._atualizando = True
+        self._log(f"Atualização automática: v{VERSAO_ATUAL} → v{versao_nova}. Baixando; o programa reabre sozinho...")
+        self.lbl_aguardando.configure(text=f"Atualizando para a v{versao_nova}...")
+        threading.Thread(target=self._baixar_e_atualizar_bg, args=(versao_nova,), daemon=True).start()
 
     def _falha_atualizacao(self, erro: str) -> None:
+        self._atualizando = False
         self.lbl_aguardando.configure(text="")
         if messagebox.askyesno(
             "Erro na atualização",
@@ -673,14 +716,15 @@ class App(tk.Tk):
 
     def _baixar_e_atualizar_bg(self, versao_nova: str) -> None:
         import zipfile
-        exe_novo = Path(sys.executable).resolve().with_name(f"nfgo_attended_v{versao_nova}.exe")
+        exe_novo = Path(sys.executable).resolve().with_name(f"{NOME_APP} v{versao_nova}.exe")
         temp_zip = exe_novo.with_suffix(".zip.part")
         try:
             try:
                 # .zip primeiro (antivírus/firewall costuma cortar .exe), .exe como reserva
-                self._baixar_com_retomada(f"{hub_api.BASE_URL}/attended-nfgo/download-zip", temp_zip)
+                self._baixar_com_retomada(f"{hub_api.BASE_URL}/attended-nfgo/baixar-zip", temp_zip)
                 with zipfile.ZipFile(temp_zip) as zf:
-                    exe_novo.write_bytes(zf.read("nfgo_attended.exe"))
+                    interno = next((n for n in zf.namelist() if n.lower().endswith(".exe")), "")
+                    exe_novo.write_bytes(zf.read(interno))
             except Exception as exc_zip:
                 self.after(0, self._log, f"  .zip não deu ({exc_zip}); tentando o .exe direto...")
                 self._baixar_com_retomada(f"{hub_api.BASE_URL}/attended-nfgo/download", exe_novo)
@@ -717,6 +761,8 @@ def main() -> None:
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
     _esconder_console()  # cobre quem rodar uma versão antiga, montada com console
+    if _migrar_nome_do_exe():
+        return  # a cópia com o nome novo já foi aberta
     App().mainloop()
 
 

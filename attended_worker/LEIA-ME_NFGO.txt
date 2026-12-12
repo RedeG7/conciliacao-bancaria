@@ -92,3 +92,13 @@ Download e sessão expirada (v3.4)
   programa volta.
 - No Hub (RPA NF GO > Nova execução) a última planilha enviada fica salva:
   escolha a competência e clique em "Processar ... com a planilha salva".
+
+Nome novo e atualização automática (v3.5)
+-----------------------------------------
+- O programa passa a se chamar "RPA Fiscal Sefaz GO" (antes nfgo_attended):
+  arquivo "RPA Fiscal Sefaz GO vX.exe" e atalho "RPA Fiscal Sefaz GO" na Área
+  de Trabalho. Quem tem a versão antiga recebe a troca sozinho: o atalho
+  "RPA NF GO" é substituído pelo novo.
+- Ao abrir (e a cada 1 hora com o programa aberto), se houver versão nova no
+  Hub ele baixa e reabre sozinho, sem perguntar. Se estiver processando,
+  espera terminar.
