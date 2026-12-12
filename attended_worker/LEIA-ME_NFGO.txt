@@ -84,3 +84,11 @@ Download e sessão expirada (v3.4)
   feito. Se não der na hora, o pedido fica pendente e é baixado no fim da
   empresa, antes da próxima.
 - O Andamento é gravado também em Documentos\RPA NF GO - log.txt, com hora.
+- Ordem: para cada empresa, Saída e logo em seguida a Entrada (o pedido que
+  ficar pendente é baixado antes de passar para a próxima empresa).
+- Datas sem "código na URL": calendário com o mouse, depois o teclado do
+  calendário (Ctrl+Home, PgUp, Ctrl+setas, Enter), depois digitação. A barra
+  de endereço só é usada em último caso e, se a aba sair do formulário, o
+  programa volta.
+- No Hub (RPA NF GO > Nova execução) a última planilha enviada fica salva:
+  escolha a competência e clique em "Processar ... com a planilha salva".

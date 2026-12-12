@@ -360,6 +360,42 @@ def _escolher_no_calendario(win, edit, data: str, log) -> None:
     log(f"  (data {data} escolhida no calendário)")
 
 
+def _data_pelo_teclado(win, edit, data: str, log) -> None:
+    """Calendário (jQuery datepicker) pelo TECLADO, com o foco no campo -
+    funciona com o campo somente leitura e não usa a barra de endereço:
+    Ctrl+Home = hoje; PgUp/PgDn = mês anterior/seguinte; Ctrl+←/→ = dia
+    anterior/seguinte; Enter = escolhe o dia marcado."""
+    import calendar
+    import datetime as _dt
+    dia, mes, ano = (int(x) for x in data.split("/"))
+    alvo = _dt.date(ano, mes, dia)
+    atual = _dt.date.today()
+    teclas = ["^{HOME}"]
+    # PgUp/PgDn mantêm o dia (limitado ao fim do mês), como o datepicker faz
+    while (atual.year, atual.month) != (alvo.year, alvo.month):
+        para_tras = (atual.year, atual.month) > (alvo.year, alvo.month)
+        m, a = (atual.month - 1, atual.year) if para_tras else (atual.month + 1, atual.year)
+        if m == 0:
+            m, a = 12, a - 1
+        elif m == 13:
+            m, a = 1, a + 1
+        atual = _dt.date(a, m, min(atual.day, calendar.monthrange(a, m)[1]))
+        teclas.append("{PGUP}" if para_tras else "{PGDN}")
+    diff = (alvo - atual).days
+    teclas += ["^{RIGHT}" if diff > 0 else "^{LEFT}"] * abs(diff)
+    _edge_na_frente()
+    try:
+        edit.click_input()
+    except Exception:
+        edit.set_focus()
+    time.sleep(0.5)
+    edit.type_keys("".join(teclas) + "{ENTER}", pause=0.03, set_foreground=False)
+    time.sleep(0.4)
+    if re.sub(r"\D", "", _valor(edit)) != re.sub(r"\D", "", data):
+        raise ErroAttended(f"[data] o teclado do calendário não colocou {data} (ficou '{_valor(edit)}')")
+    log(f"  (data {data} escolhida pelo teclado do calendário)")
+
+
 def _colar(texto: str, win) -> bool:
     """Põe o texto na área de transferência, cola (Ctrl+V) e devolve o que
     a pessoa tinha copiado antes. False se não deu (aí digita)."""
@@ -415,22 +451,25 @@ def _colar(texto: str, win) -> bool:
 
 
 def _datas_pela_pagina(win, data_inicial: str, data_final: str, log) -> None:
-    """Campos do Período são SOMENTE LEITURA com calendário (jQuery
-    datepicker): não aceitam digitação - no robô do servidor só pegaram
-    definindo o valor dentro da própria página. Aqui faz o mesmo pela barra
-    de endereço DESTA aba (javascript: digitado - o Edge só bloqueia quando
-    é colado): põe as duas datas nos 2 primeiros campos de data visíveis,
-    usando a API do datepicker quando existir e disparando input/change."""
+    """ÚLTIMO RECURSO (calendário, teclado e digitação falharam): põe as
+    datas pela barra de endereço DESTA aba com um javascript: - é o "código
+    na URL" que aparecia antes de cada data. Antes era o 2º passo, e tinha
+    dois defeitos: (1) só achava campos que JÁ tinham uma data (campo vazio
+    ficava de fora e nada mudava); (2) se o Edge não rodasse o código, o
+    Enter fazia uma busca e a aba saía do portal. Agora acha os campos do
+    datepicker mesmo vazios e, se a aba sair do portal, volta (Alt+←)."""
     codigo = (
         "javascript:void(function(){var a=['%s','%s'];"
         "var L=[].filter.call(document.querySelectorAll('input'),function(e){"
-        "return /^[0-9]{2}.[0-9]{2}.[0-9]{4}$/.test(e.value)&&e.offsetParent!==null});"
+        "return e.offsetParent!==null&&(/hasDatepicker/.test(e.className)"
+        "||/^[0-9]{2}.[0-9]{2}.[0-9]{4}$/.test(e.value))});"
         "var s=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;"
         "L.slice(0,2).forEach(function(e,i){var r=e.readOnly;e.readOnly=false;"
         "try{if(window.jQuery&&jQuery(e).hasClass('hasDatepicker'))jQuery(e).datepicker('setDate',a[i])}catch(x){}"
         "s.call(e,a[i]);['input','change','keyup','blur'].forEach(function(t){"
         "e.dispatchEvent(new Event(t,{bubbles:true}))});e.readOnly=r})}())"
     ) % (data_inicial, data_final)
+    log("  ⚠️  calendário e digitação não pegaram as datas — último recurso: colocando pela barra de endereço")
     try:
         _edge_na_frente()
         win.set_focus()
@@ -448,7 +487,17 @@ def _datas_pela_pagina(win, data_inicial: str, data_final: str, log) -> None:
         # o Edge deixa o texto digitado na barra (ele não navega) até algo
         # resetar: Esc devolve o endereço da página e o foco volta pra ela
         win.type_keys("{ESC}{ESC}", set_foreground=False)
-        time.sleep(0.2)
+        time.sleep(0.5)
+        w = _janela_portal()
+        if w is None or not no_formulario(w):
+            # o Edge tratou o texto como busca/endereço e saiu do formulário
+            log("  ⚠️  a aba saiu do formulário depois da barra de endereço — voltando (Alt+←)")
+            try:
+                (w or win).type_keys("%{LEFT}", set_foreground=False)
+                time.sleep(2)
+            except Exception:
+                pass
+            return
         titulo = _achar(win, ["Consulta de Notas Recebidas"], tipos=("Text",))
         if titulo is not None:
             try:
@@ -471,7 +520,7 @@ def _salvar_diagnostico_calendario(win) -> None:
         pass
 
 
-def _preencher_data(win, edit, data: str, log) -> None:
+def _preencher_data(win, edit, data: str, log, com_calendario: bool = True) -> None:
     """Data no formato do portal (01/09/2026). Digitação primeiro (sem Esc,
     que em alguns calendários desfaz o valor; Tab confirma), depois apagando
     com Backspace, valor pela acessibilidade e, por fim, pelo calendário."""
@@ -506,6 +555,8 @@ def _preencher_data(win, edit, data: str, log) -> None:
     if ok():
         return
     antes = _valor(edit)
+    if not com_calendario:
+        raise ErroAttended(f"[data] a digitação não pegou {data} (ficou '{antes}')")
     _escolher_no_calendario(win, edit, data, log)
     if not ok():
         raise ErroAttended(f"[data] o campo não aceitou {data} (ficou '{_valor(edit)}'; antes '{antes}')")
@@ -978,29 +1029,29 @@ def pesquisar(win, data_inicial: str, data_final: str, ie: str, tipo: str, log):
                    for c, d in ((periodo[0], data_inicial), (periodo[1], data_final)))
 
     if not _datas_ok():
-        # 1º pelo calendário do próprio campo (como uma pessoa faz - nada
-        # aparece na barra de endereço); só se não der, pela barra
+        # cada data: calendário com o mouse (como uma pessoa faz) > teclado
+        # do calendário > digitação. Nada disso usa a barra de endereço.
+        # Antes, a 1ª falha do calendário pulava direto pro javascript: na
+        # barra de endereço (o "código na URL" antes da data).
         for campo, data in ((periodo[0], data_inicial), (periodo[1], data_final)):
-            if re.sub(r"\D", "", _valor(campo)) == re.sub(r"\D", "", data):
-                continue
-            try:
-                _escolher_no_calendario(win, campo, data, log)
-            except ErroParado:
-                raise
-            except Exception as exc:
-                log(f"  (calendário não serviu pra {data}: {exc})")
-                _salvar_diagnostico_calendario(win)
-                break
-            finally:
-                _fechar_calendario(win)
+            for metodo in (_escolher_no_calendario, _data_pelo_teclado,
+                           lambda w, c, d, lg: _preencher_data(w, c, d, lg, com_calendario=False)):
+                if re.sub(r"\D", "", _valor(campo)) == re.sub(r"\D", "", data):
+                    break
+                try:
+                    metodo(win, campo, data, log)
+                except ErroParado:
+                    raise
+                except Exception as exc:
+                    log(f"  ({exc})")
+                    if metodo is _escolher_no_calendario:
+                        _salvar_diagnostico_calendario(win)
+                finally:
+                    _fechar_calendario(win)
         if not _datas_ok():
-            _datas_pela_pagina(win, data_inicial, data_final, log)
+            _datas_pela_pagina(win, data_inicial, data_final, log)  # último recurso
     win = conectar_janela()
     periodo = _edits_abaixo_do_rotulo(win, r"^\s*Per[ií]odo") or periodo
-    for campo, data in ((periodo[0], data_inicial), (periodo[1], data_final)):
-        if re.sub(r"\D", "", _valor(campo)) != re.sub(r"\D", "", data):
-            _preencher_data(win, campo, data, log)
-            _fechar_calendario(win)
 
     # confere tudo de novo (a página pode apagar campo ao perder o foco)
     for campo, valor in ((periodo[0], data_inicial), (periodo[1], data_final), (campo_ie, ie)):
@@ -1756,11 +1807,11 @@ def _salvar_zip(baixado: Path, pasta: Path, tipo: str, mm_aaaa: str, qtd_portal,
 
 
 def baixar_pendentes(pendentes: list, log) -> list:
-    """Pedidos feitos mas não baixados (ex.: a Entrada demorou na fila e o
-    programa seguiu pra Saída): com a Saída da empresa terminada, volta ao
-    "Histórico de Downloads de XMLs" e baixa cada um - a linha mais ANTIGA
-    desta IE/período que apareceu depois do pedido e não foi baixada (a da
-    Saída já foi). Devolve [(pendente, resultado|None, erro|None)]."""
+    """Pedidos feitos mas não baixados (ex.: a Saída demorou na fila e o
+    programa seguiu pra Entrada): com as duas consultas da empresa feitas,
+    volta ao "Histórico de Downloads de XMLs" e baixa cada um - a linha mais
+    ANTIGA desta IE/período que apareceu depois do pedido e não foi baixada
+    (a da outra consulta já foi). Devolve [(pendente, resultado|None, erro|None)]."""
     saida = []
     for p in pendentes:
         tipo_txt = "Saída" if p["tipo"] == "SAIDA" else "Entrada"
@@ -1777,6 +1828,20 @@ def baixar_pendentes(pendentes: list, log) -> list:
             log(f"  ❌ {tipo_txt} continua sem baixar: {exc}")
             saida.append((p, None, exc))
     return saida
+
+
+_ORDEM_TIPO = {"SAIDA": 0, "ENTRADA": 1}
+
+
+def ordenar_consultas(empresas: list[dict]) -> list[dict]:
+    """Saída e, logo em seguida, a Entrada da MESMA empresa, mantendo a
+    ordem das empresas da planilha. A fila do Hub vem por id (Entrada,
+    Saída) e no Reprocessar pode vir só uma das duas ou fora de ordem."""
+    primeira = {}
+    for i, e in enumerate(empresas):
+        primeira.setdefault(e.get("codigo"), i)
+    return sorted(empresas, key=lambda e: (primeira[e.get("codigo")],
+                                            _ORDEM_TIPO.get((e.get("obrigacao") or "").upper(), 9)))
 
 
 def _competencia(mm_aaaa: str) -> dict:
@@ -1927,6 +1992,7 @@ def processar_planilha(caminho_planilha: Path, pasta_raiz: Path, mm_aaaa: str = 
         raise ErroAttended(f"[planilha] {exc}") from exc
     if not empresas:
         raise ErroAttended("[planilha] nenhuma empresa com Inscrição Estadual na planilha")
+    empresas = ordenar_consultas(empresas)
     competencia = _competencia(mm_aaaa)
     log(f"Planilha {Path(caminho_planilha).name} — competência {competencia['mm_aaaa']} "
         f"({competencia['data_inicial']} a {competencia['data_final']}), "
@@ -2009,7 +2075,7 @@ def processar_execucao_hub(token: str, pasta_raiz: Path, deve_parar=None, log=pr
     if not execucao_id:
         log("Nenhuma execução do RPA NF GO na fila do Hub. Crie uma no Hub (🧾 RPA NF GO) e clique em Iniciar de novo.")
         return
-    empresas = pendente.get("empresas") or []
+    empresas = ordenar_consultas(pendente.get("empresas") or [])
     competencia = _competencia(pendente.get("competencia") or "")
     log(f"Execução #{execucao_id} — competência {competencia['mm_aaaa']} "
         f"({competencia['data_inicial']} a {competencia['data_final']}), {len(empresas)} consulta(s).")
@@ -2058,7 +2124,7 @@ def _processar_lote_hub(token, execucao_id, empresas, competencia, pasta_raiz, d
     pendentes: list = []
 
     def _fim_da_empresa(idx: int) -> None:
-        """Terminou a última consulta da empresa (Saída): baixa o que ficou
+        """Terminou a última consulta da empresa (Entrada): baixa o que ficou
         pendente dela no histórico e atualiza a grade do Hub."""
         nonlocal alguma_ok
         proxima = empresas[idx + 1]["codigo"] if idx + 1 < len(empresas) else None
