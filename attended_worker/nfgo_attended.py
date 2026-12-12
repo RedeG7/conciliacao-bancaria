@@ -87,6 +87,7 @@ _PARADA = {"fn": None, "cancelado_hub": False}
 
 def _definir_parada(fn) -> None:
     _PARADA.update(fn=fn, cancelado_hub=False)
+    _REINICIOS["vezes"] = 0
 
 
 def _checar_parada() -> None:
@@ -139,6 +140,93 @@ def _janela_portal():
     return None
 
 
+# endereços do portal (Acesso Restrito, Baixar XML NF-e, verificação da
+# Cloudflare dele...). Fora disso o programa NÃO digita credencial nenhuma.
+_HOSTS_PORTAL = (".go.gov.br",)
+
+
+class ErroForaDoPortal(ErroAttended):
+    """A aba do Edge saiu do portal da SEFAZ-GO (clique errado, favorito,
+    outra aba - ex.: login da AR Soluti). O navegador é fechado e reaberto
+    no portal, e a consulta é refeita."""
+
+
+def _url_atual(win) -> str:
+    """Endereço da aba ativa, lido da barra de endereço do Edge pela
+    acessibilidade ("" se não deu pra ler)."""
+    for nome in ("Barra de endereços e de pesquisa", "Address and search bar"):
+        el = _achar_rapido(win, nome, tipo="Edit")
+        if el is not None:
+            return _valor(el)
+    try:
+        for e in win.descendants(control_type="Edit")[:6]:
+            n = _texto(e).lower()
+            if "endere" in n or "address" in n:
+                return _valor(e)
+    except Exception:
+        pass
+    return ""
+
+
+def _host(url: str) -> str:
+    m = re.match(r"(?i)^\s*(?:[a-z][a-z0-9+.-]*://)?([^/:?#\s]+)", url or "")
+    return (m.group(1) if m else "").lower()
+
+
+def _no_portal(win) -> "bool | None":
+    """True/False pelo endereço da aba; None se não deu pra ler o endereço."""
+    url = _url_atual(win)
+    if not url:
+        return None
+    h = _host(url)
+    if not h or url.lower().startswith(("edge://", "about:")):
+        return None  # aba nova/em branco: não é "outro site"
+    return any(h == d.lstrip(".") or h.endswith(d) for d in _HOSTS_PORTAL)
+
+
+def _checar_fora_do_portal(win) -> None:
+    if _no_portal(win) is False:
+        raise ErroForaDoPortal(f"[portal] a aba saiu do portal da SEFAZ-GO (está em {_host(_url_atual(win))})")
+
+
+_REINICIOS = {"vezes": 0}
+MAX_REINICIOS_NAVEGADOR = 5  # por lote - evita ficar fechando/abrindo sem fim
+
+
+def reiniciar_navegador(log, motivo: str = "") -> None:
+    """Fecha a janela do Edge do portal (com todas as abas) e abre de novo
+    no Acesso Restrito - daí preparar_portal faz certificado, nova
+    autenticação com o CPF/senha do Hub (só na página do portal) e volta
+    à Consulta de Notas Recebidas."""
+    _REINICIOS["vezes"] += 1
+    if _REINICIOS["vezes"] > MAX_REINICIOS_NAVEGADOR:
+        raise ErroFatal(f"Já fechei e reabri o Edge {MAX_REINICIOS_NAVEGADOR} vezes neste lote e ele continua "
+                        "saindo do portal — confira o Edge (favoritos/abas que abrem sozinhas) e clique em Iniciar.")
+    log(f"  ↻ {motivo or 'saiu do portal'} — fechando o Edge e abrindo o portal da SEFAZ-GO de novo...")
+    win = _janela_portal()
+    if win is not None:
+        try:
+            win.close()
+        except Exception:
+            pass
+        # "Fechar todas as guias?" do Edge
+        def _fechou():
+            for janela in _janelas_edge():
+                b = _achar_rapido(janela, "Fechar tudo") or _achar_rapido(janela, "Close all")
+                if b is not None:
+                    _acionar(b)
+            try:
+                return not win.exists(timeout=0)
+            except Exception:
+                return True
+        if not _esperar(_fechou, 15, 0.5):
+            log("  ⚠️  o Edge não fechou sozinho — abrindo o portal numa janela nova mesmo assim")
+    _ULTIMA_JANELA["handle"] = None
+    time.sleep(2)
+    abrir_portal()
+    time.sleep(4)
+
+
 def conectar_janela():
     """Janela do Edge no portal. Sempre chame de novo depois de navegar - o
     pywinauto re-resolve pelo título (mesma lição do ISS Net)."""
@@ -154,6 +242,7 @@ def conectar_janela():
     except Exception:
         pass
     time.sleep(0.3)
+    _checar_fora_do_portal(win)
     return win
 
 
@@ -768,12 +857,47 @@ def _confirmar_certificado(log) -> bool:
     return False
 
 
+_NOMES_BARRA_ENDERECO = ("barra de endereços e de pesquisa", "address and search bar")
+_BOTOES_LOGIN = ["Autenticar", "Entrar", "Acessar", "Login"]
+
+
+def _eh_barra_endereco(edit) -> bool:
+    """Barra de endereço do Edge (é um Edit da janela, fora da página)."""
+    try:
+        if (edit.element_info.class_name or "") == "OmniboxViewViews":
+            return True
+    except Exception:
+        pass
+    return _texto(edit).lower() in _NOMES_BARRA_ENDERECO
+
+
+def _edits_da_pagina(win) -> list:
+    """Campos Edit SÓ do conteúdo da página (dentro do Document da aba),
+    nunca da barra de endereço/pesquisa do Edge. Antes o login pegava o 1º
+    Edit da janela inteira - a barra de endereço - e o CPF ia parar lá,
+    na frente da URL ("Por favor informe um CPF válido" no portal)."""
+    docs = []
+    for d in _descendentes(win, "Document"):
+        try:
+            r = d.rectangle()
+            docs.append(((r.right - r.left) * (r.bottom - r.top), d))
+        except Exception:
+            continue
+    if docs:
+        pagina = max(docs, key=lambda x: x[0])[1]
+        campos = _descendentes(pagina, "Edit")
+    else:
+        campos = _descendentes(win, "Edit")
+    return [e for e in campos if not _eh_barra_endereco(e)]
+
+
 def _tela_autenticacao(win, textos: str) -> bool:
     t = textos.lower()
     if "consulta de notas" in t:
         return False
     return "nova autentica" in t or (
-        _achar(win, ["Autenticar"], tipos=("Button",)) is not None and len(_descendentes(win, "Edit")) >= 2
+        _achar(win, _BOTOES_LOGIN, tipos=("Button",), exato=True) is not None
+        and any(_eh_senha(e) for e in _edits_da_pagina(win))
     )
 
 
@@ -782,6 +906,71 @@ def _eh_senha(edit) -> bool:
         return bool(edit.element_info.element.CurrentIsPassword)
     except Exception:
         return False
+
+
+def _campo_cpf(edits: list, senha):
+    """Campo CPF da página: pelo nome/dica ("CPF", "usuário", "login");
+    senão o campo de texto logo ACIMA (ou à esquerda) do de senha."""
+    outros = [e for e in edits if e is not senha and not _eh_senha(e)]
+    for e in outros:
+        n = _texto(e).lower()
+        if any(x in n for x in ("cpf", "usuário", "usuario", "login")):
+            return e
+    try:
+        rs = senha.rectangle()
+        antes = [e for e in outros if e.rectangle().top <= rs.top + 5]
+        if antes:
+            return max(antes, key=lambda e: (e.rectangle().top, e.rectangle().left))
+    except Exception:
+        pass
+    return outros[0] if outros else None
+
+
+def _foco_na_barra_endereco(win) -> bool:
+    try:
+        from pywinauto.uia_defines import IUIA
+        from pywinauto.uia_element_info import UIAElementInfo
+        from pywinauto.controls.uiawrapper import UIAWrapper
+        el = IUIA().iuia.GetFocusedElement()
+        return el is not None and _eh_barra_endereco(UIAWrapper(UIAElementInfo(el)))
+    except Exception:
+        return False
+
+
+def _focar_campo(edit) -> None:
+    """Foco no campo da PÁGINA (clique nele; set_focus como reserva) e
+    confere que o foco não ficou na barra de endereço."""
+    try:
+        edit.click_input()
+    except Exception:
+        edit.set_focus()
+    time.sleep(0.25)
+    if _foco_na_barra_endereco(_janela_portal() or edit):
+        edit.set_focus()
+        time.sleep(0.25)
+
+
+def _digitar_conferindo(edit, texto: str, so_digitos: bool = False) -> bool:
+    """Digita no campo da página e confere que o valor ficou NELE (duas
+    tentativas). so_digitos: compara só os números (o campo pode pôr máscara)."""
+    def ok() -> bool:
+        v = _valor(edit)
+        return (re.sub(r"\D", "", v) == re.sub(r"\D", "", texto)) if so_digitos else v == texto
+    if ok():
+        return True
+    for _ in range(2):
+        try:
+            _focar_campo(edit)
+            if _foco_na_barra_endereco(_janela_portal() or edit):
+                return False  # nunca digita credencial na barra de endereço
+            edit.type_keys("^a{DELETE}", set_foreground=False)
+            edit.type_keys(_literal(texto), pause=0.03, set_foreground=False)
+            time.sleep(0.3)
+        except Exception:
+            pass
+        if ok():
+            return True
+    return False
 
 
 def _autenticar(win, log) -> None:
@@ -802,28 +991,41 @@ def _autenticar(win, log) -> None:
             "cadastrados no Hub. Não vou tentar de novo sozinho (evita bloquear o acesso).")
         _ULTIMA_AUTENTICACAO["falhou"] = True
         return
-    edits = _descendentes(win, "Edit")
-    senha = next((e for e in edits if _eh_senha(e)), None)
-    if senha is None and len(edits) >= 2:
-        senha = edits[1]
-    cpf = next((e for e in edits if e is not senha), None)
-    if senha is None:
+    # CPF/senha do Hub SÓ na página do portal da SEFAZ-GO - nunca em outro
+    # site (ex.: login da AR Soluti aberto por engano numa aba)
+    no_portal = _no_portal(win)
+    if no_portal is False or (no_portal is None and not re.match(_TITULO_JANELA, _texto(win) or "")):
+        log("  ⚠️  Página de login FORA do portal da SEFAZ-GO — não vou digitar CPF/senha aqui.")
         return
+    edits = _edits_da_pagina(win)
+    senha = next((e for e in edits if _eh_senha(e)), None)
+    if senha is None:
+        log("  ⚠️  Não achei o campo de senha na página de login — preencha no Edge.")
+        return
+    cpf = _campo_cpf(edits, senha)
     _edge_na_frente()
-    if cpf is not None and not re.sub(r"\D", "", _valor(cpf)) and _CREDENCIAL["cpf"]:
-        try:
-            cpf.set_focus()
-            cpf.type_keys(_CREDENCIAL["cpf"], pause=0.03, set_foreground=False)
-        except Exception:
-            pass
+    if _CREDENCIAL["cpf"]:
+        if cpf is None:
+            log("  ⚠️  Não achei o campo CPF na página de login — não vou digitar nada (preencha no Edge).")
+            _ULTIMA_AUTENTICACAO["falhou"] = True
+            return
+        if not _digitar_conferindo(cpf, _CREDENCIAL["cpf"], so_digitos=True):
+            log(f"  ⚠️  O campo CPF não ficou com o CPF do Hub (ficou '{_valor(cpf)}') — não vou enviar a senha. "
+                "Preencha no Edge.")
+            _ULTIMA_AUTENTICACAO["falhou"] = True
+            return
     try:
-        senha.set_focus()
+        _focar_campo(senha)
         senha.type_keys("^a{DELETE}", set_foreground=False)
         senha.type_keys(_literal(_CREDENCIAL["senha"]), with_spaces=True, pause=0.03, set_foreground=False)
     except Exception as exc:
         log(f"  ⚠️  Não consegui digitar a senha: {exc}")
         return
-    botao = _achar(win, ["Autenticar"], tipos=("Button",))
+    if _foco_na_barra_endereco(win):
+        log("  ⚠️  O foco foi para a barra de endereço — não vou enviar. Preencha no Edge.")
+        _ULTIMA_AUTENTICACAO["falhou"] = True
+        return
+    botao = _achar(win, _BOTOES_LOGIN, tipos=("Button",), exato=True)
     if botao is not None:
         _acionar(botao)
     else:
@@ -912,6 +1114,10 @@ def preparar_portal(log=print, deve_parar=None, timeout: float = TIMEOUT_CHEGAR_
         _checar_parada()
         _confirmar_certificado(log)
         win = _janela_portal()
+        if win is not None and _no_portal(win) is False:
+            reiniciar_navegador(log, f"a aba está fora do portal ({_host(_url_atual(win))})")
+            ultimo_progresso = time.time()
+            continue
         if win is not None:
             if no_formulario(win):
                 log("✔ Tela 'Consulta de Notas Recebidas' aberta — começando.")
@@ -1607,6 +1813,11 @@ def _aguardar_e_baixar(prefixo: str, referencia: float, antes: set, log, timeout
     while time.time() < prazo:
         _checar_parada()
         w = _janela_portal()
+        if w is not None and _no_portal(w) is False:
+            reiniciar_navegador(log, f"saiu do portal esperando o download ({_host(_url_atual(w))})")
+            ultima_volta = time.time()
+            _voltar_ao_historico(log)  # o pedido já está na fila do portal - só baixar
+            continue
         if w is None:
             # janela sumiu/trocou de título (sessão expirada): entra de novo e
             # volta ao histórico em vez de parar o lote inteiro (ErroFatal)
@@ -1734,16 +1945,27 @@ def processar_consulta(empresa: dict, competencia: dict, pasta_raiz: Path, log) 
     ).split("/"))
     pasta.mkdir(parents=True, exist_ok=True)
 
-    for tentativa in (1, 2):
-        win = garantir_formulario(conectar_janela(), log=log)
+    for tentativa in (1, 2, 3):
         try:
+            win = _janela_portal()
+            if win is None or _no_portal(win) is False:
+                raise ErroForaDoPortal("[portal] a janela do Edge não está no portal da SEFAZ-GO")
+            win = garantir_formulario(conectar_janela(), log=log)
             win = pesquisar(win, competencia["data_inicial"], competencia["data_final"], ie, tipo, log)
             break
         except ErroSemPermissao:
-            if tentativa == 2:
+            if tentativa == 3:
                 raise
             log("  ⚠️  O portal disse 'sem permissão' — cliquei em Voltar e vou refazer a consulta...")
             time.sleep(2)
+        except ErroForaDoPortal as exc:
+            if tentativa == 3:
+                raise
+            log(f"  ⚠️  {exc}")
+            reiniciar_navegador(log, "saiu do portal no meio da consulta")
+            preparar_portal(log)
+            log(f"  ↻ refazendo a mesma consulta: IE {ie} · {competencia['data_inicial']} a "
+                f"{competencia['data_final']} · {'Saída' if tipo == 'SAIDA' else 'Entrada'}")
 
     textos = _todos_os_textos(win)
     print_png = print_da_janela(win)
@@ -1752,6 +1974,20 @@ def processar_consulta(empresa: dict, competencia: dict, pasta_raiz: Path, log) 
     try:
         return _baixar_e_salvar(win, pasta, tipo, mm_aaaa, textos, print_png, qtd_portal, log,
                                 ie, competencia["data_inicial"], competencia["data_final"])
+    except ErroForaDoPortal as exc:
+        # saiu do portal ANTES de pedir o download (o pedido não existe):
+        # reabre e refaz a mesma consulta do começo, uma vez
+        if getattr(processar_consulta, "_refazendo", False):
+            raise
+        log(f"  ⚠️  {exc}")
+        reiniciar_navegador(log, "saiu do portal antes do pedido de download")
+        preparar_portal(log)
+        log("  ↻ refazendo a mesma consulta do começo (mesma empresa e período)...")
+        processar_consulta._refazendo = True
+        try:
+            return processar_consulta(empresa, competencia, pasta_raiz, log)
+        finally:
+            processar_consulta._refazendo = False
     except Exception as exc:
         try:
             exc.parcial = {"evidencia_png": print_png, "qtd_notas_portal": qtd_portal}
