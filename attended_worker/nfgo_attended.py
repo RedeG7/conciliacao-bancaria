@@ -857,12 +857,47 @@ def _confirmar_certificado(log) -> bool:
     return False
 
 
+_NOMES_BARRA_ENDERECO = ("barra de endereços e de pesquisa", "address and search bar")
+_BOTOES_LOGIN = ["Autenticar", "Entrar", "Acessar", "Login"]
+
+
+def _eh_barra_endereco(edit) -> bool:
+    """Barra de endereço do Edge (é um Edit da janela, fora da página)."""
+    try:
+        if (edit.element_info.class_name or "") == "OmniboxViewViews":
+            return True
+    except Exception:
+        pass
+    return _texto(edit).lower() in _NOMES_BARRA_ENDERECO
+
+
+def _edits_da_pagina(win) -> list:
+    """Campos Edit SÓ do conteúdo da página (dentro do Document da aba),
+    nunca da barra de endereço/pesquisa do Edge. Antes o login pegava o 1º
+    Edit da janela inteira - a barra de endereço - e o CPF ia parar lá,
+    na frente da URL ("Por favor informe um CPF válido" no portal)."""
+    docs = []
+    for d in _descendentes(win, "Document"):
+        try:
+            r = d.rectangle()
+            docs.append(((r.right - r.left) * (r.bottom - r.top), d))
+        except Exception:
+            continue
+    if docs:
+        pagina = max(docs, key=lambda x: x[0])[1]
+        campos = _descendentes(pagina, "Edit")
+    else:
+        campos = _descendentes(win, "Edit")
+    return [e for e in campos if not _eh_barra_endereco(e)]
+
+
 def _tela_autenticacao(win, textos: str) -> bool:
     t = textos.lower()
     if "consulta de notas" in t:
         return False
     return "nova autentica" in t or (
-        _achar(win, ["Autenticar"], tipos=("Button",)) is not None and len(_descendentes(win, "Edit")) >= 2
+        _achar(win, _BOTOES_LOGIN, tipos=("Button",), exato=True) is not None
+        and any(_eh_senha(e) for e in _edits_da_pagina(win))
     )
 
 
@@ -871,6 +906,71 @@ def _eh_senha(edit) -> bool:
         return bool(edit.element_info.element.CurrentIsPassword)
     except Exception:
         return False
+
+
+def _campo_cpf(edits: list, senha):
+    """Campo CPF da página: pelo nome/dica ("CPF", "usuário", "login");
+    senão o campo de texto logo ACIMA (ou à esquerda) do de senha."""
+    outros = [e for e in edits if e is not senha and not _eh_senha(e)]
+    for e in outros:
+        n = _texto(e).lower()
+        if any(x in n for x in ("cpf", "usuário", "usuario", "login")):
+            return e
+    try:
+        rs = senha.rectangle()
+        antes = [e for e in outros if e.rectangle().top <= rs.top + 5]
+        if antes:
+            return max(antes, key=lambda e: (e.rectangle().top, e.rectangle().left))
+    except Exception:
+        pass
+    return outros[0] if outros else None
+
+
+def _foco_na_barra_endereco(win) -> bool:
+    try:
+        from pywinauto.uia_defines import IUIA
+        from pywinauto.uia_element_info import UIAElementInfo
+        from pywinauto.controls.uiawrapper import UIAWrapper
+        el = IUIA().iuia.GetFocusedElement()
+        return el is not None and _eh_barra_endereco(UIAWrapper(UIAElementInfo(el)))
+    except Exception:
+        return False
+
+
+def _focar_campo(edit) -> None:
+    """Foco no campo da PÁGINA (clique nele; set_focus como reserva) e
+    confere que o foco não ficou na barra de endereço."""
+    try:
+        edit.click_input()
+    except Exception:
+        edit.set_focus()
+    time.sleep(0.25)
+    if _foco_na_barra_endereco(_janela_portal() or edit):
+        edit.set_focus()
+        time.sleep(0.25)
+
+
+def _digitar_conferindo(edit, texto: str, so_digitos: bool = False) -> bool:
+    """Digita no campo da página e confere que o valor ficou NELE (duas
+    tentativas). so_digitos: compara só os números (o campo pode pôr máscara)."""
+    def ok() -> bool:
+        v = _valor(edit)
+        return (re.sub(r"\D", "", v) == re.sub(r"\D", "", texto)) if so_digitos else v == texto
+    if ok():
+        return True
+    for _ in range(2):
+        try:
+            _focar_campo(edit)
+            if _foco_na_barra_endereco(_janela_portal() or edit):
+                return False  # nunca digita credencial na barra de endereço
+            edit.type_keys("^a{DELETE}", set_foreground=False)
+            edit.type_keys(_literal(texto), pause=0.03, set_foreground=False)
+            time.sleep(0.3)
+        except Exception:
+            pass
+        if ok():
+            return True
+    return False
 
 
 def _autenticar(win, log) -> None:
@@ -897,28 +997,35 @@ def _autenticar(win, log) -> None:
     if no_portal is False or (no_portal is None and not re.match(_TITULO_JANELA, _texto(win) or "")):
         log("  ⚠️  Página de login FORA do portal da SEFAZ-GO — não vou digitar CPF/senha aqui.")
         return
-    edits = _descendentes(win, "Edit")
+    edits = _edits_da_pagina(win)
     senha = next((e for e in edits if _eh_senha(e)), None)
-    if senha is None and len(edits) >= 2:
-        senha = edits[1]
-    cpf = next((e for e in edits if e is not senha), None)
     if senha is None:
+        log("  ⚠️  Não achei o campo de senha na página de login — preencha no Edge.")
         return
+    cpf = _campo_cpf(edits, senha)
     _edge_na_frente()
-    if cpf is not None and not re.sub(r"\D", "", _valor(cpf)) and _CREDENCIAL["cpf"]:
-        try:
-            cpf.set_focus()
-            cpf.type_keys(_CREDENCIAL["cpf"], pause=0.03, set_foreground=False)
-        except Exception:
-            pass
+    if _CREDENCIAL["cpf"]:
+        if cpf is None:
+            log("  ⚠️  Não achei o campo CPF na página de login — não vou digitar nada (preencha no Edge).")
+            _ULTIMA_AUTENTICACAO["falhou"] = True
+            return
+        if not _digitar_conferindo(cpf, _CREDENCIAL["cpf"], so_digitos=True):
+            log(f"  ⚠️  O campo CPF não ficou com o CPF do Hub (ficou '{_valor(cpf)}') — não vou enviar a senha. "
+                "Preencha no Edge.")
+            _ULTIMA_AUTENTICACAO["falhou"] = True
+            return
     try:
-        senha.set_focus()
+        _focar_campo(senha)
         senha.type_keys("^a{DELETE}", set_foreground=False)
         senha.type_keys(_literal(_CREDENCIAL["senha"]), with_spaces=True, pause=0.03, set_foreground=False)
     except Exception as exc:
         log(f"  ⚠️  Não consegui digitar a senha: {exc}")
         return
-    botao = _achar(win, ["Autenticar"], tipos=("Button",))
+    if _foco_na_barra_endereco(win):
+        log("  ⚠️  O foco foi para a barra de endereço — não vou enviar. Preencha no Edge.")
+        _ULTIMA_AUTENTICACAO["falhou"] = True
+        return
+    botao = _achar(win, _BOTOES_LOGIN, tipos=("Button",), exato=True)
     if botao is not None:
         _acionar(botao)
     else:

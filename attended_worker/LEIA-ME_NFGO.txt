@@ -112,3 +112,6 @@ Saiu do portal (v3.6)
 - O CPF e a senha do Hub só são digitados numa página do portal da SEFAZ-GO
   (endereço terminado em go.gov.br) - nunca em outro site.
 - No máximo 5 reaberturas por lote; depois disso o programa para e avisa.
+- Login: o CPF e a senha vão só para os campos da página de login (o
+  programa ignora a barra de endereço do Edge), e ele confere que o CPF ficou
+  no campo antes de enviar a senha. Se não conseguir, não envia e avisa.
