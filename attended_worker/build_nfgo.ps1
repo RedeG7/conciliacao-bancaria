@@ -1,4 +1,5 @@
-# Monta nfgo_attended.exe (programa do PC do RPA NF GO - gui_nfgo.py).
+# Monta "RPA Fiscal Sefaz GO.exe" (programa do PC do RPA NF GO - gui_nfgo.py;
+# até a v3.4 o arquivo se chamava nfgo_attended.exe).
 # O deploy (.github/workflows/deploy.yml, job build-nfgo-exe) ja roda isso
 # num runner Windows a cada push na main; este script e pra build manual.
 #
@@ -15,10 +16,10 @@ $raiz = (Get-Item $PSScriptRoot).Parent.FullName
 $versaoPath = Join-Path $PSScriptRoot "VERSION_NFGO"
 $iconePath = Join-Path $PSScriptRoot "icon.ico"
 
-Remove-Item -Force (Join-Path $PSScriptRoot "dist\nfgo_attended.exe") -ErrorAction SilentlyContinue
+Remove-Item -Force (Join-Path $PSScriptRoot "dist\RPA Fiscal Sefaz GO.exe") -ErrorAction SilentlyContinue
 
 & $Python -m PyInstaller `
-    --onefile --windowed --name nfgo_attended `
+    --onefile --windowed --name "RPA Fiscal Sefaz GO" `
     --icon "$iconePath" `
     --distpath "$PSScriptRoot\dist" `
     --workpath "$PSScriptRoot\build_nfgo" `

@@ -21,7 +21,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Montar nfgo_attended.exe
+      - name: Montar RPA Fiscal Sefaz GO.exe
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
@@ -47,7 +47,7 @@ jobs:
         with:
           name: nfgo-attended-exe
           path: |
-            attended_worker/dist/nfgo_attended.exe
+            attended_worker/dist/RPA Fiscal Sefaz GO.exe
             attended_worker/dist/admissoes_agente.exe
             attended_worker/dist/obrigacoes_agente.exe
           retention-days: 7

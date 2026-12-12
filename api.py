@@ -53,7 +53,7 @@ _EXE_PATH = _RAIZ / "attended_worker" / "dist" / "issnet_attended.exe"
 # próprios (é um programa separado do ISS Net); o .exe é montado num runner
 # Windows no deploy (.github/workflows/deploy.yml) e entra na imagem
 _VERSAO_NFGO_PATH = _RAIZ / "attended_worker" / "VERSION_NFGO"
-_EXE_NFGO_PATH = _RAIZ / "attended_worker" / "dist" / "nfgo_attended.exe"
+_EXE_NFGO_PATH = _RAIZ / "attended_worker" / "dist" / "RPA Fiscal Sefaz GO.exe"  # até a v3.4: nfgo_attended.exe
 # agente de admissões da sessão RDS (attended_worker/gui_admissoes.py)
 _VERSAO_ADMISSOES_PATH = _RAIZ / "attended_worker" / "VERSION_ADMISSOES"
 # agente da pasta monitorada da Gestão de Obrigações (attended_worker/gui_obrigacoes.py)
@@ -504,34 +504,51 @@ def attended_nfgo_versao():
 def attended_nfgo_download():
     if not _EXE_NFGO_PATH.exists():
         raise HTTPException(status_code=404, detail="Executável não encontrado")
-    return FileResponse(_EXE_NFGO_PATH, media_type="application/octet-stream", filename="nfgo_attended.exe")
+    return FileResponse(_EXE_NFGO_PATH, media_type="application/octet-stream", filename="RPA Fiscal Sefaz GO.exe")
 
 
 _ZIP_NFGO_CACHE: dict = {}
+NOME_EXE_NFGO = "RPA Fiscal Sefaz GO.exe"
 
 
-@app.get("/api/attended-nfgo/download-zip")
-def attended_nfgo_download_zip():
+def _zip_nfgo(nome_no_zip: str) -> str:
     """Mesmo .exe dentro de um .zip - antivírus/firewall de escritório
     costuma cortar no meio (erro 10054) download de .exe feito por programa
     (não pelo navegador); .zip passa. Montado uma vez por versão do .exe e
-    servido do disco (FileResponse aceita Range, o programa retoma se cair)."""
+    nome, servido do disco (FileResponse aceita Range, o programa retoma)."""
     if not _EXE_NFGO_PATH.exists():
         raise HTTPException(status_code=404, detail="Executável não encontrado")
     import tempfile
     import zipfile
-    chave = _EXE_NFGO_PATH.stat().st_mtime_ns
+    chave = (_EXE_NFGO_PATH.stat().st_mtime_ns, nome_no_zip)
     destino = _ZIP_NFGO_CACHE.get(chave)
     if destino is None or not Path(destino).exists():
-        destino = str(Path(tempfile.gettempdir()) / f"nfgo_attended_{chave}.zip")
+        sufixo = "legado" if nome_no_zip == "nfgo_attended.exe" else "rpa_fiscal"
+        destino = str(Path(tempfile.gettempdir()) / f"nfgo_{sufixo}_{chave[0]}.zip")
         with zipfile.ZipFile(destino, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.write(_EXE_NFGO_PATH, arcname="nfgo_attended.exe")
+            zf.write(_EXE_NFGO_PATH, arcname=nome_no_zip)
             leia = _RAIZ / "attended_worker" / "LEIA-ME_NFGO.txt"
             if leia.exists():
                 zf.write(leia, arcname="LEIA-ME.txt")
-        _ZIP_NFGO_CACHE.clear()
+        for k in [k for k in _ZIP_NFGO_CACHE if k[0] != chave[0]]:
+            _ZIP_NFGO_CACHE.pop(k, None)
         _ZIP_NFGO_CACHE[chave] = destino
-    return FileResponse(destino, media_type="application/zip", filename="rpa_nf_go.zip")
+    return destino
+
+
+@app.get("/api/attended-nfgo/download-zip")
+def attended_nfgo_download_zip():
+    """Rota das versões até a 3.4 (a atualização delas lê "nfgo_attended.exe"
+    de dentro do .zip) - não mudar o nome interno, senão elas não atualizam.
+    A 3.5 grava o arquivo com o nome novo e passa a usar /baixar-zip."""
+    return FileResponse(_zip_nfgo("nfgo_attended.exe"), media_type="application/zip", filename="rpa_nf_go.zip")
+
+
+@app.get("/api/attended-nfgo/baixar-zip")
+def attended_nfgo_baixar_zip():
+    """.zip com "RPA Fiscal Sefaz GO.exe" - botão do Hub e atualização da v3.5+."""
+    return FileResponse(_zip_nfgo(NOME_EXE_NFGO), media_type="application/zip",
+                        filename="RPA Fiscal Sefaz GO.zip")
 
 
 @app.get("/api/modelo-planilha/{modulo}")

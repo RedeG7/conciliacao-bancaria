@@ -2374,7 +2374,7 @@ def _bloco_programa_nfgo(escritorio_id: str) -> None:
         "consulta. Os resultados (quantidades, print e ZIP) voltam para a grade abaixo."
     )
     _pasta_attended = Path(__file__).parent / "attended_worker"
-    _exe = _pasta_attended / "dist" / "nfgo_attended.exe"
+    _exe = _pasta_attended / "dist" / "RPA Fiscal Sefaz GO.exe"
     if not _exe.exists():
         st.warning("O programa ainda não está disponível para download nesta versão do Hub.")
         return
@@ -2388,12 +2388,12 @@ def _bloco_programa_nfgo(escritorio_id: str) -> None:
     # link pra API (endereço fixo, aceita retomar) - não monta 25 MB na
     # memória a cada atualização da tela nem depende do arquivo temporário
     st.link_button(
-        f"📥 Baixar programa RPA NF GO{f' v{_versao}' if _versao else ''} (.zip)",
-        "/api/attended-nfgo/download-zip", type="primary",
+        f"📥 Baixar programa RPA Fiscal Sefaz GO{f' v{_versao}' if _versao else ''} (.zip)",
+        "/api/attended-nfgo/baixar-zip", type="primary",
     )
     st.caption(
-        "Extraia e dê duplo clique no .exe (cria o atalho \"RPA NF GO\" na Área de Trabalho e se "
-        "atualiza sozinho). O Windows pode avisar 'aplicativo desconhecido' (SmartScreen): "
+        "Extraia e dê duplo clique no .exe (cria o atalho \"RPA Fiscal Sefaz GO\" na Área de Trabalho e, "
+        "ao abrir, se atualiza sozinho quando há versão nova). O Windows pode avisar 'aplicativo desconhecido' (SmartScreen): "
         "'Mais informações' → 'Executar assim mesmo'."
     )
 
