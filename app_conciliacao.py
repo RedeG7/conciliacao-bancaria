@@ -2336,7 +2336,7 @@ def _bloco_certificado_nfgo(escritorio_id: str, sistema_cert: str, usuario: str)
     with st.expander("Cadastrar / atualizar certificado (empresa ou titular)"):
         st.caption(
             "Informe o nome da empresa ou do titular do certificado como aparece na lista do Edge "
-            "(ex.: DANIEL CARLOS SILVA RIBEIRO). Se enviar o arquivo .pfx/.p12 com a senha, o nome é lido "
+            "(ex.: EMPRESA EXEMPLO LTDA ou FULANO DE TAL). Se enviar o arquivo .pfx/.p12 com a senha, o nome é lido "
             "do próprio certificado. O certificado precisa estar instalado no Windows do PC."
         )
         with st.form(f"credencial_cert_nfgo_{escritorio_id}", clear_on_submit=True):
