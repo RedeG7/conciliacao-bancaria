@@ -2454,8 +2454,8 @@ def _salvar_zip(baixado: Path, pasta: Path, tipo: str, mm_aaaa: str, qtd_portal,
 
 
 def baixar_pendentes(pendentes: list, log) -> list:
-    """Pedidos feitos mas não baixados (ex.: a Saída demorou na fila e o
-    programa seguiu pra Entrada): com as duas consultas da empresa feitas,
+    """Pedidos feitos mas não baixados (ex.: a Entrada demorou na fila e o
+    programa seguiu pra Saída): com as duas consultas da empresa feitas,
     volta ao "Histórico de Downloads de XMLs" e baixa cada um - a linha mais
     ANTIGA desta IE/período que apareceu depois do pedido e não foi baixada
     (a da outra consulta já foi). Devolve [(pendente, resultado|None, erro|None)]."""
@@ -2477,12 +2477,13 @@ def baixar_pendentes(pendentes: list, log) -> list:
     return saida
 
 
-_ORDEM_TIPO = {"SAIDA": 0, "ENTRADA": 1}
+_ORDEM_TIPO = {"ENTRADA": 0, "SAIDA": 1}
 
 
 def ordenar_consultas(empresas: list[dict]) -> list[dict]:
-    """Saída e, logo em seguida, a Entrada da MESMA empresa, mantendo a
-    ordem das empresas da planilha. A fila do Hub vem por id (Entrada,
+    """Entrada e, logo em seguida, a Saída da MESMA empresa (pedido do
+    escritório; até a 3.10 era Saída primeiro), mantendo a ordem das
+    empresas da planilha. A fila do Hub vem por id (Entrada,
     Saída) e no Reprocessar pode vir só uma das duas ou fora de ordem."""
     primeira = {}
     for i, e in enumerate(empresas):
