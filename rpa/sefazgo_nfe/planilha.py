@@ -45,6 +45,24 @@ def normalizar_ie(valor) -> str:
     return digitos.zfill(9)
 
 
+def gerar_planilha(linhas: list[dict]) -> bytes:
+    """Planilha .xlsx (mesmas colunas da planilha modelo) a partir da lista
+    editada no Hub: [{'codigo', 'razao_social', 'cnpj_cpf', 'inscricao_estadual'}]."""
+    from openpyxl import Workbook
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Empresas"
+    ws.append([COLUNA_CODIGO, COLUNA_RAZAO_SOCIAL, COLUNAS_CNPJ[0], COLUNA_IE])
+    for l in linhas:
+        ws.append([str(l.get("codigo") or "").strip(), str(l.get("razao_social") or "").strip(),
+                   str(l.get("cnpj_cpf") or "").strip(), normalizar_ie(l.get("inscricao_estadual"))])
+    for col, largura in zip("ABCD", (18, 45, 22, 20)):
+        ws.column_dimensions[col].width = largura
+    buf = BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
 def ler_empresas(conteudo: bytes) -> list[dict]:
     """Retorna [{'codigo', 'cnpj_cpf', 'razao_social', 'inscricao_estadual',
     'obrigacao'}] - duas entradas por linha da planilha (SAIDA e ENTRADA).

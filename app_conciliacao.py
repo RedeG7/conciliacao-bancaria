@@ -55,6 +55,7 @@ import conciliacao_bancaria as cb
 from rpa import core as rpa_core
 from rpa import registry as rpa_registry
 from rpa.sefazgo_nfe import arquivos as nfgo_arquivos
+from rpa.sefazgo_nfe import planilha as nfgo_planilha
 
 st.set_page_config(page_title="Hub App", page_icon="🧩", layout="wide")
 
@@ -2314,50 +2315,135 @@ def _bloco_credenciais_certificado_senha(
 
 
 def _planilha_salva_nfgo(escritorio_id: str, modulo_id: str) -> dict | None:
-    """Planilha da execução mais recente do RPA NF GO (fica gravada em
-    rpa_execucoes.planilha_original): é a "planilha salva" do escritório."""
-    return next((e for e in rpa_core.listar_execucoes(escritorio_id, modulo_id) if e.get("planilha_original")), None)
+    """"Planilha salva" do escritório: a lista editada no Hub
+    (rpa_planilhas_salvas); se ainda não houver, a planilha da execução mais
+    recente. {'planilha': bytes, 'planilha_nome', 'quando'}."""
+    salva = rpa_core.carregar_planilha_salva(escritorio_id, modulo_id)
+    if salva:
+        return {"planilha": bytes(salva["planilha"]), "planilha_nome": salva["planilha_nome"],
+                "quando": salva["atualizado_em"]}
+    ult = next((e for e in rpa_core.listar_execucoes(escritorio_id, modulo_id) if e.get("planilha_original")), None)
+    if ult is None:
+        return None
+    return {"planilha": bytes(ult["planilha_original"]), "planilha_nome": ult.get("planilha_nome") or "",
+            "quando": ult.get("criado_em")}
+
+
+def _linhas_editor_nfgo(df) -> tuple[list[dict], list[str]]:
+    """Linhas do editor -> [{executar, codigo, razao_social, cnpj_cpf,
+    inscricao_estadual}] + avisos (linha sem Código/IE é ignorada)."""
+    linhas, avisos = [], []
+    registros = df.to_dict("records") if hasattr(df, "to_dict") else list(df)
+    for i, r in enumerate(registros, start=1):
+        codigo = str(r.get("Código") or "").strip()
+        ie = nfgo_planilha.normalizar_ie(r.get("Inscrição Estadual"))
+        if not codigo and not ie and not str(r.get("Empresa") or "").strip():
+            continue  # linha nova em branco
+        if not codigo or not ie:
+            avisos.append(f"linha {i} ({r.get('Empresa') or 'sem nome'}): falta {'Código' if not codigo else 'Inscrição Estadual'}")
+            continue
+        linhas.append({"executar": bool(r.get("Executar", True)), "codigo": codigo,
+                       "razao_social": str(r.get("Empresa") or "").strip(),
+                       "cnpj_cpf": str(r.get("CNPJ") or "").strip(), "inscricao_estadual": ie})
+    return linhas, avisos
 
 
 def _bloco_planilha_salva_nfgo(escritorio_id: str, modulo_id: str, usuario: str, competencia: str,
                                pasta_destino: str) -> None:
-    """Próximos meses sem subir as empresas de novo: escolhe a competência
-    acima e "Processar" cria a execução com a última planilha enviada."""
+    """Planilha salva editável: marcar quais empresas executar, excluir
+    (selecionar a linha e apagar) e adicionar (linha nova no fim), sem subir
+    a planilha de novo. "Salvar lista" grava; "Processar" grava a lista e
+    cria a execução só com as marcadas."""
     salva = _planilha_salva_nfgo(escritorio_id, modulo_id)
     if salva is None:
         return
     try:
-        empresas = rpa_registry.ler_empresas(modulo_id, bytes(salva["planilha_original"]))
+        empresas = rpa_registry.ler_empresas(modulo_id, salva["planilha"])
     except Exception as exc:
         st.warning(f"A planilha salva ({salva.get('planilha_nome') or 'sem nome'}) não pôde ser lida: {exc}. "
                    "Envie uma planilha nova abaixo.")
         return
+    import pandas as pd
+    base = pd.DataFrame(
+        [{"Executar": True, "Código": e["codigo"], "Empresa": e["razao_social"], "CNPJ": e["cnpj_cpf"],
+          "Inscrição Estadual": e["inscricao_estadual"]} for e in empresas if e["obrigacao"] == "SAIDA"],
+        columns=["Executar", "Código", "Empresa", "CNPJ", "Inscrição Estadual"],
+    )
+    versao = st.session_state.get(f"nfgo_lista_versao_{modulo_id}", 0)
     with st.container(border=True):
-        enviada = salva.get("criado_em")
+        quando = salva.get("quando")
         st.markdown(
-            f"**📋 Planilha salva:** {salva.get('planilha_nome') or 'planilha'} · "
-            f"{_resumo_empresas_planilha(empresas, True)}"
-            + (f" · enviada em {enviada:%d/%m/%Y}" if enviada else "")
+            f"**📋 Planilha salva:** {salva.get('planilha_nome') or 'planilha'} · {len(base)} empresa(s)"
+            + (f" · atualizada em {quando:%d/%m/%Y %H:%M}" if quando else "")
         )
-        with st.expander("Ver empresas da planilha salva"):
-            st.dataframe(
-                [{"Código": e["codigo"], "Empresa": e["razao_social"], "CNPJ": e["cnpj_cpf"],
-                  "Inscrição Estadual": e["inscricao_estadual"]} for e in empresas if e["obrigacao"] == "SAIDA"],
-                use_container_width=True, hide_index=True,
+        with st.expander("Ver / editar empresas da planilha salva", expanded=False):
+            st.caption("Desmarque **Executar** para deixar a empresa fora do próximo processamento. "
+                       "Para **excluir**, selecione a linha (à esquerda) e apague (ícone de lixeira ou Delete). "
+                       "Para **adicionar**, use a linha em branco no fim da tabela. "
+                       "Clique em **Salvar lista** para guardar as mudanças.")
+            # "Marcar/Desmarcar todas" parte da tabela JÁ editada (não perde
+            # o que foi adicionado/excluído e ainda não salvo)
+            em_edicao = st.session_state.get(f"nfgo_lista_em_edicao_{modulo_id}")
+            if em_edicao is not None:
+                base = em_edicao
+            editado = st.data_editor(
+                base, key=f"nfgo_lista_{modulo_id}_{versao}", num_rows="dynamic", hide_index=True,
+                use_container_width=True,
+                column_config={
+                    "Executar": st.column_config.CheckboxColumn("Executar", default=True, width="small"),
+                    "Código": st.column_config.TextColumn("Código", required=True),
+                    "Inscrição Estadual": st.column_config.TextColumn("Inscrição Estadual", required=True,
+                                                                      help="9 dígitos (com ou sem máscara)"),
+                },
             )
+            col_a, col_b, _ = st.columns([1, 1, 3])
+            for col, rotulo, valor in ((col_a, "Marcar todas", True), (col_b, "Desmarcar todas", False)):
+                if col.button(rotulo, key=f"nfgo_marcar_{valor}_{modulo_id}_{versao}"):
+                    tabela = editado.copy()
+                    tabela["Executar"] = valor
+                    st.session_state[f"nfgo_lista_em_edicao_{modulo_id}"] = tabela.reset_index(drop=True)
+                    st.session_state[f"nfgo_lista_versao_{modulo_id}"] = versao + 1
+                    st.rerun()
+        linhas, avisos = _linhas_editor_nfgo(editado)
+        marcadas = [l for l in linhas if l["executar"]]
+        mudou = [(l["codigo"], l["razao_social"], l["cnpj_cpf"], l["inscricao_estadual"]) for l in linhas] != [
+            (e["codigo"], e["razao_social"], e["cnpj_cpf"], e["inscricao_estadual"]) for e in empresas
+            if e["obrigacao"] == "SAIDA"]
+        for aviso in avisos:
+            st.warning(f"Ignorada — {aviso}.")
+        st.caption(f"{len(marcadas)} de {len(linhas)} empresa(s) marcada(s) para executar"
+                   + (" · lista com mudanças ainda não salvas" if mudou else ""))
+
+        def _salvar_lista() -> None:
+            rpa_core.salvar_planilha_salva(escritorio_id, modulo_id, nfgo_planilha.gerar_planilha(linhas),
+                                           salva.get("planilha_nome") or "planilha.xlsx", usuario)
+
         ativa = next((e for e in rpa_core.listar_execucoes(escritorio_id, modulo_id)
                       if e["status"] in (rpa_core.STATUS_PENDENTE, rpa_core.STATUS_RODANDO)
                       and (e.get("competencia") or "") == competencia), None)
         if ativa is not None:
             st.caption(f"Já existe a execução #{ativa['id']} da competência {competencia} na fila ou rodando.")
-        if st.button(f"🚀 Processar {competencia} com a planilha salva", type="primary",
-                     key=f"processar_salva_{modulo_id}", disabled=ativa is not None):
+        col_salvar, col_proc = st.columns([1, 2])
+        if col_salvar.button("💾 Salvar lista", key=f"nfgo_salvar_lista_{modulo_id}", disabled=not mudou or not linhas):
+            _salvar_lista()
+            st.session_state.pop(f"nfgo_lista_em_edicao_{modulo_id}", None)
+            st.session_state[f"nfgo_lista_versao_{modulo_id}"] = versao + 1
+            _flash("flash_rpa_hub", f"✅ Planilha salva atualizada — {len(linhas)} empresa(s).")
+            st.rerun()
+        if col_proc.button(f"🚀 Processar {competencia} — {len(marcadas)} empresa(s) marcada(s)", type="primary",
+                           key=f"processar_salva_{modulo_id}", disabled=ativa is not None or not marcadas):
+            if mudou:
+                _salvar_lista()  # o que foi adicionado/excluído fica para os próximos meses
+            conteudo = nfgo_planilha.gerar_planilha(marcadas)
+            fila = rpa_registry.ler_empresas(modulo_id, conteudo)
             execucao_id = rpa_core.criar_execucao(
-                escritorio_id, modulo_id, bytes(salva["planilha_original"]), salva.get("planilha_nome") or "planilha.xlsx",
-                usuario, empresas, competencia, pasta_destino=pasta_destino.strip(),
+                escritorio_id, modulo_id, conteudo, salva.get("planilha_nome") or "planilha.xlsx",
+                usuario, fila, competencia, pasta_destino=pasta_destino.strip(),
             )
-            _flash("flash_rpa_hub", f"✅ Execução #{execucao_id} criada com a planilha salva — competência "
-                                    f"{competencia}, {_resumo_empresas_planilha(empresas, True)} na fila.")
+            st.session_state.pop(f"nfgo_lista_em_edicao_{modulo_id}", None)
+            st.session_state[f"nfgo_lista_versao_{modulo_id}"] = versao + 1
+            _flash("flash_rpa_hub", f"✅ Execução #{execucao_id} criada — competência {competencia}, "
+                                    f"{_resumo_empresas_planilha(fila, True)} na fila.")
             st.rerun()
 
 
@@ -2585,6 +2671,8 @@ def _tela_rpa_hub(modulos: list | None = None, titulo: str = "Hub de RPAs", icon
                         escritorio_id, modulo_id, conteudo, up_planilha.name, usuario, empresas,
                         competencia_escolhida, pasta_destino=pasta_destino.strip(),
                     )
+                    if _eh_nfgo:  # a planilha enviada passa a ser a planilha salva
+                        rpa_core.salvar_planilha_salva(escritorio_id, modulo_id, conteudo, up_planilha.name, usuario)
                     _flash(
                         "flash_rpa_hub",
                         f"✅ Execução #{execucao_id} criada — competência {competencia_escolhida}, "
