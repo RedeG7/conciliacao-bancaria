@@ -329,10 +329,12 @@ class App(tk.Tk):
             self.planilha_var.set(caminho)
 
     def _abrir_portal(self) -> None:
-        try:
-            core.abrir_portal()
-        except Exception as exc:
-            messagebox.showerror("Erro", f"Não consegui abrir o Edge: {exc}")
+        def _abrir() -> None:
+            try:
+                core.abrir_portal()  # espera a janela nova pra saber qual é a do robô
+            except Exception as exc:
+                self.after(0, lambda: messagebox.showerror("Erro", f"Não consegui abrir o Edge: {exc}"))
+        threading.Thread(target=_abrir, daemon=True).start()
 
     def _escolher_pasta(self) -> None:
         valor = self.pasta_var.get()
