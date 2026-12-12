@@ -173,7 +173,42 @@ def garantir_schema() -> None:
                 PRIMARY KEY (escritorio_id, modulo)
             )
         """)
+        # planilha de empresas salva por escritório/módulo (RPA NF GO): a
+        # lista editada no Hub (selecionar/excluir/adicionar) sem subir de novo
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS rpa_planilhas_salvas (
+                escritorio_id TEXT NOT NULL,
+                modulo TEXT NOT NULL,
+                planilha BYTEA NOT NULL,
+                planilha_nome TEXT NOT NULL DEFAULT '',
+                atualizado_em TIMESTAMPTZ NOT NULL DEFAULT now(),
+                atualizado_por TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (escritorio_id, modulo)
+            )
+        """)
         conn.commit()
+
+
+def salvar_planilha_salva(escritorio_id: str, modulo: str, planilha: bytes, nome: str, usuario: str) -> None:
+    with auth.conectar() as conn:
+        conn.execute(
+            "INSERT INTO rpa_planilhas_salvas (escritorio_id, modulo, planilha, planilha_nome, atualizado_em, atualizado_por) "
+            "VALUES (%s, %s, %s, %s, now(), %s) ON CONFLICT (escritorio_id, modulo) DO UPDATE SET "
+            "planilha = EXCLUDED.planilha, planilha_nome = EXCLUDED.planilha_nome, "
+            "atualizado_em = now(), atualizado_por = EXCLUDED.atualizado_por",
+            (escritorio_id, modulo, planilha, nome or "", usuario or ""),
+        )
+        conn.commit()
+
+
+def carregar_planilha_salva(escritorio_id: str, modulo: str) -> Optional[dict]:
+    """{'planilha', 'planilha_nome', 'atualizado_em', 'atualizado_por'} ou None."""
+    with auth.conectar() as conn:
+        return conn.execute(
+            "SELECT planilha, planilha_nome, atualizado_em, atualizado_por FROM rpa_planilhas_salvas "
+            "WHERE escritorio_id = %s AND modulo = %s",
+            (escritorio_id, modulo),
+        ).fetchone()
 
 
 def registrar_contato_pc(escritorio_id: str, modulo: str, usuario: str) -> None:
