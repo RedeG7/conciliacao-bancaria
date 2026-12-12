@@ -57,7 +57,10 @@ from rpa import registry as rpa_registry
 from rpa.sefazgo_nfe import arquivos as nfgo_arquivos
 from rpa.sefazgo_nfe import planilha as nfgo_planilha
 
-st.set_page_config(page_title="Hub App", page_icon="🧩", layout="wide")
+# "HubApp" + ícone do Hub em todas as telas (o carregamento usa o index.html
+# do pacote, trocado no build por marcar_streamlit.py)
+_ICONE_HUB = Path(__file__).resolve().parent / "attended_worker" / "icon_hub.png"
+st.set_page_config(page_title="HubApp", page_icon=str(_ICONE_HUB) if _ICONE_HUB.exists() else "🧩", layout="wide")
 
 # O menu "⋮" (tema/Print/Record screen) e o botao "Deploy" no canto
 # superior direito sao texto fixo em ingles, sem suporte a traducao -

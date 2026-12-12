@@ -23,6 +23,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
+# aba do navegador com "HubApp" e o ícone do Hub também durante o
+# carregamento (troca o index.html/favicon fixos do pacote streamlit)
+RUN python marcar_streamlit.py
+
 # usuarios/escritorios ficam no Postgres (DATABASE_URL, ver docker-compose.yml)
 # - nao ha estado persistente dentro do container da app.
 
