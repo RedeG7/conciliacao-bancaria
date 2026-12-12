@@ -407,12 +407,19 @@ def execucao_iniciar(execucao_id: int, authorization: Optional[str] = Header(Non
     cancelar na hora, e o programa confere com /situacao)."""
     usuario = _usuario_autenticado(authorization)
     _execucao_do_escritorio(execucao_id, usuario["escritorio_id"])
+    # só quem pegar PRIMEIRO fica com a execução: com dois PCs do mesmo
+    # escritório aguardando o Hub, os dois viam a mesma execução PENDENTE e
+    # os dois rodavam (downloads em dobro). Agora o UPDATE só vale se ela
+    # ainda estiver PENDENTE; o segundo recebe 409 e não processa.
     with auth.conectar() as conn:
-        conn.execute(
-            "UPDATE rpa_execucoes SET status = %s, iniciado_em = now() WHERE id = %s",
-            (rpa_core.STATUS_RODANDO, execucao_id),
-        )
+        pegou = conn.execute(
+            "UPDATE rpa_execucoes SET status = %s, iniciado_em = now() WHERE id = %s AND escritorio_id = %s "
+            "AND status = %s RETURNING id",
+            (rpa_core.STATUS_RODANDO, execucao_id, usuario["escritorio_id"], rpa_core.STATUS_PENDENTE),
+        ).fetchone()
         conn.commit()
+    if not pegou:
+        raise HTTPException(status_code=409, detail="Esta execução já foi iniciada por outro programa (outro PC do escritório).")
     return {"ok": True}
 
 

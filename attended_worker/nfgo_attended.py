@@ -1130,13 +1130,80 @@ def _foco_na_barra_endereco(win) -> bool:
         return False
 
 
-def _focar_campo(edit) -> None:
-    """Foco no campo da PÁGINA (clique nele; set_focus como reserva) e
-    confere que o foco não ficou na barra de endereço."""
+_NOMES_BALAO_SENHAS = ("senhas salvas", "saved passwords", "gerenciar senhas", "manage passwords",
+                       "senha salva", "saved password")
+_BOTOES_FECHAR_BALAO = ("fechar", "close", "x", "×")
+
+
+def _fechar_balao_senhas(campo=None) -> bool:
+    """Balão "Senhas salvas" do Edge (abre embaixo do campo CPF com os logins
+    guardados e cobre o campo Senha): fecha no X do próprio balão e manda
+    Esc no campo. O conteúdo do balão (CPFs/usuários guardados) não é lido
+    nem vai pro log - só o nome do balão e do botão. True se achou o balão."""
+    achou = False
+    janelas = []
     try:
-        edit.click_input()
+        janelas = [w for w in Desktop(backend="uia").windows()
+                   if (w.element_info.class_name or "").startswith("Chrome_WidgetWin")]
     except Exception:
-        edit.set_focus()
+        pass
+    for janela in janelas:
+        try:
+            nomes = [(el, _texto(el).lower()) for el in janela.descendants()
+                     if el.element_info.control_type in ("Pane", "Group", "Window", "Text", "List", "Custom")]
+        except Exception:
+            continue
+        for el, n in nomes:
+            if not any(b in n for b in _NOMES_BALAO_SENHAS):
+                continue
+            achou = True
+            # sobe até o contêiner do balão e clica no X dele
+            alvo = el
+            for _ in range(4):
+                try:
+                    botoes = [b for b in alvo.descendants(control_type="Button")
+                              if _texto(b).lower() in _BOTOES_FECHAR_BALAO]
+                except Exception:
+                    botoes = []
+                if botoes:
+                    try:
+                        _acionar(botoes[0])
+                    except Exception:
+                        pass
+                    break
+                try:
+                    alvo = alvo.parent()
+                except Exception:
+                    break
+                if alvo is None:
+                    break
+            break
+        if achou:
+            break
+    if campo is not None:
+        try:
+            campo.type_keys("{ESC}", set_foreground=False)
+        except Exception:
+            pass
+    time.sleep(0.3)
+    return achou
+
+
+def _focar_campo(edit, sem_clique: bool = False) -> None:
+    """Foco no campo da PÁGINA (clique nele; set_focus como reserva) e
+    confere que o foco não ficou na barra de endereço. sem_clique: só
+    set_focus (campo Senha: um clique ali podia cair no balão "Senhas
+    salvas" do Edge e escolher um login guardado)."""
+    try:
+        if sem_clique:
+            edit.set_focus()
+        else:
+            edit.click_input()
+    except Exception:
+        try:
+            edit.set_focus()
+        except Exception:
+            edit.click_input()
     time.sleep(0.25)
     if _foco_na_barra_endereco(_janela_portal() or edit):
         edit.set_focus()
@@ -1207,12 +1274,23 @@ def _autenticar(win, log) -> None:
                 "Preencha no Edge.")
             _ULTIMA_AUTENTICACAO["falhou"] = True
             return
+    # o Edge abre o balão "Senhas salvas" embaixo do CPF, por cima da Senha
+    if _fechar_balao_senhas(cpf):
+        log("  → balão 'Senhas salvas' do Edge aberto — fechei (X/Esc) antes da senha")
     try:
-        _focar_campo(senha)
+        _focar_campo(senha, sem_clique=True)
+        _fechar_balao_senhas(senha)  # ao focar a Senha o balão pode abrir de novo
         senha.type_keys("^a{DELETE}", set_foreground=False)
         senha.type_keys(_literal(_CREDENCIAL["senha"]), with_spaces=True, pause=0.03, set_foreground=False)
     except Exception as exc:
         log(f"  ⚠️  Não consegui digitar a senha: {exc}")
+        return
+    _fechar_balao_senhas(senha)
+    if cpf is not None and _CREDENCIAL["cpf"] and re.sub(r"\D", "", _valor(cpf)) != _CREDENCIAL["cpf"]:
+        # um login guardado do balão trocou o CPF: não envia
+        log("  ⚠️  O CPF do campo mudou depois de digitar a senha (login guardado do Edge?) — não vou enviar. "
+            "Preencha no Edge.")
+        _ULTIMA_AUTENTICACAO["falhou"] = True
         return
     if _foco_na_barra_endereco(win):
         log("  ⚠️  O foco foi para a barra de endereço — não vou enviar. Preencha no Edge.")
@@ -2543,7 +2621,15 @@ def processar_execucao_hub(token: str, pasta_raiz: Path, deve_parar=None, log=pr
     except ErroParado:
         log("⏹ Parado antes de começar — a execução continua na fila do Hub.")
         return
-    hub_api.iniciar_execucao(token, execucao_id)
+    try:
+        hub_api.iniciar_execucao(token, execucao_id)
+    except hub_api.ErroHubApi as exc:
+        if "erro 409" in str(exc):
+            # outro PC do mesmo escritório pegou esta execução antes
+            log(f"ℹ️  A execução #{execucao_id} já foi iniciada por outro programa (outro PC do escritório) — "
+                "não vou processar aqui.")
+            return
+        raise
 
     # sinal de vida pro Hub a cada 30 s (as esperas do download passam de 10
     # min): sem ele a tela acharia que o programa foi fechado
