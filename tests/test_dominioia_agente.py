@@ -134,6 +134,16 @@ def test_arquivos_de_apoio_vao_para_a_pasta_da_tarefa(tmp_path):
     assert ag.nome_seguro("a/b/c.pdf") == "c.pdf"
 
 
+def test_le_area_de_transferencia(tmp_path):
+    ctx = ctx_de(tmp_path, ClienteFalso([]))
+    ctx.area_transferencia = lambda: "Artigo da Central\nPasso 1"
+    r = ag.executar_chamadas(ctx, tmp_path, [{"id": "c", "tipo": "clipboard"}])
+    assert r == [{"id": "c", "texto": "Artigo da Central\nPasso 1"}]
+    ctx.area_transferencia = lambda: (_ for _ in ()).throw(OSError("ocupada"))
+    r = ag.executar_chamadas(ctx, tmp_path, [{"id": "d", "tipo": "clipboard"}])
+    assert r[0]["erro"] is True and "OSError" in r[0]["texto"]
+
+
 def test_cliente_baixa_arquivo_cru():
     class S:
         def request(self, metodo, url, headers=None, timeout=None, **kw):

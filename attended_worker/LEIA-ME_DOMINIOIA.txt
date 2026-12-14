@@ -44,6 +44,10 @@ Regras
   executado sem a aprovação de quem tem dominio_ia.aprovar.
 - Não use a sessão enquanto o agente trabalha. Para parar: botão Parar (a
   tarefa volta para a fila ou vai para erro quando o prazo vencer).
+- Central de Soluções: deixe o navegador deste usuário de serviço LOGADO na
+  Central (suporte.dominioatendimento.com), com "manter conectado" marcado.
+  O agente nunca digita usuário nem senha: se a sessão cair, a consulta para
+  ("aguardando intervenção") até alguém entrar de novo no navegador.
 - A sessão RDS precisa ficar aberta (desconectada é ok, deslogada não): sem
   área de trabalho não há tela para o agente.
 
