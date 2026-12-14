@@ -299,6 +299,8 @@ class App(tk.Tk):
         self.lbl_status.pack(side="left", padx=8)
         self.btn_trocar = ttk.Button(botoes, text="Trocar usuário", command=self._trocar_usuario)
         self.btn_trocar.pack(side="right")
+        self.btn_inspecionar = ttk.Button(botoes, text="Inspecionar Domínio", command=self._inspecionar)
+        self.btn_inspecionar.pack(side="right", padx=8)
 
         logf = ttk.LabelFrame(self, text="Andamento (sem dados de clientes)")
         logf.pack(fill="both", expand=True, **pad)
@@ -333,6 +335,35 @@ class App(tk.Tk):
         self.btn_parar.configure(state="normal")
         self.lbl_status.configure(text="Conectando...")
         threading.Thread(target=self._laco, args=(ctx,), daemon=True).start()
+
+    def _inspecionar(self) -> None:
+        """Etapa 0: o que o Windows enxerga do Domínio (sem clicar nem ler valores)."""
+        if self._rodando:
+            messagebox.showinfo(NOME_APP, "Pare o agente antes de inspecionar.")
+            return
+        if not messagebox.askokcancel(NOME_APP, (
+                "Deixe o Domínio aberto numa tela comum, com menus e campos (ex.: a tela de um relatório). "
+                "O programa só lê os nomes dos menus, campos e botões, sem clicar nem ler valores, "
+                "e manda o resultado ao Domínio IA (Execução > Agentes).")):
+            return
+        self.btn_inspecionar.configure(state="disabled")
+        cliente = api.Cliente(self.conexao["token"], agente.usuario_windows(), self.conexao.get("url"))
+
+        def trabalho() -> None:
+            try:
+                import dominioia_inspecao as insp
+                dados = insp.inspecionar(log=self._log)
+                r = dados["resumo"]
+                self._log(f"Controles lidos: {r['controles_uia']} (com nome: {r['com_nome']}); "
+                          f"menus: {len(r['menus'])}; campos: {r['campos']}; botões: {len(r['botoes'])}")
+                self._log(r["veredito"])
+                cliente.diagnostico(dados)
+                self._log("Diagnóstico enviado ao Domínio IA (Execução > Agentes).")
+            except Exception as exc:
+                self._log(f"Diagnóstico não concluído: {type(exc).__name__}: {str(exc)[:200]}")
+            finally:
+                self.after(0, self.btn_inspecionar.configure, {"state": "normal"})
+        threading.Thread(target=trabalho, daemon=True).start()
 
     def _parar_agente(self) -> None:
         self._parar.set()

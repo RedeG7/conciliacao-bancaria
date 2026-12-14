@@ -60,6 +60,15 @@ Quando algo dá errado (1.4)
   "aguardando intervenção" com a mensagem do erro. Na tela da tarefa: "Resolvido:
   devolver à fila", "Reprocessar" (do zero) ou "Cancelar".
 
+Inspecionar Domínio (1.5)
+-------------------------
+Com o agente parado e o Domínio aberto numa tela comum (com menus e campos),
+clique em "Inspecionar Domínio". O programa lê pela acessibilidade do Windows
+só o tipo, o nome e a posição dos menus, campos e botões (sem clicar e sem ler
+valores) e manda ao Domínio IA (Execução > Agentes > Diagnósticos). Serve para
+saber se o agente pode achar os controles pelo nome, como o RPA NF GO, em vez
+de trabalhar por prints.
+
 Atualização
 -----------
 Ao abrir, o agente compara a versão com o Hub (VERSION_DOMINIOIA) e se
