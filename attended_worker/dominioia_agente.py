@@ -135,6 +135,42 @@ class TravaSessao:
             self._arq.close()
 
 
+LIMITE_TEXTO = 200_000  # caracteres lidos da área de transferência
+
+
+def ler_area_de_transferencia() -> str:
+    """Texto da área de transferência do Windows (o que a tarefa copiou com ctrl+c)."""
+    if os.name != "nt":
+        raise OSError("área de transferência só no Windows")
+    import ctypes
+    from ctypes import wintypes
+
+    u32, k32 = ctypes.windll.user32, ctypes.windll.kernel32
+    u32.GetClipboardData.restype = wintypes.HANDLE
+    k32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    k32.GlobalLock.restype = wintypes.LPVOID
+    k32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    for _ in range(5):  # outro programa pode estar com a área aberta
+        if u32.OpenClipboard(None):
+            break
+        time.sleep(0.2)
+    else:
+        raise OSError("área de transferência ocupada")
+    try:
+        h = u32.GetClipboardData(13)  # CF_UNICODETEXT
+        if not h:
+            return ""
+        p = k32.GlobalLock(h)
+        if not p:
+            return ""
+        try:
+            return ctypes.wstring_at(p)[:LIMITE_TEXTO]
+        finally:
+            k32.GlobalUnlock(h)
+    finally:
+        u32.CloseClipboard()
+
+
 # ---------------------------------------------------------------------------
 # execução
 # ---------------------------------------------------------------------------
@@ -147,6 +183,7 @@ class Contexto:
     parar: threading.Event = field(default_factory=threading.Event)
     log: Callable[[str], None] = print
     dormir: Callable[[float], None] = time.sleep
+    area_transferencia: Callable[[], str] = ler_area_de_transferencia
 
 
 def pasta_da_tarefa(ctx: Contexto, tarefa: dict) -> Path:
@@ -203,6 +240,12 @@ def executar_chamadas(ctx: Contexto, pasta: Path, chamadas: list) -> list:
                 resultados.append({"id": cid, "erro": True, "texto": erro})
             else:
                 resultados.append({"id": cid, "arquivo": base64.b64encode(dados).decode(), "nome": c["nome"]})
+            continue
+        if tipo == "clipboard":
+            try:
+                resultados.append({"id": cid, "texto": str(ctx.area_transferencia() or "")[:LIMITE_TEXTO]})
+            except Exception as exc:
+                resultados.append({"id": cid, "erro": True, "texto": f"Não consegui ler a área de transferência ({type(exc).__name__})"})
             continue
         if tipo != "computer":
             resultados.append({"id": cid, "erro": True, "texto": "Ação desconhecida"})
