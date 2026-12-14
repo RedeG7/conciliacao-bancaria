@@ -16,6 +16,7 @@ attended_worker/*.spec
 issnet_attended_config.json
 attended_worker/build_nfgo/
 attended_worker/build_admissoes/
+attended_worker/build_dominioia/
 nfgo_attended_config.json
 admissoes_agente_config.json
 marketing/node_modules/
