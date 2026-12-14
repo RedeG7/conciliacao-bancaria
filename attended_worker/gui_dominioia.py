@@ -89,6 +89,20 @@ def ler_senha(guardada: str) -> str:
         return ""
 
 
+def _icone(janela) -> None:
+    """Logo do Hub (peça de quebra-cabeça) no lugar da pena do Tk. Com
+    default=, vale também para as janelas filhas e as caixas de aviso."""
+    try:
+        janela.iconbitmap(default=str(_PASTA_DADOS / "icon_hub.ico"))
+    except Exception:
+        pass
+    try:
+        janela._logo_icone = tk.PhotoImage(file=str(_PASTA_DADOS / "icon_hub.png"))
+        janela.iconphoto(True, janela._logo_icone)
+    except Exception:
+        pass
+
+
 def _carregar_config() -> dict:
     try:
         return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
@@ -173,10 +187,7 @@ class Login:
         raiz.title(f"Login {NOME_APP}")
         raiz.minsize(420, 0)
         raiz.resizable(False, False)
-        try:
-            raiz.iconbitmap(str(_PASTA_DADOS / "icon_hub.ico"))
-        except Exception:
-            pass
+        _icone(raiz)
         cfg = _carregar_config()
         self.v_url = tk.StringVar(value=cfg.get("hub", HUB_URL_PADRAO))
         self.v_user = tk.StringVar(value=cfg.get("usuario", ""))
@@ -248,10 +259,7 @@ class App(tk.Tk):
         self.title(f"{NOME_APP} — v{VERSAO_ATUAL}")
         self.geometry("680x600")
         self.minsize(600, 520)
-        try:
-            self.iconbitmap(str(_PASTA_DADOS / "icon_hub.ico"))
-        except Exception:
-            pass
+        _icone(self)
         self._config = _carregar_config()
         self._parar = threading.Event()
         self._rodando = False
@@ -376,6 +384,7 @@ class App(tk.Tk):
 def _janela_de_atualizacao() -> bool:
     exe = Path(sys.executable).resolve()
     raiz = tk.Tk()
+    _icone(raiz)
     raiz.title(NOME_APP)
     raiz.geometry("380x90")
     ttk.Label(raiz, text="Verificando atualização no Hub...", padding=16).pack(fill="both", expand=True)
@@ -403,7 +412,11 @@ def main() -> None:
     try:
         trava = agente.TravaSessao().__enter__()
     except agente.JaRodando as exc:
-        messagebox.showerror(NOME_APP, str(exc))
+        aviso = tk.Tk()
+        aviso.withdraw()
+        _icone(aviso)
+        messagebox.showerror(NOME_APP, str(exc), parent=aviso)
+        aviso.destroy()
         return
     try:
         while True:

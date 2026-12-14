@@ -189,3 +189,15 @@ def test_login_pelo_hub_erros():
         api.entrar("x", "y", "u", "m", sessao=_SessaoFalsa([
             _Resp(200, {"token": "t"}), _Resp(200, {"bilhete": "b", "url": "https://d"}),
             _Resp(403, {"erro": "Peça a um administrador"})]))
+
+
+def test_versao_automatica_dos_agentes(tmp_path):
+    import carimbar_versoes as c
+    (tmp_path / "VERSION_DOMINIOIA").write_text("1.1\n")
+    (tmp_path / "VERSION").write_text("1.10\n")
+    assert c.carimbar(tmp_path, 57) == {"VERSION": "1.10.57", "VERSION_DOMINIOIA": "1.1.57"}
+    # rodar de novo não acumula números
+    assert c.carimbar(tmp_path, 58)["VERSION_DOMINIOIA"] == "1.1.58"
+    # o agente instalado (1.1.57) vê a 1.1.58 como maior; a 1.1 antiga também
+    partes = lambda v: [int(p) for p in v.split(".")]  # noqa: E731
+    assert partes("1.1.58") > partes("1.1.57") > partes("1.1")

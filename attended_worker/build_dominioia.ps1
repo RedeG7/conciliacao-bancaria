@@ -5,8 +5,9 @@
 # Uso, a partir da RAIZ do repositorio, com o venv de attended_worker:
 #   powershell -File attended_worker\build_dominioia.ps1
 #
-# LEMBRETE: mudou dominioia_agente.py/dominioia_api.py/tela.py/gui_dominioia.py
-# de forma que o agente deve receber -> sobe attended_worker\VERSION_DOMINIOIA.
+# Versao: no deploy, carimbar_versoes.py acrescenta ao VERSION_DOMINIOIA o
+# numero de commits em attended_worker/ - qualquer mudanca vira versao nova e
+# o agente se atualiza ao abrir. Subir o "1.1" a mao so para mudanca grande.
 
 param([string]$Python = "$PSScriptRoot\.venv\Scripts\python.exe")
 
