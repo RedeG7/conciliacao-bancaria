@@ -43,6 +43,15 @@ jobs:
         run: |
           ./attended_worker/build_obrigacoes.ps1 -Python python
 
+      # agente do Dominio IA (attended_worker/gui_dominioia.py): sem SDK da
+      # Anthropic, so a tela (pyautogui/pywinauto) e o cliente HTTP
+      - name: Montar dominioia_agente.exe
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          python -m pip install pyautogui
+          ./attended_worker/build_dominioia.ps1 -Python python
+
       - uses: actions/upload-artifact@v4
         with:
           name: nfgo-attended-exe
@@ -50,6 +59,7 @@ jobs:
             attended_worker/dist/RPA Fiscal Sefaz GO.exe
             attended_worker/dist/admissoes_agente.exe
             attended_worker/dist/obrigacoes_agente.exe
+            attended_worker/dist/dominioia_agente.exe
           retention-days: 7
 
   build-and-push:

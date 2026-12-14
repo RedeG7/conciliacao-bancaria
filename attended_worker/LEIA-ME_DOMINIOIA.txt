@@ -1,0 +1,45 @@
+AGENTE DOMÍNIO IA (dominioia_agente.exe)
+========================================
+
+O que faz
+---------
+Executa na tela do Domínio as tarefas da fila do Domínio IA
+(dominioia.redeg7.com > Execução). A conversa com o Claude e a chave da
+Anthropic ficam no servidor do Domínio IA: o agente só recebe a ação de tela
+(print, clique, digitação) ou o nome de um arquivo da pasta da tarefa para
+enviar, executa e devolve o resultado.
+
+Primeira rotina: conferência do Simples Nacional contra o Livro ISSQN. O
+agente só emite o relatório do Simples no Domínio (leitura) e envia o PDF; a
+conferência é feita no servidor.
+
+Preparação (uma vez por máquina)
+-------------------------------
+1. Crie no servidor RDS um usuário Windows de SERVIÇO só para o agente (ex.:
+   REDE\svc-dominioia), com acesso ao Domínio e sem uso por colaborador.
+2. No Domínio IA, em Execução > Agentes (admin), cadastre o agente com esse
+   usuário Windows. O token aparece UMA vez: copie direto para a janela do
+   agente (não mande por e-mail ou chat).
+3. Entre no RDS com o usuário de serviço, abra o Domínio e deixe-o logado.
+4. Baixe o agente em <Hub>/api/attended-dominioia/download-zip, descompacte e
+   abra o dominioia_agente.exe nessa sessão.
+5. Na janela: endereço (padrão https://dominioia.redeg7.com), token, pasta de
+   trabalho (padrão C:\DominioIA) e Iniciar. O token fica guardado cifrado
+   (DPAPI do Windows) em %LOCALAPPDATA%\DominioIA\agente.json.
+
+Regras
+------
+- O servidor recusa o token em outro usuário Windows (cadastro do agente).
+- Um agente por sessão do Windows e uma tarefa por vez.
+- Os arquivos só saem da pasta da tarefa (C:\DominioIA\tarefa-N).
+- Nenhum passo que transmite, gera guia ou altera dados no Domínio é
+  executado sem a aprovação de quem tem dominio_ia.aprovar.
+- Não use a sessão enquanto o agente trabalha. Para parar: botão Parar (a
+  tarefa volta para a fila ou vai para erro quando o prazo vencer).
+- A sessão RDS precisa ficar aberta (desconectada é ok, deslogada não): sem
+  área de trabalho não há tela para o agente.
+
+Atualização
+-----------
+Ao abrir, o agente compara a versão com o Hub (VERSION_DOMINIOIA) e se
+atualiza sozinho. O .exe é montado no deploy (build_dominioia.ps1).

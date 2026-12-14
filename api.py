@@ -60,6 +60,10 @@ _VERSAO_ADMISSOES_PATH = _RAIZ / "attended_worker" / "VERSION_ADMISSOES"
 _EXE_OBRIGACOES_PATH = _RAIZ / "attended_worker" / "dist" / "obrigacoes_agente.exe"
 _VERSAO_OBRIGACOES_PATH = _RAIZ / "attended_worker" / "VERSION_OBRIGACOES"
 _EXE_ADMISSOES_PATH = _RAIZ / "attended_worker" / "dist" / "admissoes_agente.exe"
+# agente do Domínio IA (attended_worker/gui_dominioia.py): executa as tarefas da
+# fila do app Domínio IA (dominioia.redeg7.com) na sessão Windows de serviço
+_VERSAO_DOMINIOIA_PATH = _RAIZ / "attended_worker" / "VERSION_DOMINIOIA"
+_EXE_DOMINIOIA_PATH = _RAIZ / "attended_worker" / "dist" / "dominioia_agente.exe"
 
 
 @app.on_event("startup")
@@ -787,6 +791,36 @@ def attended_admissoes_download_zip():
         _ZIP_ADMISSOES_CACHE.clear()
         _ZIP_ADMISSOES_CACHE[chave] = destino
     return FileResponse(destino, media_type="application/zip", filename="admissoes_agente.zip")
+
+
+@app.get("/api/attended-dominioia/versao")
+def attended_dominioia_versao():
+    caminho = _VERSAO_DOMINIOIA_PATH
+    return {"versao": caminho.read_text(encoding="utf-8").strip() if caminho.exists() else "0.0"}
+
+
+_ZIP_DOMINIOIA_CACHE: dict = {}
+
+
+@app.get("/api/attended-dominioia/download-zip")
+def attended_dominioia_download_zip():
+    """Agente Domínio IA em .zip (antivírus costuma cortar .exe baixado por
+    programa) - mesmo esquema do agente de Admissões. Público como os outros
+    downloads de agente: o programa não traz segredo nenhum (o token de cada
+    agente é criado no Domínio IA e colado na janela)."""
+    if not _EXE_DOMINIOIA_PATH.exists():
+        raise HTTPException(status_code=404, detail="Executável não encontrado")
+    import tempfile
+    import zipfile
+    chave = _EXE_DOMINIOIA_PATH.stat().st_mtime_ns
+    destino = _ZIP_DOMINIOIA_CACHE.get(chave)
+    if destino is None or not Path(destino).exists():
+        destino = str(Path(tempfile.gettempdir()) / f"dominioia_agente_{chave}.zip")
+        with zipfile.ZipFile(destino, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.write(_EXE_DOMINIOIA_PATH, arcname="dominioia_agente.exe")
+        _ZIP_DOMINIOIA_CACHE.clear()
+        _ZIP_DOMINIOIA_CACHE[chave] = destino
+    return FileResponse(destino, media_type="application/zip", filename="dominioia_agente.zip")
 
 
 # ---------------------------------------------------------------------------
