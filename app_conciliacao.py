@@ -2971,6 +2971,18 @@ _APPS_HOME = [
         "url": "/api/sso/rh" if os.environ.get("DOMINIO_RH") else None,
     },
     {
+        "id": "dominioia",
+        "icone": "🤖",
+        "titulo": "Domínio IA",
+        "descricao": "Assistente do Domínio Sistemas: tira dúvidas pela documentação e indica as automações do escritório. Abre em outra aba, já logado.",
+        "departamento": "Gestão",
+        "tela": None,
+        # app separado (repo RedeG7/dominio-ia, em /opt/dominio-ia), no
+        # subdominio DOMINIO_DOMINIOIA - entra ja logado via
+        # /api/sso/dominioia (api.py).
+        "url": "/api/sso/dominioia" if os.environ.get("DOMINIO_DOMINIOIA") else None,
+    },
+    {
         "id": "whatsapp",
         "icone": "💬",
         "titulo": "WhatsApp Disparos",

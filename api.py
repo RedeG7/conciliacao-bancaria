@@ -996,6 +996,31 @@ def sso_rh(sessao_token: Optional[str] = Cookie(None)):
 
 
 # ---------------------------------------------------------------------------
+# Login unico no Dominio IA (dominioia.redeg7.com, repo RedeG7/dominio-ia, em
+# /opt/dominio-ia, na rede deste compose com o alias dominio-ia)
+# ---------------------------------------------------------------------------
+# Mesmo bilhete do RH, com segredo proprio (DOMINIOIA_SSO_SECRET), conferido
+# em src/sso.js daquele repo. Admin do escritorio no Hub entra como admin do
+# Dominio IA; os demais papeis sao definidos la dentro.
+
+@app.get("/api/sso/dominioia")
+def sso_dominioia(sessao_token: Optional[str] = Cookie(None)):
+    dominio = os.environ.get("DOMINIO_DOMINIOIA", "")
+    segredo = os.environ.get("DOMINIOIA_SSO_SECRET", "")
+    if not dominio or not segredo:
+        return HTMLResponse("Acesso ao Domínio IA ainda não configurado no servidor.", status_code=503)
+    dados = auth.validar_sessao(sessao_token or "")
+    if not dados:
+        return RedirectResponse("/", status_code=302)
+    if financeiro.usuario_bloqueado(dados):
+        return RedirectResponse("/", status_code=302)  # o Hub mostra o aviso de bloqueio
+    if not _app_permitido(dados, "dominioia"):
+        return HTMLResponse("Seu usuário não tem acesso ao Domínio IA.", status_code=403)
+    auth.registrar_acesso(dados["usuario"], dados.get("escritorio_id"), "Domínio IA")
+    return RedirectResponse(f"https://{dominio}/sso?t={_bilhete_sso(dados, segredo)}", status_code=302)
+
+
+# ---------------------------------------------------------------------------
 # Login unico no Sistema de Atendimento (atendimento.redeg7.com, pasta atendimento/)
 # ---------------------------------------------------------------------------
 # Mesmo bilhete do RH, com segredo proprio (ATENDIMENTO_SSO_SECRET), conferido
