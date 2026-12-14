@@ -51,6 +51,15 @@ Regras
 - A sessão RDS precisa ficar aberta (desconectada é ok, deslogada não): sem
   área de trabalho não há tela para o agente.
 
+Quando algo dá errado (1.4)
+---------------------------
+- Servidor fora do ar por um instante (502/503/504, sem internet): o agente
+  espera e repete o mesmo passo por uns 5 minutos; a tarefa continua de onde
+  estava.
+- Erro do próprio programa: o agente avisa o Domínio IA e a tarefa vai para
+  "aguardando intervenção" com a mensagem do erro. Na tela da tarefa: "Resolvido:
+  devolver à fila", "Reprocessar" (do zero) ou "Cancelar".
+
 Atualização
 -----------
 Ao abrir, o agente compara a versão com o Hub (VERSION_DOMINIOIA) e se

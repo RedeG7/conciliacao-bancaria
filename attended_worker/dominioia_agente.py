@@ -49,7 +49,8 @@ ESPERA_APROVACAO_S = 10     # aguardando aprovação: pergunta de novo depois di
 PASTA_PADRAO = Path(r"C:\DominioIA")
 LIMITE_ARQUIVO = 30 * 1024 * 1024
 NAO_EXECUTADO = "Not executed: an earlier computer action in this turn failed."
-TENTATIVAS_REDE = 3
+TENTATIVAS_REDE = 8  # ~5 minutos esperando o servidor voltar
+STATUS_PASSAGEIRO = {502, 503, 504}
 
 _PASTA_DADOS = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 
@@ -276,10 +277,13 @@ def _passo(ctx: Contexto, tarefa_id: int, resultados: list) -> dict:
         try:
             return ctx.cliente.passo(tarefa_id, resultados)
         except api.ErroApi as exc:
-            if exc.status or tentativa == TENTATIVAS_REDE:
+            # sem rede ou servidor fora do ar por um instante (502/503/504, ex.: atualização):
+            # repete o mesmo passo; o servidor devolve as mesmas ações se já tinha recebido
+            passageiro = not exc.status or exc.status in STATUS_PASSAGEIRO
+            if not passageiro or tentativa == TENTATIVAS_REDE:
                 raise
-            ctx.log(f"  sem conexão, tentando de novo ({tentativa})...")
-            ctx.dormir(5 * tentativa)
+            ctx.log(f"  {'sem conexão' if not exc.status else f'Domínio IA respondeu {exc.status}'}, tentando de novo ({tentativa})...")
+            ctx.dormir(min(10 * tentativa, 60))
     raise RuntimeError("inalcançável")
 
 
@@ -328,8 +332,14 @@ def rodar_uma(ctx: Contexto) -> Optional[str]:
     ctx.log(f"Tarefa nº {tarefa['id']} ({tarefa.get('titulo', tarefa.get('rotina', ''))}) - começando")
     try:
         return executar_tarefa(ctx, tarefa)
-    except api.ErroApi as exc:
-        ctx.log(f"Tarefa nº {tarefa['id']}: {exc}")
+    except Exception as exc:  # qualquer erro: a tarefa não pode ficar presa como "em execução"
+        motivo = str(exc) if isinstance(exc, api.ErroApi) else f"{type(exc).__name__}: {exc}"
+        ctx.log(f"Tarefa nº {tarefa['id']}: erro: {motivo}")
+        try:
+            ctx.cliente.falha(tarefa["id"], motivo)
+            ctx.log(f"Tarefa nº {tarefa['id']}: o Domínio IA foi avisado (aguardando intervenção).")
+        except Exception as aviso:  # sem rede ou a tarefa já não é deste agente
+            ctx.log(f"Tarefa nº {tarefa['id']}: não deu para avisar o Domínio IA ({aviso}).")
         return "erro_agente"
 
 
