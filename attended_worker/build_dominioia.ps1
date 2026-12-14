@@ -11,7 +11,8 @@
 param([string]$Python = "$PSScriptRoot\.venv\Scripts\python.exe")
 
 $versaoPath = Join-Path $PSScriptRoot "VERSION_DOMINIOIA"
-$iconePath = Join-Path $PSScriptRoot "icon.ico"
+$iconePath = Join-Path $PSScriptRoot "icon_hub.ico"
+$logoPath = Join-Path $PSScriptRoot "icon_hub.png"
 
 Remove-Item -Force (Join-Path $PSScriptRoot "dist\dominioia_agente.exe") -ErrorAction SilentlyContinue
 
@@ -24,6 +25,8 @@ Remove-Item -Force (Join-Path $PSScriptRoot "dist\dominioia_agente.exe") -ErrorA
     --specpath "$PSScriptRoot" `
     --paths "$PSScriptRoot" `
     --add-data "$versaoPath;." `
+    --add-data "$iconePath;." `
+    --add-data "$logoPath;." `
     --hidden-import truststore `
     --hidden-import PIL.ImageGrab `
     --hidden-import tela `

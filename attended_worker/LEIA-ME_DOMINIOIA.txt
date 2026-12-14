@@ -17,19 +17,25 @@ Preparação (uma vez por máquina)
 -------------------------------
 1. Crie no servidor RDS um usuário Windows de SERVIÇO só para o agente (ex.:
    REDE\svc-dominioia), com acesso ao Domínio e sem uso por colaborador.
-2. No Domínio IA, em Execução > Agentes (admin), cadastre o agente com esse
-   usuário Windows. O token aparece UMA vez: copie direto para a janela do
-   agente (não mande por e-mail ou chat).
-3. Entre no RDS com o usuário de serviço, abra o Domínio e deixe-o logado.
-4. Baixe o agente em <Hub>/api/attended-dominioia/download-zip, descompacte e
+2. Entre no RDS com o usuário de serviço, abra o Domínio e deixe-o logado.
+3. Baixe o agente em <Hub>/api/attended-dominioia/download-zip, descompacte e
    abra o dominioia_agente.exe nessa sessão.
-5. Na janela: endereço (padrão https://dominioia.redeg7.com), token, pasta de
-   trabalho (padrão C:\DominioIA) e Iniciar. O token fica guardado cifrado
-   (DPAPI do Windows) em %LOCALAPPDATA%\DominioIA\agente.json.
+4. Na tela de login, entre com o usuário e a senha do Hub (como no Agente de
+   Obrigações). O PRIMEIRO login neste usuário Windows tem que ser de um
+   administrador do Domínio IA: ele cria o agente (aparece em Domínio IA >
+   Execução > Agentes com o nome da máquina). Depois, operadores e
+   aprovadores do escritório também entram. Cada login troca o token do
+   agente (o anterior deixa de valer).
+5. "Lembrar minha senha" guarda a senha cifrada pelo Windows (DPAPI) em
+   %LOCALAPPDATA%\DominioIA\agente.json: só este usuário Windows abre.
+6. Confira a pasta de trabalho (padrão C:\DominioIA) e clique em Iniciar.
+
+Alternativa: em Execução > Agentes (admin) dá para cadastrar o agente à mão e
+copiar um token; o programa 1.1 em diante usa só o login do Hub.
 
 Regras
 ------
-- O servidor recusa o token em outro usuário Windows (cadastro do agente).
+- O agente fica preso ao usuário Windows (MÁQUINA\usuário) em que foi criado.
 - Um agente por sessão do Windows e uma tarefa por vez.
 - Os arquivos só saem da pasta da tarefa (C:\DominioIA\tarefa-N).
 - Nenhum passo que transmite, gera guia ou altera dados no Domínio é

@@ -147,3 +147,45 @@ def test_atualizacao_ao_abrir(tmp_path):
     assert gui.atualizar_antes_de_abrir(exe, "1.0", consultar=lambda: (_ for _ in ()).throw(OSError())) == "sem_hub"
     assert gui.atualizar_antes_de_abrir(exe, "1.0", consultar=lambda: "1.1", baixar=lambda: b"novo") == "atualizado"
     assert exe.read_bytes() == b"novo"
+
+
+class _Resp:
+    def __init__(self, status, dados):
+        self.status_code, self._d = status, dados
+
+    def json(self):
+        return self._d
+
+
+class _SessaoFalsa:
+    def __init__(self, respostas):
+        self.respostas, self.pedidos = list(respostas), []
+
+    def post(self, url, json=None, headers=None, timeout=None):
+        self.pedidos.append((url, json, headers or {}))
+        return self.respostas.pop(0)
+
+
+def test_login_pelo_hub_troca_bilhete_pelo_token():
+    s = _SessaoFalsa([
+        _Resp(200, {"token": "sessao-hub"}),
+        _Resp(200, {"bilhete": "b.1", "url": "https://dominioia.exemplo"}),
+        _Resp(200, {"token": "dia_ag_x", "agente": "SRV-APP-01", "novo": True}),
+    ])
+    r = api.entrar("daniel", "senha", "SRV\\svc", "SRV", "https://hub.exemplo/api", sessao=s)
+    assert r["token"] == "dia_ag_x" and r["url"] == "https://dominioia.exemplo"
+    assert s.pedidos[0][0] == "https://hub.exemplo/api/login"
+    assert s.pedidos[1][2]["Authorization"] == "Bearer sessao-hub"
+    url, corpo, cab = s.pedidos[2]
+    assert url == "https://dominioia.exemplo/api/agente/entrar"
+    assert corpo == {"bilhete": "b.1", "maquina": "SRV"} and cab["X-Usuario-Windows"] == "SRV\\svc"
+    assert "senha" not in str(s.pedidos[1:]), "a senha do Hub vai só para o Hub"
+
+
+def test_login_pelo_hub_erros():
+    with pytest.raises(api.ErroApi, match="inválidos"):
+        api.entrar("x", "y", "u", "m", sessao=_SessaoFalsa([_Resp(401, {})]))
+    with pytest.raises(api.ErroApi, match="administrador"):
+        api.entrar("x", "y", "u", "m", sessao=_SessaoFalsa([
+            _Resp(200, {"token": "t"}), _Resp(200, {"bilhete": "b", "url": "https://d"}),
+            _Resp(403, {"erro": "Peça a um administrador"})]))

@@ -1054,6 +1054,24 @@ def sso_dominioia(sessao_token: Optional[str] = Cookie(None)):
     return RedirectResponse(f"https://{dominio}/sso?t={_bilhete_sso(dados, segredo)}", status_code=302)
 
 
+@app.post("/api/sso/dominioia/bilhete")
+def sso_dominioia_bilhete(authorization: Optional[str] = Header(None)):
+    """Bilhete de login único para o Agente Domínio IA (programa Windows): o
+    programa entra com usuário e senha do Hub (/api/login), pede o bilhete
+    aqui e troca no Domínio IA (/api/agente/entrar) pelo token do agente. O
+    Domínio IA confere o papel da pessoa (operador/aprovador entram, só admin
+    cria agente novo)."""
+    dominio = os.environ.get("DOMINIO_DOMINIOIA", "")
+    segredo = os.environ.get("DOMINIOIA_SSO_SECRET", "")
+    if not dominio or not segredo:
+        raise HTTPException(status_code=503, detail="Acesso ao Domínio IA ainda não configurado no servidor.")
+    dados = _usuario_autenticado(authorization)
+    if not _app_permitido(dados, "dominioia"):
+        raise HTTPException(status_code=403, detail="Seu usuário não tem acesso ao Domínio IA.")
+    auth.registrar_acesso(dados["usuario"], dados.get("escritorio_id"), "Domínio IA (agente)")
+    return {"bilhete": _bilhete_sso(dados, segredo), "url": f"https://{dominio}"}
+
+
 # ---------------------------------------------------------------------------
 # Login unico no Sistema de Atendimento (atendimento.redeg7.com, pasta atendimento/)
 # ---------------------------------------------------------------------------
