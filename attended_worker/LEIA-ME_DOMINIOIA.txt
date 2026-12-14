@@ -38,6 +38,8 @@ Regras
 - O agente fica preso ao usuário Windows (MÁQUINA\usuário) em que foi criado.
 - Um agente por sessão do Windows e uma tarefa por vez.
 - Os arquivos só saem da pasta da tarefa (C:\DominioIA\tarefa-N).
+- Arquivo de apoio anexado na tarefa (planilha, PDF, XML...) é baixado para
+  a pasta da tarefa antes do primeiro passo (versão 1.2 em diante).
 - Nenhum passo que transmite, gera guia ou altera dados no Domínio é
   executado sem a aprovação de quem tem dominio_ia.aprovar.
 - Não use a sessão enquanto o agente trabalha. Para parar: botão Parar (a

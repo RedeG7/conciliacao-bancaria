@@ -115,6 +115,34 @@ def test_laco_executa_aguarda_e_termina(tmp_path):
     assert cliente.enviados[2][1] == []  # depois de aguardar não reenvia resultados
 
 
+def test_arquivos_de_apoio_vao_para_a_pasta_da_tarefa(tmp_path):
+    cliente = ClienteFalso([{"acao": "fim", "status": "concluida", "mensagem": "ok"}])
+    baixados = []
+
+    def baixar(tid, aid):
+        baixados.append((tid, aid))
+        return b"codigo;nome\n101;Alfa\n"
+
+    cliente.baixar_arquivo = baixar
+    t = {**tarefa(tmp_path), "arquivos": [{"id": 5, "nome": "..\\..\\lista:1.csv"}]}
+    assert ag.executar_tarefa(ctx_de(tmp_path, cliente), t) == "concluida"
+    assert baixados == [(7, 5)]
+    arquivos = list((tmp_path / "tarefa-7").iterdir())
+    assert [a.name for a in arquivos] == ["lista_1.csv"]  # sem subir de pasta nem ":" do Windows
+    assert arquivos[0].read_bytes() == b"codigo;nome\n101;Alfa\n"
+    assert ag.nome_seguro("") == "arquivo"
+    assert ag.nome_seguro("a/b/c.pdf") == "c.pdf"
+
+
+def test_cliente_baixa_arquivo_cru():
+    class S:
+        def request(self, metodo, url, headers=None, timeout=None, **kw):
+            assert metodo == "GET" and url.endswith("/api/agente/tarefas/7/arquivos/5")
+            assert headers["Authorization"] == "Bearer tk"
+            return _Resp(200, None, content=b"%PDF")
+    assert api.Cliente("tk", "svc", "https://x", sessao=S()).baixar_arquivo(7, 5) == b"%PDF"
+
+
 def test_laco_repete_so_falha_de_rede(tmp_path):
     cliente = ClienteFalso([api.ErroApi("sem rede"), {"acao": "fim", "status": "erro"}])
     assert ag.executar_tarefa(ctx_de(tmp_path, cliente), tarefa(tmp_path)) == "erro"
@@ -150,8 +178,8 @@ def test_atualizacao_ao_abrir(tmp_path):
 
 
 class _Resp:
-    def __init__(self, status, dados):
-        self.status_code, self._d = status, dados
+    def __init__(self, status, dados, content=b""):
+        self.status_code, self._d, self.content = status, dados, content
 
     def json(self):
         return self._d

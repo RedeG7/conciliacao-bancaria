@@ -171,6 +171,24 @@ def ler_arquivo(pasta: Path, nome: str) -> tuple[Optional[bytes], str]:
     return caminho.read_bytes(), ""
 
 
+def nome_seguro(nome: str) -> str:
+    """Nome de arquivo vindo do servidor, sem pasta nem caractere proibido no Windows."""
+    nome = Path(str(nome).replace("\\", "/")).name
+    nome = "".join("_" if ch in '<>:"/\\|?*' or ord(ch) < 32 else ch for ch in nome).strip(" .")
+    return nome[:120] or "arquivo"
+
+
+def baixar_arquivos(ctx: Contexto, pasta: Path, tarefa: dict) -> None:
+    """Coloca na pasta da tarefa os arquivos de apoio que vieram com ela."""
+    for a in tarefa.get("arquivos") or []:
+        dados = ctx.cliente.baixar_arquivo(int(tarefa["id"]), int(a["id"]))
+        if len(dados) > LIMITE_ARQUIVO:
+            raise ValueError("Arquivo de apoio maior que 30 MB")
+        destino = pasta / nome_seguro(a.get("nome", ""))
+        destino.write_bytes(dados)
+        ctx.log(f"  arquivo de apoio: {destino.name}")
+
+
 def executar_chamadas(ctx: Contexto, pasta: Path, chamadas: list) -> list:
     """Executa em ordem o que o servidor mandou. Depois de uma ação de tela
     que falha, as seguintes do mesmo passo não são executadas."""
@@ -227,6 +245,7 @@ def executar_tarefa(ctx: Contexto, tarefa: dict) -> str:
     ("parado" se o operador fechou o agente no meio)."""
     tid = int(tarefa["id"])
     pasta = pasta_da_tarefa(ctx, tarefa)
+    baixar_arquivos(ctx, pasta, tarefa)
     resultados: list = []
     avisou_espera = False
     passos = 0

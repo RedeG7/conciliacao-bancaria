@@ -80,6 +80,19 @@ class Cliente:
                            timeout=TIMEOUT_PASSO_S)
 
 
+    def baixar_arquivo(self, tarefa_id: int, arquivo_id: int) -> bytes:
+        """Arquivo de apoio da tarefa (só sai para o agente que está com ela)."""
+        cab = {"Authorization": f"Bearer {self.token}", "X-Usuario-Windows": self.usuario_windows}
+        url = f"{self.base_url}/api/agente/tarefas/{int(tarefa_id)}/arquivos/{int(arquivo_id)}"
+        try:
+            r = self._sessao.request("GET", url, headers=cab, timeout=TIMEOUT_S * 4)
+        except requests.RequestException as exc:
+            raise ErroApi(f"Sem conexão com o Domínio IA ({type(exc).__name__}).") from exc
+        if r.status_code >= 400:
+            raise ErroApi(_json(r).get("erro") or f"O Domínio IA respondeu {r.status_code}.", r.status_code)
+        return r.content
+
+
 def _json(r) -> dict:
     try:
         return r.json()
