@@ -16,10 +16,17 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # historico completo: versao automatica dos agentes
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
+      # versao automatica: VERSION* + numero de commits em attended_worker/ -
+      # qualquer mudanca nos agentes faz o .exe se atualizar ao abrir
+      - name: Carimbar versoes dos agentes
+        run: python attended_worker/carimbar_versoes.py
 
       - name: Montar RPA Fiscal Sefaz GO.exe
         shell: pwsh
@@ -71,6 +78,12 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # o Hub informa em /api/attended-*/versao o mesmo numero que foi para os .exe
+      - name: Carimbar versoes dos agentes
+        run: python3 attended_worker/carimbar_versoes.py
 
       - uses: actions/download-artifact@v4
         continue-on-error: true

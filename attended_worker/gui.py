@@ -487,7 +487,9 @@ class App(tk.Tk):
         except Exception:
             return  # sem internet/servidor fora do ar - nunca trava o uso normal por causa disso
         if _versao_maior(versao_nova, VERSAO_ATUAL):
-            self.after(0, self._perguntar_atualizar, versao_nova)
+            # atualiza sozinho ao abrir (sem perguntar): toda mudança nos
+            # agentes chega aos PCs - ver attended_worker/carimbar_versoes.py
+            self.after(0, self._baixar_e_atualizar, versao_nova)
 
     def _perguntar_atualizar(self, versao_nova: str) -> None:
         se_atualiza = messagebox.askyesno(

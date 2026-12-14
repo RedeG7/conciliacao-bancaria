@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """Cliente HTTP da API do Domínio IA para o agente Windows
 (dominioia_agente.py). O agente se identifica com o token próprio criado em
-Domínio IA > Execução > Agentes e informa, em toda chamada, o usuário Windows
+Domínio IA (recebido no login com usuário e senha do Hub, ver entrar()) e informa, em toda chamada, o usuário Windows
 em que está rodando: o servidor recusa fora do usuário de serviço cadastrado.
 
 O agente não fala com a Anthropic: a conversa com o Claude fica no servidor
@@ -26,6 +26,7 @@ from requests.adapters import HTTPAdapter  # noqa: E402
 from urllib3.util.retry import Retry  # noqa: E402
 
 BASE_URL = "https://dominioia.redeg7.com"
+HUB_URL = "https://hub.redeg7.com"
 TIMEOUT_S = 30
 # um passo inclui a chamada ao Claude no servidor (pode levar minutos)
 TIMEOUT_PASSO_S = 300
@@ -77,3 +78,50 @@ class Cliente:
     def passo(self, tarefa_id: int, resultados: list) -> dict:
         return self._pedir("POST", f"/api/agente/tarefas/{int(tarefa_id)}/passo", {"resultados": resultados},
                            timeout=TIMEOUT_PASSO_S)
+
+
+def _json(r) -> dict:
+    try:
+        return r.json()
+    except ValueError:
+        return {}
+
+
+def entrar(usuario: str, senha: str, usuario_windows: str, maquina: str, hub_url: Optional[str] = None,
+           sessao=None) -> dict:
+    """Login do programa com usuário e senha do Hub:
+    1. /api/login no Hub (a mesma senha do Hub; não fica guardada no servidor do Domínio IA);
+    2. o Hub devolve um bilhete de login único (vale 60 s, uma vez);
+    3. o Domínio IA troca o bilhete pelo token do agente deste usuário Windows.
+    Devolve {token, agente, novo, escritorio, usuario, url}."""
+    s = sessao or _sessao
+    hub = (hub_url or HUB_URL).rstrip("/")
+    if hub.endswith("/api"):
+        hub = hub[:-4]
+    try:
+        r = s.post(f"{hub}/api/login", json={"usuario": usuario, "senha": senha}, timeout=TIMEOUT_S)
+    except requests.RequestException as exc:
+        raise ErroApi(f"Sem conexão com o Hub ({type(exc).__name__}). Confira a internet e o endereço.") from exc
+    if r.status_code == 401:
+        raise ErroApi("Usuário ou senha inválidos.", 401)
+    if r.status_code >= 400:
+        raise ErroApi(str(_json(r).get("detail") or f"O Hub respondeu {r.status_code}."), r.status_code)
+    sessao_hub = _json(r).get("token", "")
+    try:
+        r = s.post(f"{hub}/api/sso/dominioia/bilhete", headers={"Authorization": f"Bearer {sessao_hub}"},
+                   timeout=TIMEOUT_S)
+    except requests.RequestException as exc:
+        raise ErroApi(f"Sem conexão com o Hub ({type(exc).__name__}).") from exc
+    if r.status_code >= 400:
+        raise ErroApi(str(_json(r).get("detail") or f"O Hub respondeu {r.status_code}."), r.status_code)
+    dados = _json(r)
+    url = str(dados.get("url") or BASE_URL).rstrip("/")
+    try:
+        r = s.post(f"{url}/api/agente/entrar", json={"bilhete": dados.get("bilhete", ""), "maquina": maquina},
+                   headers={"X-Usuario-Windows": usuario_windows}, timeout=TIMEOUT_S)
+    except requests.RequestException as exc:
+        raise ErroApi(f"Sem conexão com o Domínio IA ({type(exc).__name__}).") from exc
+    resp = _json(r)
+    if r.status_code >= 400:
+        raise ErroApi(str(resp.get("erro") or f"O Domínio IA respondeu {r.status_code}."), r.status_code)
+    return {**resp, "url": url}

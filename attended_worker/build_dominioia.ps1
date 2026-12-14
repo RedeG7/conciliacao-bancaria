@@ -5,13 +5,15 @@
 # Uso, a partir da RAIZ do repositorio, com o venv de attended_worker:
 #   powershell -File attended_worker\build_dominioia.ps1
 #
-# LEMBRETE: mudou dominioia_agente.py/dominioia_api.py/tela.py/gui_dominioia.py
-# de forma que o agente deve receber -> sobe attended_worker\VERSION_DOMINIOIA.
+# Versao: no deploy, carimbar_versoes.py acrescenta ao VERSION_DOMINIOIA o
+# numero de commits em attended_worker/ - qualquer mudanca vira versao nova e
+# o agente se atualiza ao abrir. Subir o "1.1" a mao so para mudanca grande.
 
 param([string]$Python = "$PSScriptRoot\.venv\Scripts\python.exe")
 
 $versaoPath = Join-Path $PSScriptRoot "VERSION_DOMINIOIA"
-$iconePath = Join-Path $PSScriptRoot "icon.ico"
+$iconePath = Join-Path $PSScriptRoot "icon_hub.ico"
+$logoPath = Join-Path $PSScriptRoot "icon_hub.png"
 
 Remove-Item -Force (Join-Path $PSScriptRoot "dist\dominioia_agente.exe") -ErrorAction SilentlyContinue
 
@@ -24,6 +26,8 @@ Remove-Item -Force (Join-Path $PSScriptRoot "dist\dominioia_agente.exe") -ErrorA
     --specpath "$PSScriptRoot" `
     --paths "$PSScriptRoot" `
     --add-data "$versaoPath;." `
+    --add-data "$iconePath;." `
+    --add-data "$logoPath;." `
     --hidden-import truststore `
     --hidden-import PIL.ImageGrab `
     --hidden-import tela `
