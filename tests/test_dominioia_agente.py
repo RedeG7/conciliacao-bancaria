@@ -29,11 +29,15 @@ class ClienteFalso:
     def __init__(self, respostas, tarefa=None):
         self.respostas = list(respostas)
         self.enviados: list = []
+        self.falhas: list = []
         self.tarefa = tarefa
 
     def proxima(self):
         t, self.tarefa = self.tarefa, None
         return t
+
+    def falha(self, tid, motivo):
+        self.falhas.append((tid, motivo))
 
     def passo(self, tid, resultados):
         self.enviados.append((tid, resultados))
@@ -239,3 +243,34 @@ def test_versao_automatica_dos_agentes(tmp_path):
     # o agente instalado (1.1.57) vê a 1.1.58 como maior; a 1.1 antiga também
     partes = lambda v: [int(p) for p in v.split(".")]  # noqa: E731
     assert partes("1.1.58") > partes("1.1.57") > partes("1.1")
+
+
+def test_erro_do_programa_avisa_o_servidor(tmp_path):
+    cliente = ClienteFalso([ValueError("caminho estranho")], tarefa=tarefa(tmp_path, 3))
+    assert ag.rodar_uma(ctx_de(tmp_path, cliente)) == "erro_agente"
+    assert cliente.falhas == [(3, "ValueError: caminho estranho")]
+
+    class SemAviso(ClienteFalso):
+        def falha(self, tid, motivo):
+            raise api.ErroApi("sem rede")
+    cliente = SemAviso([KeyError("x")], tarefa=tarefa(tmp_path, 4))
+    assert ag.rodar_uma(ctx_de(tmp_path, cliente)) == "erro_agente"
+
+
+def test_cliente_avisa_falha():
+    pedidos = []
+
+    class S:
+        def request(self, metodo, url, json=None, headers=None, timeout=None):
+            pedidos.append((metodo, url, json))
+            return _Resp(200, {"ok": True})
+    c = api.Cliente("tk", "u", "https://x", sessao=S())
+    assert c.falha(9, "erro " * 200) == {"ok": True}
+    metodo, url, corpo = pedidos[0]
+    assert metodo == "POST" and url.endswith("/api/agente/tarefas/9/falha") and len(corpo["motivo"]) == 300
+
+
+def test_502_repete_o_passo(tmp_path):
+    cliente = ClienteFalso([api.ErroApi("502", 502), api.ErroApi("503", 503), {"acao": "fim", "status": "concluida"}])
+    assert ag.executar_tarefa(ctx_de(tmp_path, cliente), tarefa(tmp_path)) == "concluida"
+    assert len(cliente.enviados) == 3 and cliente.enviados[0] == cliente.enviados[1]
