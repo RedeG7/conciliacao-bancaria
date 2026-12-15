@@ -73,3 +73,14 @@ Atualização
 -----------
 Ao abrir, o agente compara a versão com o Hub (VERSION_DOMINIOIA) e se
 atualiza sozinho. O .exe é montado no deploy (build_dominioia.ps1).
+
+Passo a passo sem o Claude (1.8)
+--------------------------------
+Nas tarefas de "Passo a passo", o agente recebe a lista de passos do Domínio IA
+e executa sozinho, sem consultar o Claude a cada tela: acha menus, botões e
+campos pelo nome (acessibilidade do Windows) e usa o teclado. No Andamento
+aparece "passo 3/10: ...". Ao servidor vão só os marcos (passo feito, pedido de
+aprovação, arquivo, fim). Se um passo não dá certo, o agente manda o print e o
+motivo: a tarefa para ("Parar e avisar") ou o Claude assume dali em diante
+("O Claude resolve"), conforme o passo a passo. "Trocar empresa" usa F8; se no
+seu Domínio for outro caminho, escreva os passos (Menu, Preencher, Clicar).

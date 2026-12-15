@@ -75,9 +75,11 @@ class Cliente:
     def situacao(self, tarefa_id: int) -> dict:
         return self._pedir("GET", f"/api/agente/tarefas/{int(tarefa_id)}/situacao")
 
-    def passo(self, tarefa_id: int, resultados: list) -> dict:
-        return self._pedir("POST", f"/api/agente/tarefas/{int(tarefa_id)}/passo", {"resultados": resultados},
-                           timeout=TIMEOUT_PASSO_S)
+    def passo(self, tarefa_id: int, resultados: list, roteiro: Optional[dict] = None) -> dict:
+        corpo: dict = {"resultados": resultados}
+        if roteiro is not None:  # passo a passo executado pelo próprio agente (1.8+)
+            corpo["roteiro"] = {k: v for k, v in roteiro.items() if v is not None}
+        return self._pedir("POST", f"/api/agente/tarefas/{int(tarefa_id)}/passo", corpo, timeout=TIMEOUT_PASSO_S)
 
 
     def falha(self, tarefa_id: int, motivo: str) -> dict:

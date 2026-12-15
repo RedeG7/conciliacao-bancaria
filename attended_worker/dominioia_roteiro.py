@@ -1,0 +1,430 @@
+# -*- coding: utf-8 -*-
+"""Executor do passo a passo do Domínio IA (agente 1.8+), sem o Claude.
+
+O servidor manda a lista de passos já com as variáveis trocadas (código da
+empresa, competência, pasta da tarefa). O agente executa um por um direto no
+Windows, como o RPA NF GO: acha menus, botões e campos pelo nome (pywinauto) e
+usa o teclado. Ao servidor vão só os marcos: passo feito, pedido de
+aprovação, arquivo para enviar, "travou" (com print) e "fim".
+
+Se um passo não dá certo (campo não encontrado, janela que não abriu), o
+agente avisa "travou" com o print: o servidor para a tarefa ou, se o passo a
+passo diz "o Claude resolve", o Claude assume dali em diante no modo de prints.
+
+Duas partes:
+- rodar_roteiro(): a ordem dos passos e a conversa com o servidor (testada
+  fora do Windows, com um executor falso);
+- DominioWindows: o que cada tipo de passo faz na tela (só no Windows).
+"""
+
+from __future__ import annotations
+
+import base64
+import re
+import time
+import unicodedata
+from pathlib import Path
+from typing import Callable, Optional
+
+ESPERA_APROVACAO_S = 10
+TEMPO_ACHAR_S = 8          # procura um menu, botão ou campo por até isso
+TEMPO_CONFERIR_S = 5
+TEMPO_ESPERAR_MAX_S = 60
+TEMPO_SALVAR_S = 45        # o Domínio pode demorar para gerar o PDF
+RITMO_S = 0.8              # depois de cada passo, para o Domínio desenhar a tela
+TITULO_DOMINIO = re.compile(r"dom[ií]nio", re.IGNORECASE)
+NOMES_MODULO = {
+    "folha": ("folha",),
+    "fiscal": ("escrita fiscal", "fiscal"),
+    "contabil": ("contabilidade", "contabil"),
+}
+
+
+class Travou(Exception):
+    """O passo não deu certo; a mensagem vai para a tela da tarefa."""
+
+
+def normal(s: str) -> str:
+    s = unicodedata.normalize("NFD", str(s or ""))
+    s = "".join(c for c in s if unicodedata.category(c) != "Mn")
+    s = s.replace("&", "")
+    return re.sub(r"\s+", " ", s).strip().rstrip(":").strip().lower()
+
+
+# ---------------------------------------------------------------------------
+# ordem dos passos e conversa com o servidor
+# ---------------------------------------------------------------------------
+
+def _b64(dados: Optional[bytes]) -> Optional[str]:
+    return base64.b64encode(dados).decode() if dados else None
+
+
+def rodar_roteiro(ctx, pasta: Path, resposta: dict, enviar: Callable[[dict], dict],
+                  executor, ler_arquivo: Callable, espera_arquivo_s: float = 10) -> dict:
+    """Executa os passos a partir de resposta["de"]. Devolve a próxima resposta do
+    servidor que o laço normal trata (fim, ou "executar" quando o Claude assume),
+    ou {"acao": "parado"} se o operador parou o agente."""
+    passos = list(resposta.get("passos") or [])
+    total = len(passos)
+    i = int(resposta.get("de") or 0)
+
+    def foto() -> Optional[str]:
+        try:
+            return _b64(executor.print())
+        except Exception:
+            return None
+
+    while i < total:
+        if ctx.parar.is_set():
+            return {"acao": "parado"}
+        p = passos[i]
+        ctx.log(f"  passo {p.get('numero', i + 1)}/{total}: {str(p.get('texto', ''))[:120]}")
+        tipo = p.get("tipo")
+        if tipo == "aprovar":
+            r = enviar({"evento": "aprovar", "passo": i, "imagem": foto()})
+            avisou = False
+            while r.get("acao") == "aguardar":
+                if not avisou:
+                    ctx.log(f"  {str(r.get('motivo') or 'aguardando aprovação')[:200]}")
+                    avisou = True
+                ctx.dormir(ESPERA_APROVACAO_S)
+                if ctx.parar.is_set():
+                    return {"acao": "parado"}
+                r = enviar({"evento": "aprovar", "passo": i})
+        elif tipo == "enviar":
+            nome = str(p.get("valor") or "")
+            dados, erro = ler_arquivo(pasta, nome)
+            espera = 0.0
+            while dados is None and espera < espera_arquivo_s:
+                ctx.dormir(1)
+                espera += 1
+                dados, erro = ler_arquivo(pasta, nome)
+            if dados is None:
+                r = enviar({"evento": "travou", "passo": i, "motivo": erro or f"{nome} não está na pasta da tarefa", "imagem": foto()})
+            else:
+                r = enviar({"evento": "arquivo", "passo": i, "arquivo": _b64(dados)})
+                ctx.log(f"  enviado: {nome}")
+        else:
+            try:
+                executor.executar(p)
+            except Exception as exc:  # Travou, controle que sumiu, FailSafe do pyautogui...
+                motivo = str(exc) if isinstance(exc, Travou) else f"{type(exc).__name__}: {exc}"
+                ctx.log(f"  travou: {motivo[:200]}")
+                return enviar({"evento": "travou", "passo": i, "motivo": motivo[:500], "imagem": foto()})
+            r = enviar({"evento": "andamento", "passo": i})
+        if r.get("acao") != "continuar":
+            return r
+        i = int(r.get("de", i + 1))
+    return enviar({"evento": "fim", "passo": total - 1, "imagem": foto()})
+
+
+# ---------------------------------------------------------------------------
+# o que cada passo faz no Windows
+# ---------------------------------------------------------------------------
+
+def _seguro(fn, padrao=None):
+    try:
+        return fn()
+    except Exception:
+        return padrao
+
+
+class DominioWindows:
+    """Passos na tela do Domínio com pywinauto (UIA e win32) e o teclado."""
+
+    def __init__(self, tela, dormir: Callable[[float], None] = time.sleep, ritmo: float = RITMO_S):
+        import ctypes
+
+        import pyautogui
+        from pywinauto import Desktop
+
+        self._tela = tela
+        self._gui = pyautogui
+        self._uia = Desktop(backend="uia")
+        self._w32 = Desktop(backend="win32")
+        self._user32 = ctypes.windll.user32
+        self._dormir = dormir
+        self._ritmo = ritmo
+
+    # -- utilidades --------------------------------------------------------
+    def print(self) -> bytes:
+        return self._tela.screenshot_png()
+
+    def _teclas(self, *combo: str) -> None:
+        from tela import teclas
+        self._gui.hotkey(*teclas("+".join(combo)))
+        self._dormir(0.15)
+
+    def _digitar(self, texto: str) -> None:
+        self._tela._digitar(texto)  # acentos e ç pelo send_keys do pywinauto
+
+    def _janela_ativa(self):
+        h = self._user32.GetForegroundWindow()
+        return self._uia.window(handle=h) if h else None
+
+    def _principal(self):
+        for w in _seguro(lambda: self._uia.windows(), []) or []:
+            titulo = _seguro(lambda: w.window_text(), "") or ""
+            if TITULO_DOMINIO.search(titulo) and _seguro(lambda: w.is_visible(), False):
+                return w
+        raise Travou("Não achei a janela do Domínio aberta nesta sessão.")
+
+    def _janelas(self) -> list:
+        saida = []
+        ativa = _seguro(self._janela_ativa)
+        if ativa is not None:
+            saida.append(ativa)
+        p = _seguro(self._principal)
+        if p is not None and (ativa is None or _seguro(lambda: p.handle) != _seguro(lambda: ativa.handle)):
+            saida.append(p)
+        return saida
+
+    def _achar(self, nome: str, tipos: tuple, tempo: float = TEMPO_ACHAR_S, contem: bool = True):
+        alvo = normal(nome)
+        fim = time.monotonic() + tempo
+        while True:
+            parecido = None
+            for janela in self._janelas():
+                for el in _seguro(lambda: janela.descendants(), []) or []:
+                    info = el.element_info
+                    if tipos and _seguro(lambda: info.control_type) not in tipos:
+                        continue
+                    n = normal(_seguro(lambda: info.name, "") or "")
+                    if not n:
+                        continue
+                    if n == alvo:
+                        return el
+                    if contem and parecido is None and alvo in n:
+                        parecido = el
+            if parecido is not None:
+                return parecido
+            if time.monotonic() >= fim:
+                return None
+            self._dormir(0.5)
+
+    def _textos_na_tela(self) -> str:
+        partes = []
+        for janela in self._janelas():
+            partes.append(_seguro(lambda: janela.window_text(), "") or "")
+            for el in _seguro(lambda: janela.descendants(), []) or []:
+                partes.append(_seguro(lambda: el.element_info.name, "") or "")
+        return normal(" | ".join(partes))
+
+    def _campo_do_rotulo(self, rotulo: str, tipos: tuple):
+        """Campo pelo nome; se não tiver nome, o mais perto à direita (ou embaixo) do rótulo."""
+        el = self._achar(rotulo, tipos, tempo=2, contem=False)
+        if el is not None:
+            return el
+        texto = self._achar(rotulo, ("Text",), tempo=TEMPO_ACHAR_S)
+        if texto is None:
+            return None
+        r = texto.rectangle()
+        meio = (r.top + r.bottom) / 2
+        melhor, dist = None, None
+        for janela in self._janelas():
+            for c in _seguro(lambda: janela.descendants(), []) or []:
+                if _seguro(lambda: c.element_info.control_type) not in tipos:
+                    continue
+                cr = _seguro(lambda: c.rectangle())
+                if cr is None or cr.right <= cr.left:
+                    continue
+                cmeio = (cr.top + cr.bottom) / 2
+                if abs(cmeio - meio) <= max(12, (r.bottom - r.top)) and cr.left >= r.right - 8:
+                    d = cr.left - r.right
+                elif cr.top >= r.bottom - 4 and abs(cr.left - r.left) < 60:
+                    d = 1000 + (cr.top - r.bottom)
+                else:
+                    continue
+                if dist is None or d < dist:
+                    melhor, dist = c, d
+        return melhor
+
+    def _limpar_e_digitar(self, el, valor: str) -> None:
+        el.click_input()
+        self._dormir(0.2)
+        self._teclas("end")
+        self._teclas("shift", "home")
+        self._teclas("delete")
+        self._digitar(valor)
+
+    # -- os passos -----------------------------------------------------------
+    def executar(self, p: dict) -> None:
+        fn = getattr(self, f"_p_{p.get('tipo')}", None)
+        if fn is None:
+            raise Travou(f"Tipo de passo desconhecido: {p.get('tipo')}")
+        fn(p)
+        self._dormir(self._ritmo)
+
+    def _p_modulo(self, p: dict) -> None:
+        titulo = normal(self._principal().window_text())
+        nomes = NOMES_MODULO.get(p.get("valor"), ())
+        if not any(n in titulo for n in nomes):
+            raise Travou(f"O Domínio aberto não é o módulo pedido ({p.get('valor')}): o título da janela é \"{self._principal().window_text()[:80]}\".")
+
+    def _p_empresa(self, p: dict) -> None:
+        principal = self._principal()
+        principal.set_focus()
+        self._teclas("f8")  # troca de empresas
+        self._dormir(1.5)
+        ativa = self._janela_ativa()
+        if ativa is None or _seguro(lambda: ativa.handle) == _seguro(lambda: principal.handle):
+            raise Travou("A janela de troca de empresa não abriu com F8. Escreva no passo a passo o caminho (Menu, Preencher, Clicar).")
+        self._digitar(str(p.get("valor") or ""))
+        self._teclas("enter")
+        self._dormir(2)
+
+    def _p_menu(self, p: dict) -> None:
+        caminho = [str(x) for x in p.get("caminho") or []]
+        principal = self._principal()
+        principal.set_focus()
+        try:
+            self._w32.window(handle=principal.handle).menu_select("->".join(caminho))
+            return
+        except Exception:
+            pass
+        for parte in caminho:  # menus pela acessibilidade, um nível por vez
+            item = self._achar(parte, ("MenuItem",), tempo=4)
+            if item is None:
+                self._teclas("esc")
+                self._teclas("esc")
+                raise Travou(f"Não achei o menu \"{parte}\" (caminho: {' > '.join(caminho)}).")
+            item.click_input()
+            self._dormir(0.6)
+
+    def _p_clicar(self, p: dict) -> None:
+        nome = str(p.get("valor") or "")
+        el = self._achar(nome, ("Button", "MenuItem", "ListItem", "TabItem", "Hyperlink", "SplitButton", "TreeItem", "Text"))
+        if el is None:
+            raise Travou(f"Não achei \"{nome}\" na tela para clicar.")
+        el.click_input()
+
+    def _p_preencher(self, p: dict) -> None:
+        campo, valor = str(p.get("campo") or ""), str(p.get("valor") or "")
+        el = self._campo_do_rotulo(campo, ("Edit", "ComboBox", "Document"))
+        if el is None:
+            raise Travou(f"Não achei o campo \"{campo}\".")
+        self._limpar_e_digitar(el, valor)
+        self._teclas("tab")
+
+    def _p_selecionar(self, p: dict) -> None:
+        campo, valor = str(p.get("campo") or ""), str(p.get("valor") or "")
+        el = self._campo_do_rotulo(campo, ("ComboBox", "List", "Edit"))
+        if el is None:
+            raise Travou(f"Não achei a lista \"{campo}\".")
+        try:
+            el.select(valor)
+            return
+        except Exception:
+            pass
+        el.click_input()
+        self._dormir(0.3)
+        item = self._achar(valor, ("ListItem",), tempo=3)
+        if item is not None:
+            item.click_input()
+            return
+        self._digitar(valor)
+        self._teclas("enter")
+
+    def _marcar(self, p: dict, sim: bool) -> None:
+        nome = str(p.get("valor") or "")
+        el = self._achar(nome, ("CheckBox", "RadioButton"))
+        if el is None:
+            raise Travou(f"Não achei a opção \"{nome}\".")
+        estado = _seguro(lambda: el.get_toggle_state())
+        if estado is None:
+            estado = _seguro(lambda: 1 if el.is_selected() else 0)
+        if estado is None or bool(estado) != sim:
+            el.click_input()
+
+    def _p_marcar(self, p: dict) -> None:
+        self._marcar(p, True)
+
+    def _p_desmarcar(self, p: dict) -> None:
+        self._marcar(p, False)
+
+    def _p_tecla(self, p: dict) -> None:
+        self._teclas(str(p.get("valor") or ""))
+
+    def _p_esperar(self, p: dict) -> None:
+        v = str(p.get("valor") or "").strip()
+        if v.isdigit():
+            self._dormir(min(int(v), TEMPO_ESPERAR_MAX_S))
+            return
+        fim = time.monotonic() + TEMPO_ESPERAR_MAX_S
+        while normal(v) not in self._textos_na_tela():
+            if time.monotonic() >= fim:
+                raise Travou(f"Esperei {TEMPO_ESPERAR_MAX_S} s e \"{v}\" não apareceu na tela.")
+            self._dormir(1)
+
+    def _p_conferir(self, p: dict) -> None:
+        v = str(p.get("valor") or "")
+        fim = time.monotonic() + TEMPO_CONFERIR_S
+        while normal(v) not in self._textos_na_tela():
+            if time.monotonic() >= fim:
+                raise Travou(f"\"{v}\" não está na tela.")
+            self._dormir(0.5)
+
+    def _p_salvar(self, p: dict) -> None:
+        caminho = str(p.get("valor") or "")
+        destino = Path(caminho)
+        dialogo = None
+        fim = time.monotonic() + 15
+        while dialogo is None:
+            ativa = self._janela_ativa()
+            if ativa is not None and _seguro(lambda: ativa.class_name()) == "#32770":
+                dialogo = ativa
+                break
+            if time.monotonic() >= fim:
+                raise Travou("A janela \"Salvar como\" não abriu.")
+            self._dormir(0.5)
+        nome = None
+        for el in _seguro(lambda: dialogo.descendants(control_type="Edit"), []) or []:
+            if _seguro(lambda: el.element_info.automation_id) == "1001":
+                nome = el
+                break
+        if nome is None:
+            edits = _seguro(lambda: dialogo.descendants(control_type="Edit"), []) or []
+            nome = edits[0] if edits else None
+        if nome is None:
+            raise Travou("Não achei o campo Nome na janela Salvar como.")
+        ok = False
+        if _seguro(lambda: nome.set_edit_text(caminho) or True, False):
+            ok = normal(_seguro(lambda: nome.get_value(), "") or _seguro(lambda: nome.window_text(), "")) == normal(caminho)
+        if not ok:  # campo que não aceita texto direto: limpa pelo teclado (ctrl+a não funciona nele)
+            self._limpar_e_digitar(nome, caminho)
+        self._teclas("enter")
+        self._dormir(1)
+        # "deseja substituir?": o arquivo é da pasta da tarefa, pode substituir
+        ativa = self._janela_ativa()
+        if ativa is not None and _seguro(lambda: ativa.handle) != _seguro(lambda: dialogo.handle) and _seguro(lambda: ativa.class_name()) == "#32770":
+            sim = self._achar("Sim", ("Button",), tempo=1, contem=False) or self._achar("Yes", ("Button",), tempo=1, contem=False)
+            if sim is not None:
+                sim.click_input()
+        fim = time.monotonic() + TEMPO_SALVAR_S
+        tamanho = -1
+        while True:
+            atual = destino.stat().st_size if destino.is_file() else -1
+            if atual > 0 and atual == tamanho:
+                return
+            tamanho = atual
+            if time.monotonic() >= fim:
+                raise Travou(f"O arquivo {destino.name} não apareceu na pasta da tarefa.")
+            self._dormir(1)
+
+    def _p_fechar(self, p: dict) -> None:
+        principal = self._principal()
+        for _ in range(25):
+            ativa = self._janela_ativa()
+            if ativa is not None and _seguro(lambda: ativa.handle) != _seguro(lambda: principal.handle):
+                self._teclas("esc")  # diálogo ou tela por cima da principal
+                self._dormir(0.6)
+                continue
+            # telas internas (MDI) da janela principal
+            mdi = _seguro(lambda: self._w32.window(handle=principal.handle).child_window(class_name="MDIClient").wrapper_object())
+            filhas = [f for f in (_seguro(lambda: mdi.children(), []) or []) if _seguro(lambda: f.is_visible(), False)] if mdi else []
+            if not filhas:
+                return
+            principal.set_focus()
+            self._teclas("ctrl", "f4")
+            self._dormir(0.6)
+        raise Travou("Não consegui fechar todas as telas do Domínio.")

@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 import dominioia_api as api
+import dominioia_roteiro as roteiro
 
 INTERVALO_S = 15            # fila vazia: pergunta de novo depois disso
 ESPERA_APROVACAO_S = 10     # aguardando aprovação: pergunta de novo depois disso
@@ -185,6 +186,8 @@ class Contexto:
     log: Callable[[str], None] = print
     dormir: Callable[[float], None] = time.sleep
     area_transferencia: Callable[[], str] = ler_area_de_transferencia
+    # passo a passo sem o Claude: quem executa os passos na tela (None = o do Windows)
+    executor_roteiro: Any = None
 
 
 def pasta_da_tarefa(ctx: Contexto, tarefa: dict) -> Path:
@@ -271,10 +274,12 @@ def executar_chamadas(ctx: Contexto, pasta: Path, chamadas: list) -> list:
     return resultados
 
 
-def _passo(ctx: Contexto, tarefa_id: int, resultados: list) -> dict:
+def _passo(ctx: Contexto, tarefa_id: int, resultados: list, marco: Optional[dict] = None) -> dict:
     """Pede o próximo passo; repete só falha de rede (o servidor pode demorar no Claude)."""
     for tentativa in range(1, TENTATIVAS_REDE + 1):
         try:
+            if marco is not None:
+                return ctx.cliente.passo(tarefa_id, resultados, marco)
             return ctx.cliente.passo(tarefa_id, resultados)
         except api.ErroApi as exc:
             # sem rede ou servidor fora do ar por um instante (502/503/504, ex.: atualização):
@@ -296,13 +301,29 @@ def executar_tarefa(ctx: Contexto, tarefa: dict) -> str:
     resultados: list = []
     avisou_espera = False
     passos = 0
+    pendente: Optional[dict] = None
     while True:
         if ctx.parar.is_set():
             # o servidor dá a tentativa como perdida quando o prazo vencer
             ctx.log(f"Tarefa nº {tid}: interrompida pelo operador")
             return "parado"
-        r = _passo(ctx, tid, resultados)
+        r = pendente if pendente is not None else _passo(ctx, tid, resultados)
+        pendente = None
         acao = r.get("acao")
+        if acao == "roteiro":
+            # passo a passo: o próprio agente executa, sem o Claude
+            ctx.log(f"Tarefa nº {tid}: executando o passo a passo sem o Claude ({len(r.get('passos') or [])} passos)")
+            if ctx.executor_roteiro is None:
+                ctx.executor_roteiro = roteiro.DominioWindows(ctx.tela, dormir=ctx.dormir)
+            pendente = roteiro.rodar_roteiro(
+                ctx, pasta, r, lambda m: _passo(ctx, tid, [], m), ctx.executor_roteiro, ler_arquivo)
+            resultados = []
+            if pendente.get("acao") == "parado":
+                ctx.log(f"Tarefa nº {tid}: interrompida pelo operador")
+                return "parado"
+            if pendente.get("acao") == "executar":
+                ctx.log(f"Tarefa nº {tid}: o Claude assumiu a partir do passo que travou")
+            continue
         if acao == "executar":
             avisou_espera = False
             passos += 1

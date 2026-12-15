@@ -33,6 +33,7 @@ Remove-Item -Force (Join-Path $PSScriptRoot "dist\dominioia_agente.exe") -ErrorA
     --hidden-import tela `
     --hidden-import dominioia_api `
     --hidden-import dominioia_inspecao `
+    --hidden-import dominioia_roteiro `
     --collect-all pywinauto `
     "$PSScriptRoot\gui_dominioia.py"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
