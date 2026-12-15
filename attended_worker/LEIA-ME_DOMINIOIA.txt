@@ -82,5 +82,6 @@ campos pelo nome (acessibilidade do Windows) e usa o teclado. No Andamento
 aparece "passo 3/10: ...". Ao servidor vão só os marcos (passo feito, pedido de
 aprovação, arquivo, fim). Se um passo não dá certo, o agente manda o print e o
 motivo: a tarefa para ("Parar e avisar") ou o Claude assume dali em diante
-("O Claude resolve"), conforme o passo a passo. "Trocar empresa" usa F8; se no
+("O Claude resolve"), conforme o passo a passo. "Trocar empresa" usa F8 (a janela "Troca de empresas" pode abrir dentro da
+principal; o agente 1.9 acha nos dois casos e clica em Acessar); se no
 seu Domínio for outro caminho, escreva os passos (Menu, Preencher, Clicar).
