@@ -40,6 +40,7 @@ const ICONES = {
   grupo: '<circle cx="9" cy="8" r="3"/><circle cx="17" cy="9" r="2.5"/><path d="M3 19a6 6 0 0 1 12 0M14.5 14.5A5 5 0 0 1 21 19"/>',
   contatoMais: '<circle cx="9" cy="8.5" r="3.5"/><path d="M3 19a6 6 0 0 1 12 0M18 8v6M15 11h6"/>',
   entrada: '<path d="M12 4v12m0 0-5-5m5 5 5-5M5 20h14"/>',
+  equipe: '<path d="M4 4h11a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H9l-4 3.5V14H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/><path d="M20 9a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-1v3l-3.6-3H12"/>',
   saida: '<path d="M7 17 17 7M9 7h8v8"/>',
 };
 const ic = (n, extra = '') => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" ${extra}>${ICONES[n] || ''}</svg>`;
@@ -62,7 +63,7 @@ async function api(caminho, opts = {}) {
   const r = await fetch(`/api${caminho}`, init);
   if (r.status === 401) { telaSemSessao(); throw new Error('Sessão expirada'); }
   const dados = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(dados.erro || `Erro ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(dados.erro || `Erro ${r.status}`), { dados });
   return dados;
 }
 
@@ -287,6 +288,7 @@ function montarLayout() {
   const u = E.eu.usuario;
   const itens = [
     ['atendimentos', 'chat', 'Atender'],
+    ['chat', 'equipe', 'Chat'],
     ...(pode('painel') ? [['painel', 'painel', 'Painel']] : []),
     ...(pode('contatos') ? [['contatos', 'contatos', 'Contatos']] : []),
     ...(pode('envio_lote') ? [['lotes', 'lote', 'Envio']] : []),
@@ -298,7 +300,7 @@ function montarLayout() {
   $('#app').innerHTML = `<div class="layout">
     <nav class="lateral" aria-label="Menu">
       <div class="marca" title="Atendimento">${ic('chat', 'width="22" height="22"')}</div>
-      ${itens.map(([r, i, t]) => `<a class="nav-item" href="#/${r}" data-rota="${r}">${ic(i)}<span>${t}</span>${r === 'atendimentos' ? '<span class="bolinha" id="bolinha-fila" hidden></span>' : ''}</a>`).join('')}
+      ${itens.map(([r, i, t]) => `<a class="nav-item" href="#/${r}" data-rota="${r}">${ic(i)}<span>${t}</span>${r === 'atendimentos' ? '<span class="bolinha" id="bolinha-fila" hidden></span>' : r === 'chat' ? '<span class="bolinha" id="bolinha-chat" hidden></span>' : ''}</a>`).join('')}
       <div class="espaco"></div>
       <button class="nav-item" data-acao="tema" title="Tema claro/escuro">${ic('lua')}<span>Tema</span></button>
       <button class="rodape-versao" data-acao="novidades" title="Novidades">v${h(E.eu.versao)}</button>
@@ -324,6 +326,7 @@ function montarLayout() {
   });
   document.addEventListener('click', aoClicarGlobal);
   atualizarBolinha();
+  carregarChat();
 }
 
 function aoClicarGlobal(e) {
@@ -357,12 +360,14 @@ function definirTitulo(t, sub = '') {
 }
 
 function rotear() {
+  guardarRascunhoChat();
   aplicarMarca(); // desfaz prévia de cor não salva
   const [rota = 'atendimentos', p1, p2] = location.hash.replace(/^#\/?/, '').split('/');
   $$('.nav-item[data-rota]').forEach((a) => a.classList.toggle('ativo', a.dataset.rota === rota));
   const c = $('#conteudo');
   c.className = 'conteudo';
   if (rota === 'atendimentos') return telaAtendimentos(p1 ? Number(p1) : null);
+  if (rota === 'chat') return telaChat(p1 ? Number(p1) : null);
   if (rota === 'painel' && pode('painel')) return telaPainel();
   if (rota === 'contatos' && pode('contatos')) return telaContatos();
   if (rota === 'lotes' && pode('envio_lote')) return telaLotes(p1 ? Number(p1) : null);
@@ -395,6 +400,10 @@ function conectarEventos() {
   ouvir('mensagem-alterada', aoApagarMensagem);
   ouvir('conexao', aoMudarConexao);
   ouvir('oculto', aoOcultarAtendimento);
+  ouvir('chat', aoChegarChat);
+  ouvir('chat-lido', aoLerChat);
+  ouvir('chat-apagada', aoApagarChat);
+  ouvir('puxado', aoPuxarem);
   fonte.onopen = () => {
     ultimoSinal = Date.now();
     if (jaAbriu) sincronizar(); // voltou depois de cair: busca o que perdeu
@@ -440,6 +449,17 @@ async function sincronizar() {
           }
         }
       }
+    }
+    await carregarChat();
+    if (rotaAtual() === 'chat' && E.chat.com != null) {
+      const com = E.chat.com;
+      const d = await api(`/chat/${com}`).catch(() => null);
+      const ult = E.chat.msgs[E.chat.msgs.length - 1]?.id || 0;
+      if (d && E.chat.com === com && ((d.mensagens[d.mensagens.length - 1]?.id || 0) > ult || d.lidoAte > E.chat.lidoAte)) {
+        Object.assign(E.chat, { msgs: d.mensagens, lidoAte: d.lidoAte, mais: d.mais });
+        desenharMsgsChat();
+      }
+      lerChat();
     }
     await atualizarBolinha();
   } catch { /* tenta de novo na próxima */ } finally { sincronizando = false; }
@@ -541,7 +561,7 @@ async function acaoMensagem(op, m) {
   }
   if (op === 'responder') {
     const a = E.detalhe?.atendimento;
-    if (comOutro(a)) return toast(`${a.atendente_nome || 'Outra pessoa'} está atendendo este cliente. Peça para transferir o atendimento para você responder.`, true);
+    if (comOutro(a)) return toast(`${a.atendente_nome || 'Outra pessoa'} está atendendo este cliente. ${pode('puxar') ? 'Puxe o atendimento' : 'Peça para transferir o atendimento'} para você responder.`, true);
     E.respondendo = m;
     E.modoCompositor = 'msg';
     desenharCompositor();
@@ -697,12 +717,292 @@ async function atualizarBolinha() {
   } catch { /* ignora */ }
 }
 
+// ------------------------------------------------------------------ puxar atendimento
+// A conversa está com outra pessoa que não finalizou: quem tem permissão assume
+const avisoPuxar = (nome) => `<p style="margin:0;color:var(--text-2)">O atendimento sai de <b>${h(nome || 'outra pessoa')}</b> e passa para você. O cliente não recebe nenhum aviso; fica uma nota interna para a equipe, e quem estava atendendo recebe um aviso na tela.</p>
+  <label class="campo"><span>Motivo (opcional)</span><input class="entrada" id="px-motivo" maxlength="300" placeholder="Ex.: vou seguir com a rescisão"></label>`;
+
+function puxarModal() {
+  const a = E.detalhe.atendimento;
+  modal({
+    titulo: 'Puxar atendimento',
+    corpo: avisoPuxar(a.atendente_nome),
+    pe: '<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="px-ok">Puxar para mim</button>',
+    aoAbrir: (el, fechar) => {
+      $('#px-ok', el).onclick = async () => {
+        const b = $('#px-ok', el); b.disabled = true;
+        try {
+          aoMudarAtendimento(await api(`/atendimentos/${a.id}/puxar`, { method: 'POST', body: { motivo: $('#px-motivo', el).value } }));
+          fechar(); toast('O atendimento agora é seu.');
+          if (E.atualId === a.id) abrirAtendimento(a.id);
+        } catch (e) { falhou(e); b.disabled = false; }
+      };
+    },
+  });
+}
+
+// Nova conversa com um cliente que já está com outra pessoa
+function ocupadoModal(o, dados) {
+  modal({
+    titulo: `${o.atendente || 'Outra pessoa'} está com este cliente`,
+    corpo: `<p style="margin:0;color:var(--text-2)">${o.setor ? `Setor <b>${h(o.setor)}</b> · ` : ''}última mensagem há ${duracao(minutosDesde(o.ultima))}.</p>${o.pode_puxar ? avisoPuxar(o.atendente) : '<p style="margin:0;color:var(--text-2)">Você não tem permissão para puxar este atendimento. Fale com a pessoa pelo Chat.</p>'}`,
+    pe: `<button class="btn" data-fechar>Cancelar</button><button class="btn" id="px-falar">${ic('equipe')} Falar com ${h((o.atendente || 'a pessoa').split(' ')[0])}</button>${o.pode_puxar ? '<button class="btn primario" id="px-ok">Puxar para mim</button>' : ''}`,
+    aoAbrir: (el, fechar) => {
+      $('#px-falar', el).onclick = () => { fechar(); falarCom(o.atendente_id, `Preciso falar com o cliente ${dados.nome || dados.numero}, que está com você. `); };
+      $('#px-ok', el)?.addEventListener('click', async () => {
+        const b = $('#px-ok', el); b.disabled = true;
+        try {
+          const a = await api('/conversas', { method: 'POST', body: { ...dados, puxar: true, motivo: $('#px-motivo', el).value } });
+          fechar(); E.filtro = 'meus'; aoMudarAtendimento(a); location.hash = `#/atendimentos/${a.id}`; toast('O atendimento agora é seu.');
+        } catch (e) { falhou(e); b.disabled = false; }
+      });
+    },
+  });
+}
+
+// ------------------------------------------------------------------ chat interno da equipe
+E.chat = { lista: [], com: null, msgs: [], lidoAte: 0, mais: false, busca: '', rascunhos: {} };
+const comDaMensagem = (m) => (m.para_id == null ? 0 : m.de_id === E.eu.usuario.id ? m.para_id : m.de_id);
+const avatarChat = (c) => (c.id === 0
+  ? `<span class="avatar" style="background:var(--accent)">${ic('equipe', 'width="18" height="18"')}</span>`
+  : `<span class="avatar-chat${c.online ? ' online' : ''}">${avatar(c.nome, '', c.foto)}</span>`);
+
+function falarCom(id, rascunho = '') {
+  if (rascunho && !E.chat.rascunhos[id]) E.chat.rascunhos[id] = rascunho;
+  location.hash = `#/chat/${id}`;
+}
+
+async function carregarChat() {
+  try { E.chat.lista = await api('/chat'); } catch { return; }
+  desenharBolinhaChat();
+  if (rotaAtual() === 'chat') { desenharListaChat(); desenharCabChat(); }
+}
+
+function desenharBolinhaChat() {
+  const n = E.chat.lista.reduce((s, c) => s + c.nao_lidas, 0);
+  const b = $('#bolinha-chat');
+  if (b) { b.hidden = !n; b.textContent = n > 99 ? '99+' : n; }
+}
+
+async function telaChat(id) {
+  definirTitulo('Chat', 'Conversa interna da equipe · o cliente não vê');
+  const c = $('#conteudo');
+  c.className = 'conteudo cheio';
+  if (!$('.caixa-chat', c)) {
+    c.innerHTML = `<div class="caixa caixa-chat sem-detalhe">
+      <section class="lista-col">
+        <div class="lista-topo"><div class="busca">${ic('busca')}<input class="entrada" id="ci-busca" placeholder="Buscar colega" value="${h(E.chat.busca)}"></div></div>
+        <div class="lista" id="ci-lista"></div>
+      </section>
+      <section class="chat-col" id="ci-chat"></section>
+    </div>`;
+    $('#ci-busca').addEventListener('input', (e) => { E.chat.busca = e.target.value; desenharListaChat(); });
+    E.chat.com = null;
+    await carregarChat();
+  }
+  if (rotaAtual() !== 'chat') return;
+  if (id != null && E.chat.lista.some((x) => x.id === id)) return abrirChat(id);
+  E.chat.com = null;
+  $('.caixa-chat')?.classList.remove('com-chat');
+  if ($('#ci-chat')) $('#ci-chat').innerHTML = `<div class="vazio" style="margin:auto">${ic('equipe')}<h3 style="margin:6px 0;color:var(--text)">Escolha um colega</h3><div>As mensagens daqui são só da equipe: não vão para o WhatsApp.</div></div>`;
+  desenharListaChat();
+}
+
+function desenharListaChat() {
+  const el = $('#ci-lista');
+  if (!el) return;
+  const semAcento = (t) => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const b = semAcento(E.chat.busca.trim());
+  const itens = E.chat.lista.filter((c) => !b || semAcento(c.nome).includes(b));
+  el.innerHTML = itens.map((c) => {
+    const quem = c.ultima_de == null ? '' : c.ultima_de === E.eu.usuario.id ? 'Você: ' : c.id === 0 ? `${String(c.ultima_de_nome || '').split(' ')[0]}: ` : '';
+    const previa = c.ultima_de == null ? (c.id === 0 ? 'Mensagem para todos do escritório' : c.online ? 'Online' : '') : c.ultima_apagada ? `${quem}mensagem apagada` : quem + (c.ultima || '');
+    return `<div class="item ${c.id === E.chat.com ? 'ativo' : ''}" data-com="${c.id}" role="button" tabindex="0">${avatarChat(c)}
+      <div class="meio"><div class="l1"><span class="nome">${h(c.nome)}${c.id === 0 ? ' (todos)' : ''}</span>${c.ultima_em ? `<span class="hora">${h(hora(c.ultima_em))}</span>` : ''}</div>
+        <div class="l1"><div class="previa" style="flex:1;margin:2px 0 0">${h(previa.split('\n')[0]) || '&nbsp;'}</div>${c.nao_lidas ? `<span class="naolidas">${c.nao_lidas > 99 ? '99+' : c.nao_lidas}</span>` : ''}</div></div></div>`;
+  }).join('') || '<div class="vazio">Ninguém encontrado.</div>';
+  $$('.item', el).forEach((it) => {
+    const ir = () => { location.hash = `#/chat/${it.dataset.com}`; };
+    it.onclick = ir;
+    it.onkeydown = (e) => { if (e.key === 'Enter') ir(); };
+  });
+}
+
+function guardarRascunhoChat() {
+  const ta = $('#ci-texto');
+  if (ta && E.chat.com != null) E.chat.rascunhos[E.chat.com] = ta.value;
+}
+
+async function abrirChat(id) {
+  guardarRascunhoChat();
+  let d;
+  try { d = await api(`/chat/${id}`); } catch (e) { return falhou(e); }
+  if (rotaAtual() !== 'chat' || location.hash !== `#/chat/${id}`) return; // já foi para outra conversa
+  Object.assign(E.chat, { com: id, msgs: d.mensagens, lidoAte: d.lidoAte, mais: d.mais });
+  $('.caixa-chat').classList.add('com-chat');
+  $('#ci-chat').innerHTML = `<div class="chat-cab" id="ci-cab"></div><div class="mensagens" id="ci-msgs"></div>
+    <div class="compositor"><div class="linha">
+      <label class="btn fantasma icone" title="Enviar arquivo">${ic('clipe')}<input type="file" id="ci-arquivo" hidden></label>
+      <textarea id="ci-texto" rows="1" placeholder="Mensagem para a equipe…" aria-label="Mensagem"></textarea>
+      <button class="btn primario icone" id="ci-enviar" title="Enviar">${ic('enviar')}</button></div></div>`;
+  const ta = $('#ci-texto');
+  const crescer = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(160, ta.scrollHeight)}px`; };
+  ta.value = E.chat.rascunhos[id] || '';
+  ta.addEventListener('input', crescer);
+  ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); enviarChat(); } });
+  ta.addEventListener('paste', (e) => { const f = [...(e.clipboardData?.files || [])][0]; if (f) { e.preventDefault(); colarArquivo(f, enviarArquivoChat); } });
+  $('#ci-enviar').onclick = enviarChat;
+  $('#ci-arquivo').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) enviarArquivoChat(f); });
+  desenharCabChat(); desenharMsgsChat(); lerChat(); desenharListaChat();
+  crescer();
+  if (telaLarga()) ta.focus();
+}
+
+function desenharCabChat() {
+  const el = $('#ci-cab');
+  const c = E.chat.lista.find((x) => x.id === E.chat.com);
+  if (!el || !c) return;
+  el.innerHTML = `<button class="btn fantasma icone voltar-lista" aria-label="Voltar">${ic('seta')}</button>${avatarChat(c)}
+    <div class="info"><b>${h(c.nome)}${c.id === 0 ? ' (todos)' : ''}</b><small>${c.id === 0 ? 'Todos do escritório recebem' : c.online ? 'Online agora' : 'Fora do sistema: vê quando entrar'}</small></div>`;
+  $('button', el).onclick = () => { location.hash = '#/chat'; };
+  const ta = $('#ci-texto');
+  if (ta) ta.placeholder = c.id === 0 ? 'Mensagem para toda a equipe…' : `Mensagem para ${c.nome.split(' ')[0]}…`;
+}
+
+function corpoChat(m) {
+  if (m.apagada_em) return '<span class="aviso-apagada">🚫 Mensagem apagada</span>';
+  const url = `/api/chat/arquivos/${m.id}`;
+  const arq = m.arquivo_tipo === 'imagem' ? `<a href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="${h(m.arquivo_nome || 'Imagem')}"></a>`
+    : m.arquivo_tipo ? `<a class="anexo" href="${url}" target="_blank" rel="noopener">${ic('clipe', 'width="16" height="16"')} ${h(m.arquivo_nome || 'Arquivo')}</a>` : '';
+  const texto = h(m.corpo).replace(/\bhttps?:\/\/[^\s<]+/g, (u) => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
+  return arq + (arq && texto ? `<div>${texto}</div>` : texto);
+}
+
+function desenharMsgsChat({ manter = false } = {}) {
+  const el = $('#ci-msgs');
+  if (!el) return;
+  const fundo = el.scrollHeight - el.scrollTop;
+  const eu = E.eu.usuario.id;
+  let dia = ''; let anterior = null;
+  el.innerHTML = (E.chat.mais ? '<button class="btn p" id="ci-mais" style="align-self:center">Ver mensagens anteriores</button>' : '')
+    + (E.chat.msgs.map((m) => {
+      const d = new Date(m.criado_em);
+      const dd = d.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: 'short' });
+      const sep = dd !== dia ? `<div class="dia-sep">${h(dd)}</div>` : '';
+      const meu = m.de_id === eu;
+      const nome = E.chat.com === 0 && !meu && (sep || anterior !== m.de_id) ? `<div class="autor">${h(m.de_nome || '')}</div>` : '';
+      dia = dd; anterior = m.de_id;
+      const lida = m.id <= E.chat.lidoAte;
+      const tique = meu && !m.apagada_em && E.chat.com !== 0 ? ` <span class="tique${lida ? ' lida' : ''}" title="${lida ? 'Lida' : 'Enviada'}">${ic(lida ? 'check2' : 'check', 'width="16" height="16"')}</span>` : '';
+      const lixo = meu && !m.apagada_em ? `<button type="button" class="msg-apagar" data-ci-apagar="${m.id}" title="Apagar mensagem" aria-label="Apagar mensagem">${ic('lixo', 'width="16" height="16"')}</button>` : '';
+      return `${sep}<div class="msg ${meu ? 'eu' : 'cliente'}">${lixo}${nome}${corpoChat(m)}<div class="rod">${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}${tique}</div></div>`;
+    }).join('') || '<div class="vazio">Nenhuma mensagem ainda. Escreva a primeira.</div>');
+  el.scrollTop = manter ? el.scrollHeight - fundo : el.scrollHeight;
+  if (!manter) $$('img', el).forEach((img) => img.addEventListener('load', () => { el.scrollTop = el.scrollHeight; }, { once: true }));
+  $$('[data-ci-apagar]', el).forEach((b) => b.onclick = async () => {
+    if (!await confirmar('Apagar mensagem', 'A mensagem some para todos da conversa.', 'Apagar', true)) return;
+    try { await api(`/chat/mensagens/${b.dataset.ciApagar}`, { method: 'DELETE' }); } catch (e) { falhou(e); }
+  });
+  $('#ci-mais', el)?.addEventListener('click', async () => {
+    const com = E.chat.com;
+    try {
+      const d = await api(`/chat/${com}?antes=${E.chat.msgs[0]?.id || 0}`);
+      if (E.chat.com !== com) return;
+      E.chat.msgs = [...d.mensagens, ...E.chat.msgs]; E.chat.mais = d.mais;
+      desenharMsgsChat({ manter: true });
+    } catch (e) { falhou(e); }
+  });
+}
+
+const chatNaTela = (com) => rotaAtual() === 'chat' && E.chat.com === com && document.hasFocus();
+function lerChat() {
+  const c = E.chat.lista.find((x) => x.id === E.chat.com);
+  if (!c?.nao_lidas || !chatNaTela(c.id)) return;
+  c.nao_lidas = 0;
+  desenharBolinhaChat(); desenharListaChat();
+  api(`/chat/${c.id}/lido`, { method: 'POST' }).catch(() => {});
+}
+window.addEventListener('focus', () => { if (E.eu) lerChat(); });
+
+function juntarMsgChat(m) {
+  if (comDaMensagem(m) !== E.chat.com || E.chat.msgs.some((x) => x.id === m.id)) return;
+  E.chat.msgs.push(m);
+  desenharMsgsChat();
+}
+
+async function enviarChat() {
+  const ta = $('#ci-texto');
+  const texto = ta.value.trim();
+  const com = E.chat.com;
+  if (!texto || com == null) return;
+  const btn = $('#ci-enviar');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try {
+    const m = await api(`/chat/${com}`, { method: 'POST', body: { texto } });
+    delete E.chat.rascunhos[com];
+    if (E.chat.com === com) { ta.value = ''; ta.style.height = 'auto'; }
+    juntarMsgChat(m);
+  } catch (e) { falhou(e); } finally { btn.disabled = false; ta.focus(); }
+}
+
+async function enviarArquivoChat(arquivo, legenda = '') {
+  const fd = new FormData();
+  fd.append('arquivo', arquivo, arquivo.name || 'arquivo');
+  if (legenda) fd.append('legenda', legenda);
+  toast('Enviando…');
+  try { juntarMsgChat(await api(`/chat/${E.chat.com}/arquivo`, { method: 'POST', body: fd })); } catch (e) { falhou(e); }
+}
+
+function aoChegarChat(m) {
+  const com = comDaMensagem(m);
+  const meu = m.de_id === E.eu.usuario.id;
+  const c = E.chat.lista.find((x) => x.id === com);
+  if (!c) { carregarChat(); } else {
+    Object.assign(c, { ultima: m.corpo || m.arquivo_nome, ultima_em: m.criado_em, ultima_de: m.de_id, ultima_de_nome: m.de_nome, ultima_apagada: false });
+    if (!meu) c.nao_lidas += 1;
+    // a conversa sobe; a sala da equipe fica sempre no topo
+    E.chat.lista.sort((x, y) => (y.id === 0) - (x.id === 0) || new Date(y.ultima_em || 0) - new Date(x.ultima_em || 0) || x.nome.localeCompare(y.nome));
+  }
+  if (rotaAtual() === 'chat') { juntarMsgChat(m); desenharListaChat(); }
+  desenharBolinhaChat();
+  if (meu) return;
+  if (chatNaTela(com)) return lerChat();
+  tocarAviso();
+  const titulo = com === 0 ? `${m.de_nome} (Equipe)` : m.de_nome;
+  const texto = m.corpo || `📎 ${m.arquivo_nome || 'Arquivo'}`;
+  if (document.hasFocus()) { if (rotaAtual() !== 'chat') toast(`💬 ${titulo}: ${texto.slice(0, 120)}`); return; }
+  if ('Notification' in window && Notification.permission === 'granted') {
+    const n = new Notification(titulo, { body: texto, tag: `chat-${com}` });
+    n.onclick = () => { window.focus(); location.hash = `#/chat/${com}`; };
+  }
+}
+
+function aoLerChat({ quem, com, ate }) {
+  if (quem === E.eu.usuario.id) { // li em outra aba ou aparelho
+    const c = E.chat.lista.find((x) => x.id === com);
+    if (c) { c.nao_lidas = 0; desenharBolinhaChat(); desenharListaChat(); }
+  } else if (E.chat.com === quem) { E.chat.lidoAte = Math.max(E.chat.lidoAte, ate); desenharMsgsChat({ manter: true }); }
+}
+
+function aoApagarChat({ id }) {
+  const m = E.chat.msgs.find((x) => x.id === id);
+  if (m) { Object.assign(m, { apagada_em: new Date().toISOString(), corpo: '', arquivo_tipo: null }); desenharMsgsChat({ manter: true }); }
+  carregarChat();
+}
+
+// alguém puxou um atendimento que estava comigo
+function aoPuxarem(d) {
+  tocarAviso();
+  toast(`${d.por} puxou o atendimento de ${d.cliente}.${d.motivo ? ` Motivo: ${d.motivo}` : ''}`, true);
+}
+
 // ------------------------------------------------------------------ atendimentos
 async function telaAtendimentos(id) {
   definirTitulo('Atendimentos');
   const c = $('#conteudo');
   c.className = 'conteudo cheio';
-  if (!$('.caixa', c)) {
+  if (!$('.caixa:not(.caixa-chat)', c)) {
     c.innerHTML = `<div class="caixa sem-detalhe">
       <section class="lista-col">
         <div class="lista-topo">
@@ -901,12 +1201,14 @@ function desenharCabecalhoChat() {
       <small>${a.grupo ? 'Grupo do WhatsApp' : h(telefoneBonito(a.telefone))} · Protocolo ${h(a.protocolo)}${a.conexao_nome ? ` · ${h(a.conexao_nome)}` : ''}</small></div>
     <div class="acoes">
       ${aberto && !a.grupo && a.status !== 'atendimento' ? `<button class="btn primario" data-assumir title="Assumir">${ic('contatos')}<span class="txt">Assumir</span></button>` : ''}
+      ${comOutro(a) && pode('puxar') ? `<button class="btn primario" data-puxar title="Puxar atendimento">${ic('entrada')}<span class="txt">Puxar</span></button>` : ''}
       ${aberto && !a.grupo && pode('transferir') ? `<button class="btn" data-transferir>${ic('transferir')}<span class="txt">Transferir</span></button>` : ''}
       ${aberto ? (!a.grupo && podeFinalizar(a) ? `<button class="btn ok" data-finalizar>${ic('check')}<span class="txt">Finalizar</span></button>` : '') : `<button class="btn" data-reabrir>Reabrir</button>`}
       <button class="btn fantasma icone" data-info title="Dados do atendimento" aria-label="Dados do atendimento">${ic('pontos')}</button>
     </div>`;
   $('[data-voltar]', el).onclick = () => { location.hash = '#/atendimentos'; };
   $('[data-assumir]', el)?.addEventListener('click', () => acao('assumir'));
+  $('[data-puxar]', el)?.addEventListener('click', puxarModal);
   $('[data-transferir]', el)?.addEventListener('click', transferirModal);
   $('[data-finalizar]', el)?.addEventListener('click', finalizarModal);
   $('[data-reabrir]', el)?.addEventListener('click', () => acao('reabrir'));
@@ -926,13 +1228,14 @@ function desenharFaixa() {
   else if (a.grupo && a.status !== 'finalizado') el.innerHTML = '<div class="faixa grupo-aberto">👥 Conversa de grupo · fica sempre aberta para toda a equipe, sem dono. Qualquer pessoa com acesso a grupos pode responder; a IA não participa.</div>';
   else if (a.status === 'fila' && a.atendente_id) el.innerHTML = `<div class="faixa fila">⏱ O cliente pediu para falar com ${a.atendente_id === E.eu.usuario.id ? '<b>você</b>' : `<b>${h(a.atendente_nome || 'um atendente')}</b>`} · aguardando há ${duracao(minutosDesde(a.fila_em || a.criado_em))}${a.assunto ? ` · ${h(a.assunto)}` : ''}<button class="btn p primario" data-faixa-assumir>Assumir</button></div>`;
   else if (a.status === 'fila') el.innerHTML = `<div class="faixa fila">⏱ Aguardando atendente há ${duracao(minutosDesde(a.fila_em || a.criado_em))}${a.assunto ? ` · ${h(a.assunto)}` : ''}<button class="btn p primario" data-faixa-assumir>Assumir</button></div>`;
-  else if (comOutro(a)) el.innerHTML = `<div class="faixa fila">🔒 <span><b>${h(a.atendente_nome || 'Outra pessoa')}</b> está atendendo este cliente. Você pode ler e deixar nota interna; para conversar com o cliente, peça que transfira o atendimento para você.</span>${pode('transferir') ? '<button class="btn p" data-faixa-transferir>Transferir para mim</button>' : ''}</div>`;
+  else if (comOutro(a)) el.innerHTML = `<div class="faixa fila">🔒 <span><b>${h(a.atendente_nome || 'Outra pessoa')}</b> está atendendo este cliente. Você pode ler e deixar nota interna; para conversar com o cliente, ${pode('puxar') ? 'puxe o atendimento' : 'peça que transfira o atendimento para você'}.</span><button class="btn p" data-faixa-falar>Falar com ${h((a.atendente_nome || 'a pessoa').split(' ')[0])}</button>${pode('puxar') ? '<button class="btn p primario" data-faixa-puxar style="margin-left:0">Puxar atendimento</button>' : ''}</div>`;
   else if (a.origem === 'celular' && a.status === 'finalizado') el.innerHTML = `<div class="faixa fim">📱 Conversa importada do celular (últimos 30 dias). Não abriu atendimento; se o cliente escrever, começa um novo.</div>`;
   else if (a.origem === 'lote' && a.status === 'finalizado') el.innerHTML = `<div class="faixa fim">📎 Documentos enviados pelo envio em lote${a.atendente_nome ? ` por ${h(a.atendente_nome)}` : ''}. Não abriu atendimento; se o cliente responder, começa um novo.</div>`;
   else if (a.status === 'finalizado') el.innerHTML = `<div class="faixa fim">${ic('check', 'width="18" height="18"')} Finalizado ${a.finalizado_em ? `em ${new Date(a.finalizado_em).toLocaleString('pt-BR')}` : ''}${a.avaliacao ? ` · Nota do cliente: ${'★'.repeat(a.avaliacao)}` : ''}${a.resolvido_por_ia ? ' · resolvido pela IA' : ''}</div>`;
   else el.innerHTML = '';
   $('[data-faixa-assumir]', el)?.addEventListener('click', () => acao('assumir'));
-  $('[data-faixa-transferir]', el)?.addEventListener('click', async () => { await acao('transferir', { atendenteId: E.eu.usuario.id, motivo: '' }); toast('O atendimento agora é seu.'); });
+  $('[data-faixa-puxar]', el)?.addEventListener('click', puxarModal);
+  $('[data-faixa-falar]', el)?.addEventListener('click', () => falarCom(a.atendente_id, `Sobre o atendimento de ${nomeContato(a)} (protocolo ${a.protocolo}): `));
   // a conversa travou ou destravou (transferência, alguém assumiu): refaz o campo de mensagem
   if (!!E.compositorTravado !== comOutro(a)) desenharCompositor();
 }
@@ -1057,7 +1360,7 @@ function desenharCompositor() {
   });
 }
 
-function colarArquivo(arq) {
+function colarArquivo(arq, mandar = enviarArquivo) {
   const img = arq.type.startsWith('image/');
   const nome = arq.name && arq.name !== 'image.png' ? arq.name : `imagem-${new Date().toISOString().slice(0, 19).replace(/\D/g, '')}.${(arq.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`;
   const arquivo = new File([arq], nome, { type: arq.type });
@@ -1070,7 +1373,7 @@ function colarArquivo(arq) {
   });
   const legenda = $('#cola-legenda', el);
   setTimeout(() => legenda.focus(), 30);
-  const ir = () => { fechar(); if (url) URL.revokeObjectURL(url); enviarArquivo(arquivo, legenda.value.trim()); };
+  const ir = () => { fechar(); if (url) URL.revokeObjectURL(url); mandar(arquivo, legenda.value.trim()); };
   $('#cola-ok', el).onclick = ir;
   legenda.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); ir(); } });
 }
@@ -1160,7 +1463,7 @@ function transferirModal() {
   modal({
     titulo: 'Transferir atendimento',
     corpo: `<label class="campo"><span>Setor</span><select class="entrada" id="t-setor"><option value="">Manter (${h(a.setor_nome || 'sem setor')})</option>${E.setores.filter((s) => s.ativo).map((s) => `<option value="${s.id}">${h(s.nome)}</option>`).join('')}</select></label>
-      <label class="campo"><span>Atendente</span><select class="entrada" id="t-atendente"><option value="">Ninguém - volta para a fila do setor</option>${E.equipe.filter((u) => u.ativo && u.id !== a.atendente_id && (u.id !== E.eu.usuario.id || comOutro(a))).map((u) => `<option value="${u.id}">${h(u.nome)}${u.id === E.eu.usuario.id ? ' (eu)' : ''}</option>`).join('')}</select></label>
+      <label class="campo"><span>Atendente</span><select class="entrada" id="t-atendente"><option value="">Ninguém - volta para a fila do setor</option>${E.equipe.filter((u) => u.ativo && u.id !== a.atendente_id && (u.id !== E.eu.usuario.id || (comOutro(a) && pode('puxar')))).map((u) => `<option value="${u.id}">${h(u.nome)}${u.id === E.eu.usuario.id ? ' (eu)' : ''}</option>`).join('')}</select></label>
       <label class="campo"><span>Motivo (nota interna)</span><textarea class="entrada" id="t-motivo" rows="2"></textarea></label>`,
     pe: '<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="t-ok">Transferir</button>',
     aoAbrir: (el, fechar) => {
@@ -1319,10 +1622,13 @@ function novaConversa(numero = '', nome = '') {
     aoAbrir: (el, fechar) => {
       sugerirContatos(el, fechar);
       $('#n-ok', el).onclick = async () => {
+        const dados = { numero: $('#n-num', el).value, nome: $('#n-nome', el).value, conexaoId: $('#n-con', el).value };
         try {
-          const a = await api('/conversas', { method: 'POST', body: { numero: $('#n-num', el).value, nome: $('#n-nome', el).value, conexaoId: $('#n-con', el).value } });
+          const a = await api('/conversas', { method: 'POST', body: dados });
           fechar(); E.filtro = 'meus'; aoMudarAtendimento(a); location.hash = `#/atendimentos/${a.id}`;
-        } catch (e) { falhou(e); }
+        } catch (e) {
+          if (e.dados?.ocupado) { fechar(); ocupadoModal(e.dados.ocupado, dados); } else falhou(e);
+        }
       };
     },
   });

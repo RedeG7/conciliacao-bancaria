@@ -17,6 +17,7 @@ import { resumirParaAtendente, comportamentos } from './bot.js';
 import { configIA, rodarIA, MODELOS_PADRAO } from './ia.js';
 import { VERSAO, NOVIDADES } from './versao.js';
 import * as lotes from './lotes.js';
+import * as chat from './chat.js';
 import { validarHorario } from './horario.js';
 import { importarHistorico, salvarAgenda } from './historico.js';
 import {
@@ -49,7 +50,7 @@ app.use((req, res, next) => {
 // rotas assíncronas: erro vira JSON
 const r = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch((err) => {
   console.error(`[http] ${req.method} ${req.path}:`, err?.message || err);
-  if (!res.headersSent) res.status(400).json({ erro: err?.message || 'Erro inesperado' });
+  if (!res.headersSent) res.status(400).json({ erro: err?.message || 'Erro inesperado', ...(err?.dados || {}) });
 });
 
 app.get('/saude', (req, res) => res.json({ ok: true, versao: VERSAO }));
@@ -194,6 +195,7 @@ api.get('/atendimentos/:id', r(async (req, res) => {
 
 api.post('/atendimentos/:id/lido', r(async (req, res) => res.json(await atend.marcarLido(req.office, Number(req.params.id)))));
 api.post('/atendimentos/:id/assumir', r(async (req, res) => res.json(await atend.assumir(req.office, Number(req.params.id), req.usuario))));
+api.post('/atendimentos/:id/puxar', r(async (req, res) => res.json(await atend.puxar(req.office, Number(req.params.id), req.usuario, { motivo: req.body?.motivo }))));
 api.post('/atendimentos/:id/mensagem', r(async (req, res) => {
   const texto = String(req.body.texto || '').trim();
   if (!texto) throw new Error('Escreva a mensagem.');
@@ -254,6 +256,7 @@ api.post('/conversas', exigirPermissao('iniciar'), r(async (req, res) => {
   if (!podeUsarConexao(req.usuario, req.body?.conexaoId)) throw new Error('Você não tem acesso a esta conexão. Peça ao gestor em Ajustes › Equipe.');
   res.json(await atend.iniciarConversa(req.office, req.usuario, {
     conexaoId: Number(req.body.conexaoId), numero: req.body.numero, nome: String(req.body.nome || '').trim(), setorId: Number(req.body.setorId) || null,
+    puxarDeOutro: req.body.puxar === true, motivo: req.body.motivo,
   }));
 }));
 
@@ -338,6 +341,27 @@ api.get('/lotes-clientes', exigirPermissao('envio_lote'), r(async (req, res) => 
     [req.office, `%${texto}%`, n.length >= 3 ? n : '']
   ));
 }));
+
+// ------------------------------------------------ chat interno da equipe
+api.get('/chat', r(async (req, res) => res.json(await chat.conversas(req.office, req.usuario.id))));
+api.get('/chat/arquivos/:id', r(async (req, res) => {
+  const a = await chat.arquivoDa(req.office, req.usuario.id, Number(req.params.id) || 0);
+  if (!a || !fs.existsSync(a.caminho)) return res.status(404).json({ erro: 'Arquivo não encontrado.' });
+  res.setHeader('Cache-Control', 'private, max-age=86400');
+  // imagem e PDF abrem na tela; o resto só baixa
+  if (a.tipo === 'imagem' || a.caminho.endsWith('.pdf')) return res.sendFile(a.caminho);
+  res.download(a.caminho, a.nome);
+}));
+api.delete('/chat/mensagens/:id', r(async (req, res) => res.json(await chat.apagar(req.office, req.usuario, Number(req.params.id) || 0))));
+api.get('/chat/:com', r(async (req, res) => res.json(await chat.mensagens(req.office, req.usuario.id, Number(req.params.com), Number(req.query.antes) || 0))));
+api.post('/chat/:com', r(async (req, res) => res.json(await chat.enviar(req.office, req.usuario, Number(req.params.com), { texto: req.body?.texto }))));
+api.post('/chat/:com/arquivo', upload.single('arquivo'), r(async (req, res) => {
+  if (!req.file) throw new Error('Escolha o arquivo.');
+  res.json(await chat.enviar(req.office, req.usuario, Number(req.params.com), {
+    texto: req.body?.legenda, arquivo: { buffer: req.file.buffer, mimetype: req.file.mimetype, nome: nomeDoArquivo(req.file.originalname) },
+  }));
+}));
+api.post('/chat/:com/lido', r(async (req, res) => res.json(await chat.marcarLido(req.office, req.usuario.id, Number(req.params.com)))));
 
 // ------------------------------------------------ cadastros (leitura para todos)
 api.get('/setores', r(async (req, res) => res.json(await todos('SELECT * FROM setores WHERE office = $1 ORDER BY ordem, nome', [req.office]))));

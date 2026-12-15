@@ -31,6 +31,12 @@ export function online(office) {
   return ids;
 }
 
+// Aviso só para algumas pessoas (ids) do escritório; ids = null: todas
+export function emitirPara(office, ids, tipo, dados = {}) {
+  const msg = `event: ${tipo}\ndata: ${JSON.stringify(dados)}\n\n`;
+  for (const { res, usuario } of clientes.get(office) || []) if (!ids || ids.includes(usuario?.id)) res.write(msg);
+}
+
 // alvo: o atendimento a que o aviso se refere ({ id, setor_id, atendente_id }).
 // Quem não pode vê-lo recebe "oculto" (para sumir da tela) no lugar da mudança.
 export function emitir(office, tipo, dados = {}, alvo = null) {

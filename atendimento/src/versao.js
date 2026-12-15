@@ -1,8 +1,16 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.22.0';
+export const VERSAO = '1.23.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.23.0',
+    data: '2026-12-15',
+    itens: [
+      'Chat da equipe: novo menu Chat para conversar com cada colega ou com todos (sala Equipe), com arquivos, imagem colada com Ctrl+V, aviso de mensagem nova, quem está online e tique azul de lida. O cliente não vê nada',
+      'Puxar atendimento: quando o cliente está com outra pessoa que não finalizou, dá para passar a conversa para você pelo botão Puxar ou ao iniciar a conversa. Fica uma nota interna e a pessoa é avisada. O gestor liga ou desliga por pessoa em Ajustes › Equipe › Permissões',
+    ],
+  },
   {
     versao: '1.22.0',
     data: '2026-12-10',

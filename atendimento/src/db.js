@@ -272,6 +272,27 @@ ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS foto TEXT;
 -- unido_a: conversa repetida que foi juntada em outra (fica guardada, mas não aparece)
 ALTER TABLE atendimentos ADD COLUMN IF NOT EXISTS conexoes_grupo INTEGER[] NOT NULL DEFAULT '{}';
 ALTER TABLE atendimentos ADD COLUMN IF NOT EXISTS unido_a INTEGER;
+-- 1.23.0: chat interno da equipe (para_id vazio = sala de todos; com_id 0 = sala de todos)
+CREATE TABLE IF NOT EXISTS chat_mensagens (
+  id SERIAL PRIMARY KEY,
+  office TEXT NOT NULL,
+  de_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+  para_id INTEGER REFERENCES usuarios(id) ON DELETE CASCADE,
+  corpo TEXT NOT NULL DEFAULT '',
+  arquivo TEXT,
+  arquivo_tipo TEXT,
+  arquivo_nome TEXT,
+  apagada_em TIMESTAMPTZ,
+  criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS chat_para ON chat_mensagens (office, para_id, id);
+CREATE INDEX IF NOT EXISTS chat_de ON chat_mensagens (office, de_id, id);
+CREATE TABLE IF NOT EXISTS chat_lidos (
+  usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+  com_id INTEGER NOT NULL,
+  ate_id INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (usuario_id, com_id)
+);
 UPDATE atendimentos SET origem = 'equipe' WHERE origem = 'cliente' AND assumido_em = criado_em AND fila_em = criado_em;
 
 -- 1.6.0: grupo fica sempre aberto e sem dono (só na aba Grupos)

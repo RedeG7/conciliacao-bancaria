@@ -11,7 +11,8 @@ import { lerConfig, preencher, ligado } from './config.js';
 import { whatsapp, PASTA_UPLOADS } from './whatsapp.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { emitir } from './eventos.js';
+import { emitir, emitirPara } from './eventos.js';
+import { pode, podeUsarConexao } from './acesso.js';
 import { iaConversa, responderCliente, comportamentos } from './bot.js';
 import { transcreverAudio } from './ia.js';
 import { lerNota, primeiroNome, formatarTelefone, chaveComparacao } from './util.js';
@@ -439,7 +440,7 @@ async function avisarEquipe(a, cfg, titulo, soPessoaId = null) {
 // ---------------------------------------------------------------------------
 // conversa em andamento com outra pessoa: ninguém mais entra, só por transferência
 export const comOutro = (a, usuario) => !!a && !a.grupo && a.status === 'atendimento' && a.atendente_id != null && a.atendente_id !== usuario?.id;
-const avisoComOutro = (a) => `${a.atendente_nome || 'Outra pessoa'} está atendendo este cliente. Para entrar na conversa, peça que transfira o atendimento para você (ou use Transferir, se tiver permissão).`;
+const avisoComOutro = (a) => `${a.atendente_nome || 'Outra pessoa'} está atendendo este cliente. Para entrar na conversa, puxe o atendimento (se tiver permissão) ou peça a transferência pelo Chat da equipe.`;
 function travar(a, usuario) { if (comOutro(a, usuario)) throw new Error(avisoComOutro(a)); }
 
 export async function assumir(office, id, usuario, { cumprimentar = true } = {}) {
@@ -616,10 +617,32 @@ export async function nota(office, id, usuario, texto) {
   return gravarMensagem({ atendimento: a, autor: 'nota', autorId: usuario.id, autorNome: usuario.nome, corpo: texto });
 }
 
+// Puxar: a conversa está com outra pessoa (que não finalizou) e passa para quem pediu.
+// O cliente não recebe mensagem automática; fica nota interna e a pessoa anterior é avisada.
+export async function puxar(office, id, usuario, { motivo = '' } = {}) {
+  if (!pode(usuario, 'puxar')) throw new Error('Você não tem permissão para puxar atendimentos. Fale com um gestor.');
+  const a = await buscarAtendimento(office, id);
+  if (!a || a.grupo) throw new Error('Atendimento não encontrado.');
+  if (!podeUsarConexao(usuario, a.conexao_id)) throw new Error(`Este atendimento está na conexão ${a.conexao_nome || 'de outro número'}, que não está liberada para você. Peça ao gestor em Ajustes › Equipe.`);
+  if (a.status === 'finalizado') throw new Error('Este atendimento já foi finalizado. Use Reabrir.');
+  if (!comOutro(a, usuario)) return a.atendente_id === usuario.id && a.status === 'atendimento' ? a : assumir(office, id, usuario);
+  // só muda se ainda está com a mesma pessoa (duas pessoas puxando juntas: vale a primeira)
+  const ok = await um(
+    `UPDATE atendimentos SET atendente_id = $2 WHERE id = $1 AND status = 'atendimento' AND atendente_id = $3 RETURNING id`, [id, usuario.id, a.atendente_id]);
+  if (!ok) throw new Error('O atendimento acabou de mudar de mãos. Veja com quem está agora.');
+  const b = await avisarMudanca(office, id);
+  const porque = String(motivo || '').trim().slice(0, 500);
+  await gravarMensagem({ atendimento: b, autor: 'nota', autorId: usuario.id, autorNome: usuario.nome, corpo: `${usuario.nome} puxou o atendimento, que estava com ${a.atendente_nome || 'outra pessoa'}.${porque ? `\nMotivo: ${porque}` : ''}` });
+  emitirPara(office, [a.atendente_id], 'puxado', { id, por: usuario.nome, por_id: usuario.id, cliente: a.contato_nome || a.telefone, motivo: porque });
+  return b;
+}
+
 export async function transferir(office, id, usuario, { setorId = null, atendenteId = null, motivo = '' }) {
   const a = await buscarAtendimento(office, id);
   if (!a) throw new Error('Atendimento não encontrado.');
   if (a.grupo) throw new Error('Conversas de grupo ficam sempre abertas para toda a equipe: não são assumidas, transferidas nem finalizadas.');
+  // transferir para si mesmo o que está com outra pessoa é puxar
+  if (atendenteId === usuario.id && comOutro(a, usuario) && !pode(usuario, 'puxar')) throw new Error('Você não tem permissão para puxar atendimentos. Fale com um gestor.');
   if (setorId) {
     const s = await um('SELECT id FROM setores WHERE office = $1 AND id = $2', [office, setorId]);
     if (!s) throw new Error('Setor não encontrado.');
@@ -695,7 +718,7 @@ export async function salvarContato(office, { numero, nome }) {
   return c;
 }
 
-export async function iniciarConversa(office, usuario, { conexaoId, numero, nome, setorId }) {
+export async function iniciarConversa(office, usuario, { conexaoId, numero, nome, setorId, puxarDeOutro = false, motivo = '' }) {
   const conexao = await um('SELECT * FROM conexoes WHERE office = $1 AND id = $2', [office, conexaoId]);
   if (!conexao) throw new Error('Escolha a conexão de WhatsApp.');
   let digitos = String(numero || '').replace(/\D/g, '');
@@ -705,11 +728,20 @@ export async function iniciarConversa(office, usuario, { conexaoId, numero, nome
   if (nome && !contato.nome) await q('UPDATE contatos SET nome = $2 WHERE id = $1', [contato.id, nome]);
   // o cliente já está conversando com outra pessoa (em qualquer conexão): não abre outra conversa por cima
   const ocupado = await um(
-    `SELECT a.atendente_id, a.status, a.grupo, u.nome AS atendente_nome FROM atendimentos a LEFT JOIN usuarios u ON u.id = a.atendente_id
-      WHERE a.office = $1 AND a.telefone = $2 AND a.status = 'atendimento' AND NOT a.grupo AND a.atendente_id IS NOT NULL AND a.atendente_id <> $3 LIMIT 1`,
-    [office, digitos, usuario.id]
+    `SELECT a.id, a.conexao_id, a.atendente_id, a.status, a.grupo, a.ultima_mensagem_em, u.nome AS atendente_nome, s.nome AS setor_nome
+       FROM atendimentos a LEFT JOIN setores s ON s.id = a.setor_id LEFT JOIN usuarios u ON u.id = a.atendente_id
+      WHERE a.office = $1 AND a.telefone = $2 AND a.status = 'atendimento' AND NOT a.grupo AND a.atendente_id IS NOT NULL AND a.atendente_id <> $3
+      ORDER BY (a.conexao_id = $4) DESC, a.ultima_mensagem_em DESC LIMIT 1`,
+    [office, digitos, usuario.id, conexao.id]
   );
-  if (ocupado) throw new Error(avisoComOutro(ocupado));
+  if (ocupado && puxarDeOutro) return puxar(office, ocupado.id, usuario, { motivo });
+  if (ocupado) {
+    // a tela oferece puxar (ou falar com a pessoa pelo chat)
+    throw Object.assign(new Error(avisoComOutro(ocupado)), { dados: { ocupado: {
+      atendente: ocupado.atendente_nome, atendente_id: ocupado.atendente_id, setor: ocupado.setor_nome, ultima: ocupado.ultima_mensagem_em,
+      pode_puxar: pode(usuario, 'puxar') && podeUsarConexao(usuario, ocupado.conexao_id),
+    } } });
+  }
   const aberto = await um(`SELECT id FROM atendimentos WHERE conexao_id = $1 AND telefone = $2 AND status <> 'finalizado'`, [conexao.id, digitos]);
   if (aberto) return buscarAtendimento(office, aberto.id);
   const a = await um(

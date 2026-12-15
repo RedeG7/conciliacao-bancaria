@@ -168,3 +168,9 @@ test('IA encerra quando o cliente agradece e ela se despede', () => {
   assert.ok(iaDespediu('De nada! 😊 Se precisar de mais alguma coisa, é só me chamar.'));
   assert.ok(!iaDespediu('O prazo é dia 20.'));
 });
+
+test('puxar atendimento: ligado por padrão e o gestor pode desligar', async () => {
+  const { permissoesEfetivas } = await import('../src/acesso.js');
+  assert.equal(permissoesEfetivas('atendente', null).puxar, true);
+  assert.equal(permissoesEfetivas('atendente', { puxar: false }).puxar, false);
+});

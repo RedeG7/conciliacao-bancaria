@@ -12,6 +12,7 @@ export const PERMISSOES = [
   ['grupos', 'Ver e responder grupos', 'Conversas de grupos do WhatsApp.'],
   ['finalizar_fila', 'Finalizar atendimentos da fila', 'Finalizar sem antes assumir a conversa.'],
   ['transferir', 'Transferir atendimentos', 'Para outro setor ou outra pessoa.'],
+  ['puxar', 'Puxar atendimento de outra pessoa', 'Assumir um cliente que está com outro atendente, mesmo de outro setor.'],
   ['iniciar', 'Iniciar conversa nova', 'Chamar um número pelo botão +.'],
   ['conexoes', 'Ações nas conexões', 'Conectar, ler o QR Code e desconectar os números de WhatsApp.'],
   ['painel', 'Ver Painel', 'Visão geral da fila e da equipe.'],
@@ -24,11 +25,11 @@ const CHAVES = PERMISSOES.map(([k]) => k);
 const PADRAO = {
   atendente: {
     ver_fila: true, ver_sem_setor: true, ver_outros_setores: false, ver_outros_atendentes: true, grupos: true,
-    finalizar_fila: true, transferir: true, iniciar: true, conexoes: false, painel: true, contatos: true, relatorios: false, envio_lote: false,
+    finalizar_fila: true, transferir: true, puxar: true, iniciar: true, conexoes: false, painel: true, contatos: true, relatorios: false, envio_lote: false,
   },
   gestor: {
     ver_fila: true, ver_sem_setor: true, ver_outros_setores: false, ver_outros_atendentes: true, grupos: true,
-    finalizar_fila: true, transferir: true, iniciar: true, conexoes: true, painel: true, contatos: true, relatorios: true, envio_lote: true,
+    finalizar_fila: true, transferir: true, puxar: true, iniciar: true, conexoes: true, painel: true, contatos: true, relatorios: true, envio_lote: true,
   },
 };
 
