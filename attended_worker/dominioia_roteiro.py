@@ -185,7 +185,8 @@ class DominioWindows:
         while True:
             parecido = None
             for janela in self._janelas():
-                for el in _seguro(lambda: janela.descendants(), []) or []:
+                # a própria janela também conta (um diálogo que já está em primeiro plano)
+                for el in [janela] + (_seguro(lambda: janela.descendants(), []) or []):
                     info = el.element_info
                     if tipos and _seguro(lambda: info.control_type) not in tipos:
                         continue
@@ -261,17 +262,51 @@ class DominioWindows:
         if not any(n in titulo for n in nomes):
             raise Travou(f"O Domínio aberto não é o módulo pedido ({p.get('valor')}): o título da janela é \"{self._principal().window_text()[:80]}\".")
 
+    def _troca_de_empresas(self, tempo: float):
+        """A janela "Troca de empresas": no Domínio ela abre dentro da janela principal."""
+        fim = time.monotonic() + tempo
+        while True:
+            el = self._achar("Troca de empresas", ("Window", "Pane", "Dialog"), tempo=0)
+            if el is not None:
+                return el
+            for w in _seguro(lambda: self._uia.windows(), []) or []:  # janela separada, fora de foco
+                if "troca de empresas" in normal(_seguro(lambda: w.window_text(), "") or ""):
+                    return w
+            if time.monotonic() >= fim:
+                return None
+            self._dormir(0.5)
+
     def _p_empresa(self, p: dict) -> None:
+        codigo = str(p.get("valor") or "").strip()
         principal = self._principal()
         principal.set_focus()
-        self._teclas("f8")  # troca de empresas
+        dlg = self._troca_de_empresas(tempo=0)
+        if dlg is None:
+            self._teclas("f8")  # troca de empresas
+            dlg = self._troca_de_empresas(tempo=6)
+        if dlg is None:
+            raise Travou("A janela \"Troca de empresas\" não abriu com F8. Escreva no passo a passo o caminho (Menu, Preencher, Clicar).")
+        # "Busca por: Código" e o campo logo abaixo
+        opcao = _seguro(lambda: [r for r in dlg.descendants(control_type="RadioButton") if normal(r.window_text()) == "codigo"])
+        if opcao and not _seguro(lambda: opcao[0].is_selected(), True):
+            _seguro(lambda: opcao[0].click_input())
+        campos = _seguro(lambda: dlg.descendants(control_type="Edit"), []) or []
+        if campos:
+            self._limpar_e_digitar(campos[0], codigo)
+        else:  # sem campo pela acessibilidade: o cursor já abre no campo do código
+            self._digitar(codigo)
+        self._dormir(0.8)
+        acessar = _seguro(lambda: [b for b in dlg.descendants(control_type="Button") if normal(b.window_text()) == "acessar"])
+        if acessar:
+            acessar[0].click_input()
+        else:
+            self._teclas("enter")
+        fim = time.monotonic() + 15
+        while self._troca_de_empresas(tempo=0) is not None:
+            if time.monotonic() >= fim:
+                raise Travou(f"A troca de empresas não aceitou o código {codigo} (empresa inativa, de outro módulo ou código errado?).")
+            self._dormir(0.7)
         self._dormir(1.5)
-        ativa = self._janela_ativa()
-        if ativa is None or _seguro(lambda: ativa.handle) == _seguro(lambda: principal.handle):
-            raise Travou("A janela de troca de empresa não abriu com F8. Escreva no passo a passo o caminho (Menu, Preencher, Clicar).")
-        self._digitar(str(p.get("valor") or ""))
-        self._teclas("enter")
-        self._dormir(2)
 
     def _p_menu(self, p: dict) -> None:
         caminho = [str(x) for x in p.get("caminho") or []]

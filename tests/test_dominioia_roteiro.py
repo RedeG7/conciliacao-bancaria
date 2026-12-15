@@ -145,3 +145,89 @@ def test_retoma_de_onde_o_servidor_mandou_e_para_quando_pedem(tmp_path):
     assert ex.feitos == ["preencher"]
     ctx.parar.set()
     assert rt.rodar_roteiro(ctx, tmp_path, {"passos": PASSOS, "de": 0}, lambda m: cli.passo(1, [], m), ex, ag.ler_arquivo) == {"acao": "parado"}
+
+
+# --- troca de empresa com o diálogo DENTRO da janela principal (como no Domínio Folha)
+class _Info:
+    def __init__(self, tipo, nome):
+        self.control_type, self.name = tipo, nome
+
+
+class _El:
+    def __init__(self, tipo, nome, filhos=(), ao_clicar=None):
+        self.element_info = _Info(tipo, nome)
+        self.filhos = list(filhos)
+        self.ao_clicar = ao_clicar
+        self.cliques = 0
+        self.handle = id(self)
+
+    def window_text(self):
+        return self.element_info.name
+
+    def descendants(self, control_type=None):
+        saida = []
+        for f in self.filhos:
+            saida += [f] + f.descendants()
+        return [x for x in saida if control_type is None or x.element_info.control_type == control_type]
+
+    def click_input(self):
+        self.cliques += 1
+        if self.ao_clicar:
+            self.ao_clicar()
+
+    def set_focus(self):
+        pass
+
+    def is_selected(self):
+        return True
+
+
+def test_troca_de_empresa_com_dialogo_dentro_da_principal():
+    digitado, teclas = [], []
+    campo = _El("Edit", "")
+    principal = _El("Window", "Domínio Folha - Versão: 10.6A-11")
+
+    def fechar_dialogo():
+        principal.filhos.remove(dlg)
+
+    acessar = _El("Button", "Acessar", ao_clicar=fechar_dialogo)
+    dlg = _El("Window", "Troca de empresas", [_El("RadioButton", "Código"), campo, acessar, _El("Button", "Fechar")])
+
+    def tecla(*combo):
+        teclas.append(combo)
+        if combo == ("f8",):
+            principal.filhos.append(dlg)
+
+    w = rt.DominioWindows.__new__(rt.DominioWindows)
+    w._dormir = lambda _s: None
+    w._principal = lambda: principal
+    w._janelas = lambda: [principal]  # o Windows diz que a principal está em primeiro plano
+    w._uia = type("D", (), {"windows": lambda self: [principal]})()
+    w._teclas = tecla
+    w._digitar = digitado.append
+    w._p_empresa({"tipo": "empresa", "valor": "33"})
+    assert ("f8",) in teclas
+    assert digitado == ["33"]
+    assert campo.cliques == 1 and acessar.cliques == 1
+    assert dlg not in principal.filhos
+
+
+def test_troca_de_empresa_que_nao_aceita_o_codigo_trava(monkeypatch):
+    principal = _El("Window", "Domínio Folha")
+    dlg = _El("Window", "Troca de empresas", [_El("Edit", ""), _El("Button", "Acessar")])
+    principal.filhos.append(dlg)
+    relogio = iter(range(0, 1000, 5))
+    monkeypatch.setattr(rt.time, "monotonic", lambda: next(relogio))
+    w = rt.DominioWindows.__new__(rt.DominioWindows)
+    w._dormir = lambda _s: None
+    w._principal = lambda: principal
+    w._janelas = lambda: [principal]
+    w._uia = type("D", (), {"windows": lambda self: [principal]})()
+    w._teclas = lambda *c: None
+    w._digitar = lambda t: None
+    try:
+        w._p_empresa({"tipo": "empresa", "valor": "999"})
+    except rt.Travou as exc:
+        assert "999" in str(exc)
+    else:
+        raise AssertionError("devia travar")
