@@ -84,6 +84,10 @@ class Cliente:
         """Avisa que o programa do agente teve um erro nesta tarefa (ela para e espera uma pessoa)."""
         return self._pedir("POST", f"/api/agente/tarefas/{int(tarefa_id)}/falha", {"motivo": str(motivo)[:300]})
 
+    def diagnostico(self, dados: dict) -> dict:
+        """Manda ao Domínio IA o que o Windows enxerga da janela do Domínio."""
+        return self._pedir("POST", "/api/agente/diagnostico", dados, timeout=TIMEOUT_PASSO_S)
+
     def baixar_arquivo(self, tarefa_id: int, arquivo_id: int) -> bytes:
         """Arquivo de apoio da tarefa (só sai para o agente que está com ela)."""
         cab = {"Authorization": f"Bearer {self.token}", "X-Usuario-Windows": self.usuario_windows}
