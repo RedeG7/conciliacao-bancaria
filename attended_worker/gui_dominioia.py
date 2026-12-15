@@ -304,14 +304,24 @@ class App(tk.Tk):
 
         logf = ttk.LabelFrame(self, text="Andamento (sem dados de clientes)")
         logf.pack(fill="both", expand=True, **pad)
-        self.txt_log = tk.Text(logf, height=16, state="disabled", wrap="word")
-        self.txt_log.pack(fill="both", expand=True, padx=6, pady=6)
+        rolagem = ttk.Scrollbar(logf, orient="vertical")
+        rolagem.pack(side="right", fill="y", padx=(0, 6), pady=6)
+        self.txt_log = tk.Text(logf, height=16, state="disabled", wrap="word", yscrollcommand=rolagem.set)
+        self.txt_log.pack(side="left", fill="both", expand=True, padx=(6, 0), pady=6)
+        rolagem.configure(command=self.txt_log.yview)
 
     def _log(self, texto: str) -> None:
         def escrever() -> None:
             self.txt_log.configure(state="normal")
+            # só acompanha o fim se a pessoa não rolou para cima para ler algo
+            no_fim = self.txt_log.yview()[1] >= 0.999
             self.txt_log.insert("end", texto + "\n")
-            self.txt_log.see("end")
+            # guarda as últimas 2.000 linhas
+            excesso = int(self.txt_log.index("end-1c").split(".")[0]) - 2000
+            if excesso > 0:
+                self.txt_log.delete("1.0", f"{excesso + 1}.0")
+            if no_fim:
+                self.txt_log.see("end")
             self.txt_log.configure(state="disabled")
         self.after(0, escrever)
 
