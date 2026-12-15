@@ -422,6 +422,22 @@ class App(tk.Tk):
         self.destroy()
 
 
+def ambiente_para_reabrir(base: dict | None = None) -> dict:
+    """Ambiente para abrir o exe novo sem herdar a pasta temporária deste.
+
+    O exe do PyInstaller extrai tudo numa pasta _MEI... e aponta TCL_LIBRARY,
+    TK_LIBRARY e as variáveis _PYI_/_MEI para ela. Se o processo novo herdar
+    isso, procura o Tcl numa pasta que some quando este fecha ("couldn't read
+    file .../_tcl_data/init.tcl").
+    """
+    env = dict(os.environ if base is None else base)
+    for k in list(env):
+        if k.upper() in ("TCL_LIBRARY", "TK_LIBRARY", "TCLLIBPATH") or k.upper().startswith(("_MEI", "_PYI")):
+            env.pop(k)
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
+
+
 def _janela_de_atualizacao() -> bool:
     exe = Path(sys.executable).resolve()
     raiz = tk.Tk()
@@ -438,7 +454,8 @@ def _janela_de_atualizacao() -> bool:
     threading.Thread(target=trabalho, daemon=True).start()
     raiz.mainloop()
     if resultado.get("r") == "atualizado":
-        subprocess.Popen([str(exe)], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+        subprocess.Popen([str(exe)], env=ambiente_para_reabrir(), close_fds=True,
+                         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
         return True
     return False
 
