@@ -12,7 +12,7 @@ import { whatsapp, PASTA_UPLOADS } from './whatsapp.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { emitir, emitirPara } from './eventos.js';
-import { pode, podeUsarConexao } from './acesso.js';
+import { pode, podeUsarConexao, SETORES_DO_ATENDENTE } from './acesso.js';
 import { iaConversa, responderCliente, comportamentos } from './bot.js';
 import { transcreverAudio } from './ia.js';
 import { lerNota, primeiroNome, formatarTelefone, chaveComparacao } from './util.js';
@@ -23,7 +23,7 @@ const urlMidia = (arquivo) => (arquivo ? `/midia/${arquivo}` : null);
 
 export const CAMPOS_LISTA = `
   a.*, c.nome AS contato_nome, c.empresa AS contato_empresa, c.documento AS contato_documento,
-  s.nome AS setor_nome, s.cor AS setor_cor, u.nome AS atendente_nome, x.nome AS conexao_nome,
+  s.nome AS setor_nome, s.cor AS setor_cor, u.nome AS atendente_nome, u.setores AS atendente_setores, x.nome AS conexao_nome,
   (SELECT corpo FROM mensagens m WHERE m.atendimento_id = a.id AND m.autor <> 'nota' ORDER BY m.criado_em DESC, m.id DESC LIMIT 1) AS ultima_mensagem,
   (SELECT midia_tipo FROM mensagens m WHERE m.atendimento_id = a.id AND m.autor <> 'nota' ORDER BY m.criado_em DESC, m.id DESC LIMIT 1) AS ultima_midia`;
 
@@ -54,7 +54,7 @@ export async function statusNoWhatsApp({ conexaoId, office, waId, status }) {
     for (const [k, v] of statusPendente) if (Date.now() - v.em > 120000) statusPendente.delete(k);
     return;
   }
-  const dono = await um('SELECT id, setor_id, atendente_id, status, grupo, conexao_id FROM atendimentos WHERE id = $1', [m.atendimento_id]);
+  const dono = await um(`SELECT id, setor_id, atendente_id, status, grupo, conexao_id, ${SETORES_DO_ATENDENTE} FROM atendimentos WHERE id = $1`, [m.atendimento_id]);
   emitir(office, 'mensagem-alterada', m, dono);
 }
 
@@ -75,7 +75,7 @@ export async function gravarMensagem({ atendimento, autor, autorId = null, autor
     m.status_wa = st;
   }
   await q('UPDATE atendimentos SET ultima_mensagem_em = GREATEST(ultima_mensagem_em, $2) WHERE id = $1', [atendimento.id, data]);
-  const dono = await um('SELECT id, setor_id, atendente_id, status, grupo, conexao_id FROM atendimentos WHERE id = $1', [atendimento.id]);
+  const dono = await um(`SELECT id, setor_id, atendente_id, status, grupo, conexao_id, ${SETORES_DO_ATENDENTE} FROM atendimentos WHERE id = $1`, [atendimento.id]);
   emitir(atendimento.office, 'mensagem', m, dono || atendimento);
   return m;
 }
@@ -555,7 +555,7 @@ export async function apagarMensagem(office, msgId, usuario) {
 async function marcarApagada(office, m, por) {
   const b = await um('UPDATE mensagens SET apagada_em = NOW(), apagada_por = $2 WHERE id = $1 AND apagada_em IS NULL RETURNING *', [m.id, por]);
   if (!b) return m;
-  const dono = await um('SELECT id, setor_id, atendente_id, status, grupo, conexao_id FROM atendimentos WHERE id = $1', [b.atendimento_id]);
+  const dono = await um(`SELECT id, setor_id, atendente_id, status, grupo, conexao_id, ${SETORES_DO_ATENDENTE} FROM atendimentos WHERE id = $1`, [b.atendimento_id]);
   emitir(office, 'mensagem-apagada', b, dono);
   return b;
 }
@@ -596,7 +596,7 @@ export async function editarMensagem(office, msgId, usuario, texto) {
 
 async function marcarEditada(office, m, texto) {
   const b = await um('UPDATE mensagens SET corpo = $2, editada_em = NOW() WHERE id = $1 RETURNING *', [m.id, texto]);
-  const dono = await um('SELECT id, setor_id, atendente_id, status, grupo, conexao_id FROM atendimentos WHERE id = $1', [b.atendimento_id]);
+  const dono = await um(`SELECT id, setor_id, atendente_id, status, grupo, conexao_id, ${SETORES_DO_ATENDENTE} FROM atendimentos WHERE id = $1`, [b.atendimento_id]);
   emitir(office, 'mensagem-alterada', b, dono);
   return b;
 }

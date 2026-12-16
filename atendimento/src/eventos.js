@@ -31,6 +31,11 @@ export function online(office) {
   return ids;
 }
 
+// O gestor mudou setores, conexões ou permissões: vale na hora para quem já está com a tela aberta
+export function atualizarAcesso(office, id, acesso) {
+  for (const { usuario } of clientes.get(office) || []) if (usuario?.id === id) Object.assign(usuario, acesso);
+}
+
 // Aviso só para algumas pessoas (ids) do escritório; ids = null: todas
 export function emitirPara(office, ids, tipo, dados = {}) {
   const msg = `event: ${tipo}\ndata: ${JSON.stringify(dados)}\n\n`;

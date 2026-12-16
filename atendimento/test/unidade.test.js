@@ -174,3 +174,16 @@ test('puxar atendimento: ligado por padrão e o gestor pode desligar', async () 
   assert.equal(permissoesEfetivas('atendente', null).puxar, true);
   assert.equal(permissoesEfetivas('atendente', { puxar: false }).puxar, false);
 });
+
+test('conversa sem setor com outro atendente: só de colega do mesmo setor', async () => {
+  const { podeVer, permissoesEfetivas, condicaoSQL } = await import('../src/acesso.js');
+  const u = { id: 2, papel: 'atendente', setores: [10], permissoes: permissoesEfetivas('atendente', { ver_sem_setor: true }, [10]) };
+  const c = { setor_id: null, atendente_id: 1, status: 'atendimento' };
+  assert.equal(podeVer(u, { ...c, atendente_setores: [10, 11] }), true);
+  assert.equal(podeVer(u, { ...c, atendente_setores: [11] }), false);
+  assert.equal(podeVer(u, { ...c, atendente_setores: [] }), false);
+  assert.equal(podeVer(u, { ...c, atendente_id: null, status: 'fila' }), true);
+  assert.ok(condicaoSQL(u, ['x']).includes('sa.setores && $2::int[]'));
+  // quem pode ver outros setores continua vendo
+  assert.equal(podeVer({ ...u, permissoes: { ...u.permissoes, ver_outros_setores: true } }, { ...c, atendente_setores: [11] }), true);
+});

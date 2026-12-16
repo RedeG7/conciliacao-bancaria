@@ -2339,6 +2339,7 @@ function editarPessoa(u = null) {
       </div>
       <div data-painel="perm" hidden>
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px"><p style="margin:0;color:var(--text-2);flex:1;min-width:220px">O que esta pessoa pode ver e fazer. Ajustes (setores, equipe, IA) é sempre só do gestor.</p><button type="button" class="btn p" id="u-padrao">Voltar ao padrão do papel</button></div>
+        <div class="ajuda" id="u-aviso-setor" style="margin:0 0 6px" hidden>Nenhum setor marcado na aba <b>Geral</b>: esta pessoa vê as conversas de <b>todos</b> os departamentos. Marque o setor dela para limitar.</div>
         <div class="grade-perm">${cat.lista.map(([k, t, d]) => `<label class="linha-chave"><span class="chave"><input type="checkbox" data-perm="${k}"><span></span></span><span class="txt"><b>${h(t)}</b><p>${h(d)}</p></span></label>`).join('')}</div>
       </div>`,
     pe: `${u && !u.ultimo_acesso ? '<button class="btn perigo" id="u-del" style="margin-right:auto">Excluir</button>' : ''}<button class="btn" data-fechar>Cancelar</button><button class="btn primario" id="u-ok">${u ? 'Salvar' : 'Cadastrar'}</button>`,
@@ -2352,6 +2353,7 @@ function editarPessoa(u = null) {
       $$('[data-aba-p]', el).forEach((b) => b.onclick = () => {
         $$('[data-aba-p]', el).forEach((x) => x.classList.toggle('ativa', x === b));
         $$('[data-painel]', el).forEach((p) => { p.hidden = p.dataset.painel !== b.dataset.abaP; });
+        $('#u-aviso-setor', el).hidden = temSetores();
       });
       $('#u-padrao', el).onclick = () => { marcar(padraoDo($('#u-papel', el).value, temSetores())); toast('Permissões no padrão do papel. Salve para gravar.'); };
       // pessoa nova: as permissões acompanham o papel e os setores escolhidos

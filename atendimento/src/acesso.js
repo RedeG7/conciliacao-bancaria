@@ -6,9 +6,9 @@
 // [chave, título, explicação]
 export const PERMISSOES = [
   ['ver_fila', 'Ver a fila', 'Conversas aguardando atendente e as que estão com a IA.'],
-  ['ver_sem_setor', 'Ver atendimentos sem setor', 'Conversas que ainda não têm setor definido.'],
-  ['ver_outros_setores', 'Ver atendimentos de outros setores', 'Só faz diferença para quem tem setores marcados.'],
-  ['ver_outros_atendentes', 'Ver conversas de outros atendentes', 'Desligado: vê só a fila e as conversas dela.'],
+  ['ver_sem_setor', 'Ver atendimentos sem setor', 'Conversas que ainda não têm setor definido. Se já estão com alguém, só aparecem as de colegas do mesmo setor.'],
+  ['ver_outros_setores', 'Ver atendimentos de outros setores', 'Desligado: vê só os setores marcados na aba Geral. Sem nenhum setor marcado, a pessoa vê todos.'],
+  ['ver_outros_atendentes', 'Ver conversas de outros atendentes', 'Conversas dos colegas do mesmo setor. Desligado: vê só a fila e as conversas dela.'],
   ['grupos', 'Ver e responder grupos', 'Conversas de grupos do WhatsApp.'],
   ['finalizar_fila', 'Finalizar atendimentos da fila', 'Finalizar sem antes assumir a conversa.'],
   ['transferir', 'Transferir atendimentos', 'Para outro setor ou outra pessoa.'],
@@ -60,7 +60,10 @@ export const podeUsarConexao = (u, id) => !limitaConexoes(u) || u.conexoes.map(N
 const perms = (u) => u?.permissoes || permissoesEfetivas(u?.papel, null, u?.setores);
 export const pode = (u, chave) => !!perms(u)[chave];
 
-// a: { setor_id, atendente_id, status, grupo }
+// setores de quem está com a conversa (para as que não têm setor definido)
+export const SETORES_DO_ATENDENTE = '(SELECT sa.setores FROM usuarios sa WHERE sa.id = atendente_id) AS atendente_setores';
+
+// a: { setor_id, atendente_id, atendente_setores, status, grupo }
 export function podeVer(u, a) {
   if (!a) return false;
   if (a.atendente_id != null && Number(a.atendente_id) === Number(u?.id)) return true;
@@ -71,6 +74,11 @@ export function podeVer(u, a) {
   if (a.grupo) return !!p.grupos;
   if (a.setor_id == null) {
     if (!p.ver_sem_setor) return false;
+    // sem setor, mas já com alguém: conta o setor de quem está atendendo
+    if (a.atendente_id != null && restrito(u) && !p.ver_outros_setores) {
+      const meus = u.setores.map(Number);
+      if (!(a.atendente_setores || []).some((s) => meus.includes(Number(s)))) return false;
+    }
   } else if (restrito(u) && !p.ver_outros_setores && !u.setores.map(Number).includes(Number(a.setor_id))) {
     return false;
   }
@@ -98,11 +106,13 @@ function condicaoBase(u, params, alias) {
   const todosSetores = !restrito(u) || !!p.ver_outros_setores;
   if (!(semSetor && todosSetores)) {
     const partes = [];
-    if (semSetor) partes.push(`${t}.setor_id IS NULL`);
     if (todosSetores) partes.push(`${t}.setor_id IS NOT NULL`);
     else {
       params.push(u.setores.map(Number));
-      partes.push(`${t}.setor_id = ANY($${params.length}::int[])`);
+      const n = params.length;
+      partes.push(`${t}.setor_id = ANY($${n}::int[])`);
+      // sem setor: as que ninguém pegou e as que estão com colega do mesmo setor
+      if (semSetor) partes.push(`(${t}.setor_id IS NULL AND (${t}.atendente_id IS NULL OR EXISTS (SELECT 1 FROM usuarios sa WHERE sa.id = ${t}.atendente_id AND sa.setores && $${n}::int[])))`);
     }
     conds.push(`(${partes.join(' OR ')})`);
   }

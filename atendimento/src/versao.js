@@ -1,8 +1,16 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.23.0';
+export const VERSAO = '1.23.1';
 
 export const NOVIDADES = [
+  {
+    versao: '1.23.1',
+    data: '2026-12-16',
+    itens: [
+      'Permissão "Ver conversas de outros atendentes": mostra só as conversas do departamento da pessoa. As conversas sem setor que já estão com alguém de outro departamento não aparecem mais',
+      'Ajustes › Equipe: aviso quando a pessoa não tem setor marcado (nesse caso ela vê todos os departamentos), e a mudança de permissão vale na hora para quem está com o sistema aberto',
+    ],
+  },
   {
     versao: '1.23.0',
     data: '2026-12-15',

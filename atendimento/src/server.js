@@ -10,7 +10,7 @@ import {
 } from './auth.js';
 import { lerConfig, salvarConfig, configParaTela, apagarChave } from './config.js';
 import { whatsapp, PASTA_UPLOADS, salvarArquivo } from './whatsapp.js';
-import { assinar, emitir, online } from './eventos.js';
+import { assinar, emitir, online, atualizarAcesso } from './eventos.js';
 import * as atend from './atendimentos.js';
 import { relatorio, agora, painel, linhasExportacao, paraCSV } from './relatorios.js';
 import { resumirParaAtendente, comportamentos } from './bot.js';
@@ -21,7 +21,7 @@ import * as chat from './chat.js';
 import { validarHorario } from './horario.js';
 import { importarHistorico, salvarAgenda } from './historico.js';
 import {
-  podeVer, condicaoSQL, pode, podeUsarConexao, PERMISSOES, permissoesPadrao, permissoesEfetivas, limparPermissoes,
+  podeVer, condicaoSQL, SETORES_DO_ATENDENTE, pode, podeUsarConexao, PERMISSOES, permissoesPadrao, permissoesEfetivas, limparPermissoes,
 } from './acesso.js';
 
 const exigirPermissao = (chave) => (req, res, next) => (pode(req.usuario, chave)
@@ -128,7 +128,7 @@ api.get('/eventos', (req, res) => assinar(req.office, res, req.usuario));
 
 // atendimento de setor que a pessoa não atende: nem abre, nem mexe
 api.use('/atendimentos/:id', r(async (req, res, next) => {
-  const a = await um('SELECT id, setor_id, atendente_id, status, grupo, conexao_id FROM atendimentos WHERE office = $1 AND id = $2', [req.office, Number(req.params.id)]);
+  const a = await um(`SELECT id, setor_id, atendente_id, status, grupo, conexao_id, ${SETORES_DO_ATENDENTE} FROM atendimentos WHERE office = $1 AND id = $2`, [req.office, Number(req.params.id)]);
   if (!a || !podeVer(req.usuario, a)) return res.status(404).json({ erro: 'Atendimento não encontrado ou de outro setor.' });
   next();
 }));
@@ -179,7 +179,7 @@ api.get('/atendimentos/:id', r(async (req, res) => {
   const [mensagens, contato, anteriores] = await Promise.all([
     atend.mensagensDo(req.office, a.id),
     um(`SELECT c.*, (SELECT COALESCE(json_agg(json_build_object('tipo', i.tipo, 'numero', i.numero) ORDER BY i.id), '[]') FROM contato_identificadores i WHERE i.contato_id = c.id) AS identificadores FROM contatos c WHERE c.id = $1`, [a.contato_id]),
-    todos(`SELECT id, protocolo, status, assunto, criado_em, finalizado_em, avaliacao, setor_id, atendente_id, grupo, conexao_id FROM atendimentos
+    todos(`SELECT id, protocolo, status, assunto, criado_em, finalizado_em, avaliacao, setor_id, atendente_id, grupo, conexao_id, ${SETORES_DO_ATENDENTE} FROM atendimentos
             WHERE office = $1 AND telefone = $2 AND id <> $3 AND unido_a IS NULL ORDER BY criado_em DESC LIMIT 30`, [req.office, a.telefone, a.id])
       .then((l) => l.filter((x) => podeVer(req.usuario, x)).slice(0, 10)),
   ]);
@@ -475,7 +475,7 @@ gestor.put('/equipe/:id', r(async (req, res) => {
             permissoes = CASE WHEN $8::jsonb IS NULL THEN permissoes ELSE $8::jsonb END,
             conexoes = CASE WHEN $11 THEN $9::int[] ELSE conexoes END, conexao_padrao = CASE WHEN $11 THEN $10::int ELSE conexao_padrao END
       WHERE office = $1 AND id = $2
-     RETURNING id, login, nome, papel, setores, conexoes, conexao_padrao, whatsapp, ativo`,
+     RETURNING id, login, nome, papel, setores, conexoes, conexao_padrao, whatsapp, ativo, permissoes`,
     [req.office, Number(req.params.id), b.papel === 'gestor' ? 'gestor' : 'atendente',
       (b.setores || []).map(Number).filter(Boolean), String(b.whatsapp || '').replace(/\D/g, '') || null, b.ativo !== false, String(b.nome || '').trim(),
       b.permissoes && typeof b.permissoes === 'object' ? JSON.stringify(limparPermissoes(b.permissoes)) : null,
@@ -483,6 +483,8 @@ gestor.put('/equipe/:id', r(async (req, res) => {
   );
   if (!u) throw new Error('Usuário não encontrado.');
   if (!u.ativo) await q('DELETE FROM sessoes WHERE usuario_id = $1', [u.id]);
+  u.permissoes = permissoesEfetivas(u.papel, u.permissoes, u.setores);
+  atualizarAcesso(req.office, u.id, { papel: u.papel, setores: u.setores, conexoes: u.conexoes, permissoes: u.permissoes });
   res.json(u);
 }));
 
