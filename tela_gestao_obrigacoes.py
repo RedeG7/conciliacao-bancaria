@@ -91,6 +91,26 @@ def _acao_entrega(eid: int, modo: str) -> None:
     st.session_state["go_l_acao"] = (eid, modo)
 
 
+def _marcadas() -> set:
+    """Ids marcados para o lote (valem entre as páginas da lista)."""
+    return st.session_state.setdefault("go_l_marcadas", set())
+
+
+def _marcar(chave: str, ids: list[int]) -> None:
+    if st.session_state.get(chave):
+        _marcadas().update(ids)
+    else:
+        _marcadas().difference_update(ids)
+
+
+def _marcar_todas(ids: list[int]) -> None:
+    st.session_state["go_l_marcadas"] = set(ids)
+
+
+def _abrir_lote(modo: str) -> None:
+    st.session_state["go_l_lote"] = modo
+
+
 def _lista(esc: str, usuario: str, pode_configurar: bool) -> None:
     hoje = datetime.now(go.FUSO).date()
     # Entregas geradas sozinhas (mês corrente e próximo); a API também gera todo dia.
@@ -169,17 +189,40 @@ def _lista(esc: str, usuario: str, pode_configurar: bool) -> None:
         ".go-cab{font-size:.8rem;font-weight:700;opacity:.75}"
         ".go-sel{padding:1px 7px;border-radius:4px;font-size:.78rem;font-weight:700;white-space:nowrap}</style>",
         unsafe_allow_html=True)
-    larg = [4, 1.9, 2.2, 1.1, 1.3, 0.45, 0.45]
-    cab = st.columns(larg)
-    for c, t in zip(cab, ["Obrigação / Empresa", "Prazo", "Dpto - Resp.", "Compet.", "Protocolo", "", ""]):
+    da_pagina = vis[(pag - 1) * _POR_PAGINA_ENT: pag * _POR_PAGINA_ENT]
+    pend = [e for e in vis if e["status"] == go.PENDENTE]
+    # só conta o que está no filtro: nada escondido entra no lote
+    lote = [e for e in pend if e["id"] in _marcadas()]
+    if pend:
+        l = st.columns([1.5, 1.5, 1.7, 1.3, 1.6], vertical_alignment="center")
+        l[0].button(f"Dar baixa em lote ({len(lote)})", icon=":material/thumb_up:", type="primary", key="go_l_lote_ent",
+                    disabled=not lote, on_click=_abrir_lote, args=("entregar",), use_container_width=True)
+        l[1].button(f"Dispensar em lote ({len(lote)})", icon=":material/close:", key="go_l_lote_disp",
+                    disabled=not lote, on_click=_abrir_lote, args=("dispensar",), use_container_width=True)
+        l[2].button(f"Marcar todas do filtro ({len(pend)})", key="go_l_todas", type="tertiary",
+                    disabled=len(lote) == len(pend), on_click=_marcar_todas, args=([e["id"] for e in pend],))
+        l[3].button("Limpar seleção", key="go_l_nenhuma", type="tertiary", disabled=not lote,
+                    on_click=_marcar_todas, args=([],))
+    larg = [0.3, 4, 1.9, 2.2, 1.1, 1.3, 0.45, 0.45]
+    cab = st.columns(larg, vertical_alignment="center")
+    pend_pag = [e["id"] for e in da_pagina if e["status"] == go.PENDENTE]
+    if pend_pag:
+        st.session_state["go_l_sel_pag"] = all(i in _marcadas() for i in pend_pag)
+        cab[0].checkbox("Marcar a página", key="go_l_sel_pag", label_visibility="collapsed",
+                        help="Marcar todas desta página", on_change=_marcar, args=("go_l_sel_pag", pend_pag))
+    for c, t in zip(cab[1:], ["Obrigação / Empresa", "Prazo", "Dpto - Resp.", "Compet.", "Protocolo", "", ""]):
         c.markdown(f"<span class='go-cab'>{t}</span>", unsafe_allow_html=True)
-    for e in vis[(pag - 1) * _POR_PAGINA_ENT: pag * _POR_PAGINA_ENT]:
+    for e in da_pagina:
         sit = go.situacao_entrega(e, hoje)
         if sit == "Pendente" and e.get("prazo") == hoje:
             sit = "Vence hoje"
         cor, fundo, rotulo = _COR_SIT.get(sit, ("#333", "transparent", sit))
         with st.container(key=f"go_l_lin_{e['id']}"):
-            c = st.columns(larg, vertical_alignment="center")
+            sel, *c = st.columns(larg, vertical_alignment="center")
+            if e["status"] == go.PENDENTE:
+                k = f"go_l_sel_{e['id']}"
+                st.session_state[k] = e["id"] in _marcadas()
+                sel.checkbox("Marcar", key=k, label_visibility="collapsed", on_change=_marcar, args=(k, [e["id"]]))
             c[0].button(e["obrigacao"], key=f"go_l_obr_{e['id']}", type="tertiary", on_click=_acao_entrega,
                         args=(e["id"], "ver"), help="Abrir a entrega")
             cod = e.get("empresa_codigo") or ""
@@ -215,11 +258,42 @@ def _lista(esc: str, usuario: str, pode_configurar: bool) -> None:
         st.session_state["go_l_pag"] = pag + 1
         st.rerun()
 
+    modo_lote = st.session_state.pop("go_l_lote", None)
     acao = st.session_state.pop("go_l_acao", None)
-    if acao:
+    if modo_lote and lote:
+        _dialogo_lote(esc, usuario, lote, hoje, modo_lote)
+    elif acao:
         sel = next((x for x in vis if x["id"] == acao[0]), None)
         if sel:
             _dialogo_entrega(esc, usuario, sel, hoje, acao[1])
+
+
+@st.dialog("Em lote", width="large")
+def _dialogo_lote(esc: str, usuario: str, lote: list[dict], hoje: date, modo: str) -> None:
+    dispensar = modo == "dispensar"
+    exigem = [] if dispensar else [e for e in lote if e.get("exigir_robo")]
+    valem = [e for e in lote if e not in exigem]
+    st.markdown(f"**{'Dispensar' if dispensar else 'Dar baixa em'} {len(valem)} entrega(s)**")
+    if exigem:
+        st.warning(f"Fora do lote: {len(exigem)}. Continua pendente o que exige o documento: "
+                   + ", ".join(sorted({e["obrigacao"] for e in exigem})) + ".")
+    if not valem:
+        return
+    st.dataframe([{"Obrigação": e["obrigacao"], "Empresa": e["empresa"], "Competência": _mes_txt(e["competencia"]),
+                   "Prazo": go.data_br(e["prazo"]), "Situação": go.situacao_entrega(e, hoje)} for e in valem],
+                 hide_index=True, use_container_width=True, height=min(38 + 35 * len(valem), 260))
+    just = st.text_area("Justificativa (vale para todas)", key="go_l_lote_just")
+    if not dispensar:
+        st.caption("A baixa em lote não envia documento nem e-mail ao cliente.")
+    if st.button("Confirmar", type="primary", key="go_l_lote_ok", icon=":material/check:"):
+        try:
+            r = go.baixar_em_lote(esc, [e["id"] for e in valem], usuario, just, dispensar)
+        except go.ErroGestao as x:
+            st.error(str(x))
+            return
+        _marcar_todas([])
+        _ok(f"{r['feitas']} entrega(s) {'dispensada(s)' if dispensar else 'com baixa'} em lote.")
+        st.rerun()
 
 
 @st.dialog("Entrega", width="large")

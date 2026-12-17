@@ -61,8 +61,13 @@ log = logging.getLogger(__name__)
 
 # Versão do app, mostrada na tela. A cada atualização: suba VERSAO e
 # acrescente a entrada no topo de NOVIDADES (o teste confere que batem).
-VERSAO = "1.23"
+VERSAO = "1.24"
 NOVIDADES = [
+    ("1.24", "17/12/2026", [
+        "Lista de Entregas: baixa em lote. Marque as entregas na caixinha de cada linha (ou a página, ou todas do "
+        "filtro) e use 'Dar baixa em lote' ou 'Dispensar em lote', com uma justificativa obrigatória que fica "
+        "gravada em todas. Obrigações que exigem o documento ficam de fora da baixa em lote.",
+    ]),
     ("1.23", "08/12/2026", [
         "Departamentos (como em Sistema > Departamentos do Acessórias): cada departamento escolhe quando o e-mail "
         "sai: na hora (um e-mail por documento), de hora em hora, no próximo dia, num dia da semana, no N° dia útil "

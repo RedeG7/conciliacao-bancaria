@@ -1557,6 +1557,32 @@ def dispensar(esc: str, entrega_id: int, usuario: str, justificativa: str) -> No
         conn.commit()
 
 
+def baixar_em_lote(esc: str, ids: list[int], usuario: str, justificativa: str, dispensar: bool = False) -> dict:
+    """Dá baixa (ou dispensa) em várias entregas com uma só justificativa.
+    Só mexe nas que ainda estão pendentes; na baixa, pula as obrigações que
+    exigem o documento. Devolve {feitas, exigem_documento}."""
+    justificativa = (justificativa or "").strip()
+    if not justificativa:
+        raise ErroGestao("Informe a justificativa")
+    ids = [int(i) for i in ids]
+    if not ids:
+        raise ErroGestao("Selecione ao menos uma entrega")
+    with auth.conectar() as conn:
+        exigem = 0 if dispensar else conn.execute("""
+            SELECT COUNT(*) AS n FROM obg_entregas t JOIN obg_obrigacoes o ON o.id = t.obrigacao_id
+             WHERE t.escritorio_id = %s AND t.id = ANY(%s) AND t.status = 'pendente' AND o.exigir_robo""",
+                                                  (esc, ids)).fetchone()["n"]
+        feitas = conn.execute("""
+            UPDATE obg_entregas t SET status = %s, justificativa = %s, entregue_por = %s, entregue_em = now()
+              FROM obg_obrigacoes o
+             WHERE o.id = t.obrigacao_id AND t.escritorio_id = %s AND t.id = ANY(%s) AND t.status = 'pendente'
+               AND (%s OR o.exigir_robo IS NOT TRUE)""",
+                              (DISPENSADA if dispensar else ENTREGUE, justificativa, usuario, esc, ids,
+                               dispensar)).rowcount
+        conn.commit()
+    return {"feitas": feitas, "exigem_documento": exigem}
+
+
 def reabrir(esc: str, entrega_id: int) -> None:
     with auth.conectar() as conn:
         conn.execute("""UPDATE obg_entregas SET status = 'pendente', entregue_em = NULL, entregue_por = NULL
