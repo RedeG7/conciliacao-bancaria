@@ -76,6 +76,14 @@ export function textoDaMensagem(m) {
   return null;
 }
 
+// Nome do arquivo guardado no texto da mensagem ("[Documento] guia - dezembro.pdf - legenda")
+export function nomeDoDocumento(corpo, ext) {
+  const t = String(corpo || '').replace(/^\[Documento\]\s*/, '');
+  const e = String(ext || '').replace(/[^a-z0-9]/gi, '');
+  const p = e && new RegExp(`^([^\\n]+?\\.${e}[a-z0-9]*)(?: - |$)`, 'i').exec(t);
+  return p ? p[1] : t.split(' - ')[0];
+}
+
 // Contato(s) compartilhado(s): nome e números do vCard (waid = número do WhatsApp)
 export function contatosDoVcard(m) {
   const lista = m?.contactsArrayMessage?.contacts || (m?.contactMessage ? [m.contactMessage] : []);

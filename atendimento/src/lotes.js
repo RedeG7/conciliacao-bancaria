@@ -227,7 +227,7 @@ async function registrarNoHistorico(it, legenda, r = {}, data = new Date()) {
   }
   await q('UPDATE lote_itens SET atendimento_id = $2 WHERE id = $1', [it.id, a.id]);
   await gravarMensagem({
-    atendimento: a, autor: 'sistema', autorNome: 'Envio em lote', corpo: legenda || it.arquivo_nome, waId: r.waId || null,
+    atendimento: a, autor: 'sistema', autorNome: 'Envio em lote', corpo: legenda ? `[Documento] ${it.arquivo_nome} - ${legenda}` : it.arquivo_nome, waId: r.waId || null,
     midia: { tipo: r.tipo || 'documento', arquivo: r.arquivo || it.arquivo }, data,
   });
 }

@@ -532,7 +532,7 @@ function abrirMenuMensagem(botao, id) {
   if (!m) return;
   const itens = [];
   if (m.autor !== 'nota' && !m.apagada_em) itens.push(['responder', 'Responder', 'responder']);
-  if (String(m.corpo || '').trim()) itens.push(['copiar', 'Copiar', 'copiar']);
+  if (String(m.corpo || '').trim() && !(m.midia_url && m.corpo === '[Figurinha]')) itens.push(['copiar', 'Copiar', 'copiar']);
   if (m.autor !== 'nota' && (String(m.corpo || '').trim() || m.midia_url)) itens.push(['encaminhar', 'Encaminhar', 'encaminhar']);
   if (podeEditar(m)) itens.push(['editar', 'Editar', 'lapis']);
   if (podeApagar(m)) itens.push(['apagar', 'Apagar', 'lixo']);
@@ -1243,14 +1243,30 @@ function desenharFaixa() {
 // conversa em andamento com outra pessoa: só leitura e nota interna
 const comOutro = (a) => !!a && !a.grupo && a.status === 'atendimento' && a.atendente_id != null && a.atendente_id !== E.eu.usuario.id;
 
+// texto de mensagem com arquivo: sem o rótulo do tipo, e o nome do documento separado da legenda
+function textoDoArquivo(m) {
+  const cru = String(m.corpo || '');
+  let texto = cru.replace(/^\[(Documento|Vídeo|Figurinha|Foto|Áudio)\]\s*/, '');
+  // nome de arquivo enviado antes da 1.21.1 com acento embaralhado ("SimulaÃ§Ã£o"): mostra certo
+  if (/Ã[\u0080-¿]/.test(texto)) { try { texto = decodeURIComponent(escape(texto)); } catch { /* fica como está */ } }
+  if (['imagem', 'audio', 'video'].includes(m.midia_tipo)) return { nome: '', legenda: texto };
+  const ext = (/\.([a-z0-9]+)$/i.exec(m.midia_url) || [])[1] || 'pdf';
+  const p = new RegExp(`^([^\\n]+?\\.${ext}[a-z0-9]*)(?: - ([\\s\\S]+))?$`, 'i').exec(texto);
+  if (p) return { nome: p[1], legenda: p[2] || '' };
+  return cru.startsWith('[Documento]') ? { nome: texto, legenda: '' } : { nome: '', legenda: texto };
+}
+// "[5] [4] guia.pdf" (numeração que vem no nome do arquivo): mostra só "guia.pdf"
+const nomeLimpo = (n) => n.replace(/^(?:\[\d{1,3}\]\s*)+(?=\S)/, '');
+
 function corpoMensagem(m) {
   let midia = '';
+  const arq = m.midia_url ? textoDoArquivo(m) : null;
   if (m.midia_url) {
     const url = h(m.midia_url);
     if (m.midia_tipo === 'imagem') midia = `<a href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="Imagem" loading="lazy"></a>`;
     else if (m.midia_tipo === 'audio') midia = `<audio controls preload="none" src="${url}"></audio>`;
     else if (m.midia_tipo === 'video') midia = `<video controls preload="none" src="${url}" style="max-width:280px;border-radius:10px"></video>`;
-    else midia = `<a class="anexo" href="${url}" target="_blank" rel="noopener">${ic('clipe', 'width="16" height="16"')} Abrir arquivo</a>`;
+    else midia = `<a class="anexo" href="${url}" target="_blank" rel="noopener" title="${h(arq.nome || 'Abrir arquivo')}">${ic('clipe', 'width="16" height="16"')}<span>${h(nomeLimpo(arq.nome) || 'Abrir arquivo')}</span></a>`;
   }
   // contato compartilhado: cartão com "Enviar mensagem" e "Adicionar contato"
   const vcs = m.dados?.contatos;
@@ -1265,11 +1281,9 @@ function corpoMensagem(m) {
         + '</div>';
     }).join('');
   }
-  // com o arquivo na tela, o rótulo [Documento]/[Vídeo] sobra: fica só o nome e a legenda
-  let texto = m.midia_url ? String(m.corpo || '').replace(/^\[(Documento|Vídeo)\]\s*/, '') : m.corpo;
-  // nome de arquivo enviado antes da 1.21.1 com acento embaralhado ("SimulaÃ§Ã£o"): mostra certo
-  if (m.midia_url && /Ã[\u0080-¿]/.test(texto)) { try { texto = decodeURIComponent(escape(texto)); } catch { /* fica como está */ } }
-  return midia + h(texto).replace(/\*([^*\n]+)\*/g, '<b>$1</b>');
+  // com o arquivo na tela, só aparece texto se alguém escreveu junto (legenda)
+  const texto = h(arq ? arq.legenda : m.corpo).replace(/\*([^*\n]+)\*/g, '<b>$1</b>');
+  return midia + (midia && texto ? `<div>${texto}</div>` : texto);
 }
 
 function desenharMensagens(rolar = false) {

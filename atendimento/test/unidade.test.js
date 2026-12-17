@@ -187,3 +187,10 @@ test('conversa sem setor com outro atendente: só de colega do mesmo setor', asy
   // quem pode ver outros setores continua vendo
   assert.equal(podeVer({ ...u, permissoes: { ...u.permissoes, ver_outros_setores: true } }, { ...c, atendente_setores: [11] }), true);
 });
+
+test('nome do documento separado da legenda', async () => {
+  const { nomeDoDocumento } = await import('../src/util.js');
+  assert.equal(nomeDoDocumento('[Documento] guia - dezembro.pdf - Segue a guia', 'pdf'), 'guia - dezembro.pdf');
+  assert.equal(nomeDoDocumento('extrato.PDF', 'pdf'), 'extrato.PDF');
+  assert.equal(nomeDoDocumento('[Documento] contrato', 'bin'), 'contrato');
+});

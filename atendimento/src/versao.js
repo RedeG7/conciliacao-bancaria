@@ -1,8 +1,16 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.23.1';
+export const VERSAO = '1.23.2';
 
 export const NOVIDADES = [
+  {
+    versao: '1.23.2',
+    data: '2026-12-17',
+    itens: [
+      'Conversa: o documento aparece só com o nome dele (clique no nome para abrir), sem numeração como [5] [4] na frente; foto, vídeo e figurinha aparecem sem rótulo. O texto só aparece quando alguém escreveu junto',
+      'Documento enviado pela equipe com legenda: a conversa passa a mostrar o nome do arquivo e a legenda. Encaminhar figurinha não manda mais o texto [Figurinha]',
+    ],
+  },
   {
     versao: '1.23.1',
     data: '2026-12-16',

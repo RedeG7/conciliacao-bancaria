@@ -12,6 +12,7 @@ import { whatsapp, PASTA_UPLOADS } from './whatsapp.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { emitir, emitirPara } from './eventos.js';
+import { nomeDoDocumento } from './util.js';
 import { pode, podeUsarConexao, SETORES_DO_ATENDENTE } from './acesso.js';
 import { iaConversa, responderCliente, comportamentos } from './bot.js';
 import { transcreverAudio } from './ia.js';
@@ -501,7 +502,7 @@ export async function responderMidia(office, id, usuario, arquivo, legenda) {
   const r = await whatsapp.enviarMidia(a.conexao_id, a.telefone, arquivo, assinado ? (legenda ? `${assinado}\n${legenda}` : assinado.replace(/:\*$/, '*')) : legenda);
   const m = await gravarMensagem({
     atendimento: a, autor: 'atendente', autorId: usuario.id, autorNome: usuario.nome,
-    corpo: legenda || (r.tipo === 'documento' ? arquivo.nome : ''), waId: r.waId, midia: { tipo: r.tipo, arquivo: r.arquivo },
+    corpo: r.tipo === 'documento' ? (legenda ? `[Documento] ${arquivo.nome} - ${legenda}` : arquivo.nome) : legenda || '', waId: r.waId, midia: { tipo: r.tipo, arquivo: r.arquivo },
   });
   await q('UPDATE atendimentos SET primeira_resposta_em = COALESCE(primeira_resposta_em, NOW()), nao_lidas = 0 WHERE id = $1', [id]);
   await avisarMudanca(office, id);
@@ -526,8 +527,8 @@ export async function encaminhar(office, msgId, usuario, { numero, nome, conexao
     try { buffer = fs.readFileSync(path.join(PASTA_UPLOADS, arquivo)); } catch { throw new Error('O arquivo desta mensagem não está mais no sistema.'); }
     const ext = (arquivo.split('.').pop() || '').toLowerCase();
     const doc = m.midia_tipo === 'documento';
-    const nomeArq = doc ? String(m.corpo || '').replace(/^\[Documento\]\s*/, '').split(' - ')[0] || arquivo : arquivo;
-    nova = await responderMidia(office, destino.id, usuario, { buffer, mimetype: MIME[ext] || 'application/octet-stream', nome: nomeArq }, doc ? '' : String(m.corpo || ''));
+    const nomeArq = doc ? nomeDoDocumento(m.corpo, ext) || arquivo : arquivo;
+    nova = await responderMidia(office, destino.id, usuario, { buffer, mimetype: MIME[ext] || 'application/octet-stream', nome: nomeArq }, doc ? '' : String(m.corpo || '').replace(/^\[(Vídeo|Figurinha)\]\s*/, ''));
   } else {
     if (!String(m.corpo || '').trim()) throw new Error('Esta mensagem não tem texto para encaminhar.');
     nova = await responder(office, destino.id, usuario, m.corpo);

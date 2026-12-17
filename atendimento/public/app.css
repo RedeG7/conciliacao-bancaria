@@ -239,7 +239,9 @@ textarea.entrada { height: auto; padding: 10px 12px; resize: vertical; min-heigh
 .msg .rod { font-size: 10.5px; color: var(--text-3); text-align: right; margin-top: 2px; }
 .msg img { display: block; max-width: 280px; max-height: 320px; border-radius: 10px; margin: 2px 0 4px; cursor: zoom-in; }
 .msg audio { display: block; max-width: 260px; margin: 2px 0; }
-.msg .anexo { display: inline-flex; align-items: center; gap: 8px; padding: 8px 10px; background: var(--surface-3); border-radius: 10px; text-decoration: none; color: var(--text); font-weight: 600; margin-bottom: 4px; }
+.msg .anexo { display: inline-flex; align-items: center; gap: 8px; padding: 8px 10px; background: var(--surface-3); border-radius: 10px; text-decoration: none; color: var(--text); font-weight: 600; margin-bottom: 4px; max-width: 100%; }
+.msg .anexo svg { flex: none; }
+.msg .anexo span { min-width: 0; overflow-wrap: anywhere; }
 .compositor { flex: none; background: var(--surface); border-top: 1px solid var(--border); padding: 10px 14px 12px; }
 .compositor .modo { display: flex; gap: 4px; margin-bottom: 8px; }
 .compositor .modo button { border: 0; background: none; font-weight: 600; font-size: 12.5px; padding: 5px 10px; border-radius: 8px; color: var(--text-3); cursor: pointer; }
