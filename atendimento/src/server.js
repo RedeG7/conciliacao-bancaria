@@ -18,6 +18,7 @@ import { configIA, rodarIA, MODELOS_PADRAO } from './ia.js';
 import { VERSAO, NOVIDADES } from './versao.js';
 import * as lotes from './lotes.js';
 import * as chat from './chat.js';
+import { pedirFotos } from './fotos.js';
 import { validarHorario } from './horario.js';
 import { importarHistorico, salvarAgenda } from './historico.js';
 import {
@@ -170,6 +171,7 @@ api.get('/atendimentos', r(async (req, res) => {
     ? await todos(`SELECT * FROM (SELECT DISTINCT ON (a.telefone) * FROM (${sql}) a ORDER BY a.telefone, a.ultima_mensagem_em DESC) u
                     ORDER BY u.ultima_mensagem_em DESC LIMIT ${limite}`, params)
     : await todos(`${sql} ORDER BY a.ultima_mensagem_em DESC LIMIT ${limite}`, params);
+  pedirFotos(lista.slice(0, 80));
   res.json(lista);
 }));
 
@@ -192,6 +194,7 @@ api.get('/atendimentos/:id', r(async (req, res) => {
     : [];
   // finalizado com outro atendimento aberto do mesmo cliente: a tela leva até ele
   const aberto = a.status === 'finalizado' ? await atend.abertoDoContato(req.office, a, req.usuario) : null;
+  pedirFotos([a]);
   res.json({ atendimento: a, mensagens, contato, anteriores, historico, aberto });
 }));
 
@@ -269,7 +272,7 @@ api.get('/contatos/sugestoes', exigirPermissao('iniciar'), r(async (req, res) =>
   const digitos = texto.replace(/\D/g, '');
   if (texto.length < 2) return res.json([]);
   res.json(await todos(
-    `SELECT c.id, c.nome, c.empresa, c.telefone,
+    `SELECT c.id, c.nome, c.empresa, c.telefone, c.foto,
             (SELECT a.id FROM atendimentos a WHERE a.contato_id = c.id AND a.status <> 'finalizado' LIMIT 1) AS aberto,
             (SELECT u.nome FROM atendimentos a JOIN usuarios u ON u.id = a.atendente_id
               WHERE a.contato_id = c.id AND a.status = 'atendimento' AND NOT a.grupo AND a.atendente_id <> $5 LIMIT 1) AS com_outro
@@ -285,7 +288,7 @@ api.get('/contatos/sugestoes', exigirPermissao('iniciar'), r(async (req, res) =>
 }));
 api.get('/contatos', exigirPermissao('contatos'), r(async (req, res) => {
   const busca = `%${String(req.query.busca || '').toLowerCase()}%`;
-  res.json(await todos(
+  const lista = await todos(
     `SELECT c.*, (SELECT COALESCE(json_agg(json_build_object('tipo', i.tipo, 'numero', i.numero) ORDER BY i.id), '[]') FROM contato_identificadores i WHERE i.contato_id = c.id) AS identificadores,
             (SELECT COUNT(*)::int FROM atendimentos a WHERE a.contato_id = c.id) AS atendimentos,
             (SELECT MAX(criado_em) FROM atendimentos a WHERE a.contato_id = c.id) AS ultimo
@@ -294,7 +297,9 @@ api.get('/contatos', exigirPermissao('contatos'), r(async (req, res) => {
              OR ($3 <> '' AND EXISTS (SELECT 1 FROM contato_identificadores i WHERE i.contato_id = c.id AND i.numero LIKE '%' || $3 || '%')))
       ORDER BY ultimo DESC NULLS LAST, c.nome LIMIT 500`,
     [req.office, busca, lotes.normalizar(req.query.busca).length >= 3 ? lotes.normalizar(req.query.busca) : '']
-  ));
+  );
+  pedirFotos(lista.slice(0, 80));
+  res.json(lista);
 }));
 api.post('/contatos', exigirPermissao('contatos'), r(async (req, res) => {
   res.json(await atend.salvarContato(req.office, { numero: req.body?.numero, nome: req.body?.nome }));

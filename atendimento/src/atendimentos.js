@@ -23,7 +23,7 @@ const AVALIACAO_VALE_MS = 2 * 24 * 60 * 60 * 1000;
 const urlMidia = (arquivo) => (arquivo ? `/midia/${arquivo}` : null);
 
 export const CAMPOS_LISTA = `
-  a.*, c.nome AS contato_nome, c.empresa AS contato_empresa, c.documento AS contato_documento,
+  a.*, c.nome AS contato_nome, c.empresa AS contato_empresa, c.documento AS contato_documento, c.foto AS contato_foto, c.foto_em AS contato_foto_em,
   s.nome AS setor_nome, s.cor AS setor_cor, u.nome AS atendente_nome, u.setores AS atendente_setores, x.nome AS conexao_nome,
   (SELECT corpo FROM mensagens m WHERE m.atendimento_id = a.id AND m.autor <> 'nota' ORDER BY m.criado_em DESC, m.id DESC LIMIT 1) AS ultima_mensagem,
   (SELECT midia_tipo FROM mensagens m WHERE m.atendimento_id = a.id AND m.autor <> 'nota' ORDER BY m.criado_em DESC, m.id DESC LIMIT 1) AS ultima_midia`;

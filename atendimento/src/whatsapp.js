@@ -493,6 +493,23 @@ class Gerenciador {
     return { status: c.status, qr: c.qr, erro: c.erro, numero: c.numero || null };
   }
 
+  // foto do perfil (miniatura): Buffer, ou null se não tem ou está escondida
+  async fotoPerfil(id, chave) {
+    const c = this.conexoes.get(Number(id));
+    if (!c?.socket || c.status !== 'conectado') throw new Error('Conexão fora do ar.');
+    const jid = String(chave).includes('@') ? chave : await c.jidParaEnvio(chave);
+    let url;
+    try { url = await c.socket.profilePictureUrl(jid, 'preview'); } catch (e) {
+      if (/not-authorized|item-not-found|401|404/i.test(`${e?.message} ${e?.output?.statusCode}`)) return null;
+      throw e;
+    }
+    if (!url) return null;
+    const r = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    if (!r.ok) return null;
+    const b = Buffer.from(await r.arrayBuffer());
+    return b.length > 0 && b.length < 2 * 1024 * 1024 ? b : null;
+  }
+
   // liga/desliga o recebimento de grupos (opção "Receber grupos" da conexão)
   definirGrupos(id, office, aceita) {
     const c = this.pegar(id, office);

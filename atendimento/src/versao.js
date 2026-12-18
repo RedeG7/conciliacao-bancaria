@@ -1,8 +1,16 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.23.3';
+export const VERSAO = '1.24.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.24.0',
+    data: '2026-12-18',
+    itens: [
+      'Foto do perfil do WhatsApp no lugar das iniciais: na lista de conversas, no topo da conversa, nos dados do contato e em Contatos. Quem esconde a foto na privacidade do WhatsApp continua com as iniciais',
+      'As fotos chegam aos poucos (o sistema busca uma de cada vez para não sobrecarregar o WhatsApp) e são conferidas de novo a cada 3 dias',
+    ],
+  },
   {
     versao: '1.23.3',
     data: '2026-12-18',
