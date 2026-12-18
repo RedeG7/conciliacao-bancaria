@@ -1260,8 +1260,7 @@ function desenharFaixa() {
   else if (comOutro(a)) el.innerHTML = `<div class="faixa fila">🔒 <span><b>${h(a.atendente_nome || 'Outra pessoa')}</b> está atendendo este cliente. Você pode ler e deixar nota interna; para conversar com o cliente, ${pode('puxar') ? 'puxe o atendimento' : 'peça que transfira o atendimento para você'}.</span><button class="btn p" data-faixa-falar>Falar com ${h((a.atendente_nome || 'a pessoa').split(' ')[0])}</button>${pode('puxar') ? '<button class="btn p primario" data-faixa-puxar style="margin-left:0">Puxar atendimento</button>' : ''}</div>`;
   else if (a.status === 'finalizado' && E.detalhe.aberto) {
     const o = E.detalhe.aberto;
-    const com = o.com_outro ? `com <b>${h(o.atendente || 'outra pessoa')}</b>` : o.status === 'fila' ? 'na fila' : o.status === 'ia' ? 'com a IA' : o.atendente_id === E.eu.usuario.id ? 'com você' : '';
-    el.innerHTML = `<div class="faixa fila">📂 <span>Este cliente tem o atendimento <b>${h(o.protocolo)}</b> aberto ${com}. Esta conversa é o histórico.</span><button class="btn p primario" data-faixa-aberto>${o.com_outro ? (o.pode_puxar ? 'Puxar atendimento' : 'Ver opções') : 'Ir para o atendimento aberto'}</button></div>`;
+    el.innerHTML = `<div class="faixa fila">📂 <span>Este cliente tem o atendimento <b>${h(o.protocolo)}</b> aberto, ${situacaoAberto(o, true)}${o.outra_conexao && o.conexao ? `, na conexão <b>${h(o.conexao)}</b>` : ''}. Esta conversa é o histórico.</span><button class="btn p primario" data-faixa-aberto>${o.com_outro ? (o.pode_puxar ? 'Puxar atendimento' : 'Ver opções') : 'Ir para o atendimento aberto'}</button></div>`;
   } else if (a.origem === 'celular' && a.status === 'finalizado') el.innerHTML = `<div class="faixa fim">📱 Conversa importada do celular (últimos 30 dias). Não abriu atendimento; se o cliente escrever, começa um novo.</div>`;
   else if (a.origem === 'lote' && a.status === 'finalizado') el.innerHTML = `<div class="faixa fim">📎 Documentos enviados pelo envio em lote${a.atendente_nome ? ` por ${h(a.atendente_nome)}` : ''}. Não abriu atendimento; se o cliente responder, começa um novo.</div>`;
   else if (a.status === 'finalizado') el.innerHTML = `<div class="faixa fim">${ic('check', 'width="18" height="18"')} Finalizado ${a.finalizado_em ? `em ${new Date(a.finalizado_em).toLocaleString('pt-BR')}` : ''}${a.avaliacao ? ` · Nota do cliente: ${'★'.repeat(a.avaliacao)}` : ''}${a.resolvido_por_ia ? ' · resolvido pela IA' : ''}</div>`;
@@ -1511,9 +1510,19 @@ async function acao(nome, body) {
   } catch (e) { if (e.dados?.aberto) irParaAberto(e.dados.aberto); else falhou(e); }
 }
 
+// com quem está o atendimento aberto do cliente (texto da faixa e dos avisos)
+function situacaoAberto(o, html = false) {
+  const b = (t) => (html ? `<b>${h(t)}</b>` : t);
+  if (o.atendente_id === E.eu.usuario.id) return o.status === 'fila' ? 'aguardando você na fila' : `com ${b('você')}`;
+  if (o.status === 'fila') return o.atendente ? `na fila, aguardando ${b(o.atendente)}` : 'na fila, aguardando atendente';
+  if (o.status === 'ia') return 'com a assistente de IA';
+  return o.atendente ? `com ${b(o.atendente)}` : 'sem atendente';
+}
+
 // o cliente já tem outro atendimento aberto: leva até ele; se está com outra pessoa, oferece puxar
 function irParaAberto(o) {
   if (o.com_outro) return ocupadoModal(o, { conexaoId: o.conexao_id, numero: o.telefone, nome: nomeContato(E.detalhe.atendimento) });
+  if (o.pode_ver === false) return toast(`O atendimento ${o.protocolo} está ${situacaoAberto(o)}${o.setor ? ` (setor ${o.setor})` : ''}, e você não tem acesso a ele. Peça a um gestor para transferir para você.`, true);
   location.hash = `#/atendimentos/${o.id}`;
 }
 

@@ -1,8 +1,16 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.24.1';
+export const VERSAO = '1.24.2';
 
 export const NOVIDADES = [
+  {
+    versao: '1.24.2',
+    data: '2026-12-18',
+    itens: [
+      'Atendimento finalizado: a faixa mostra o atendimento aberto do cliente também em outra conexão, com quem está, em qual conexão e se está na fila ou com a IA. O botão leva até ele ou oferece Puxar',
+      'Reabrir com o cliente sendo atendido por outra pessoa em outra conexão: oferece Puxar em vez de abrir uma segunda conversa',
+    ],
+  },
   {
     versao: '1.24.1',
     data: '2026-12-18',
