@@ -18,7 +18,7 @@ import { configIA, rodarIA, MODELOS_PADRAO } from './ia.js';
 import { VERSAO, NOVIDADES } from './versao.js';
 import * as lotes from './lotes.js';
 import * as chat from './chat.js';
-import { pedirFotos } from './fotos.js';
+import { pedirFotos, fotoGrande } from './fotos.js';
 import { validarHorario } from './horario.js';
 import { importarHistorico, salvarAgenda } from './historico.js';
 import {
@@ -267,6 +267,15 @@ api.post('/conversas', exigirPermissao('iniciar'), r(async (req, res) => {
 
 // ------------------------------------------------ contatos
 // sugestões no "Nova conversa": busca por nome, empresa ou número (sem grupos)
+// foto do perfil em tamanho grande (ao clicar na foto)
+api.get('/contatos/:id/foto-grande', r(async (req, res) => {
+  const c = await um('SELECT id, telefone, foto, foto_grande FROM contatos WHERE office = $1 AND id = $2', [req.office, Number(req.params.id)]);
+  if (!c?.foto) return res.status(404).json({ erro: 'Este contato não tem foto.' });
+  const arquivo = path.join(PASTA_UPLOADS, path.basename(await fotoGrande(c)));
+  if (!fs.existsSync(arquivo)) return res.status(404).json({ erro: 'Foto não encontrada.' });
+  res.sendFile(arquivo, { headers: { 'Cache-Control': 'private, max-age=3600' } });
+}));
+
 api.get('/contatos/sugestoes', exigirPermissao('iniciar'), r(async (req, res) => {
   const texto = String(req.query.q || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   const digitos = texto.replace(/\D/g, '');

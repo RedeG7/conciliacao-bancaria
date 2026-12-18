@@ -1,8 +1,15 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.24.0';
+export const VERSAO = '1.24.1';
 
 export const NOVIDADES = [
+  {
+    versao: '1.24.1',
+    data: '2026-12-18',
+    itens: [
+      'Clique na foto do contato para ampliar (na lista, no topo da conversa, nos dados do contato e em Contatos). A foto em tamanho grande vem do WhatsApp; fecha com Esc ou clicando fora',
+    ],
+  },
   {
     versao: '1.24.0',
     data: '2026-12-18',

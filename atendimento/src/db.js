@@ -262,6 +262,7 @@ CREATE TABLE IF NOT EXISTS agenda (
 ALTER TABLE contatos ADD COLUMN IF NOT EXISTS nome_manual BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE contatos ADD COLUMN IF NOT EXISTS foto TEXT;
 ALTER TABLE contatos ADD COLUMN IF NOT EXISTS foto_em TIMESTAMPTZ;
+ALTER TABLE contatos ADD COLUMN IF NOT EXISTS foto_grande TEXT;
 -- 1.15.0: dados extras da mensagem (contato compartilhado: nome e números)
 ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS dados JSONB;
 -- 1.16.0: mensagem apagada (pela equipe, pelo celular ou pelo cliente). O texto fica guardado para a equipe

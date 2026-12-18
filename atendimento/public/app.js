@@ -85,9 +85,38 @@ function corDe(txt) {
   for (const c of String(txt)) n = (n * 31 + c.charCodeAt(0)) >>> 0;
   return CORES_AVATAR[n % CORES_AVATAR.length];
 }
-const avatar = (nome, cls = '', foto = '') => foto
-  ? `<div class="avatar ${cls} com-foto" style="background:${corDe(nome)}"><img src="${h(foto)}" alt="" loading="lazy" data-ini="${h(iniciais(nome))}" onerror="this.parentNode.classList.remove('com-foto');this.replaceWith(this.dataset.ini)"></div>`
+const avatar = (nome, cls = '', foto = '', contato = null) => foto
+  ? `<div class="avatar ${cls} com-foto"${contato ? ` data-ampliar="${Number(contato)}" data-nome="${h(nome)}" role="button" tabindex="0" title="Ver foto"` : ''} style="background:${corDe(nome)}"><img src="${h(foto)}" alt="" loading="lazy" data-ini="${h(iniciais(nome))}" onerror="this.parentNode.classList.remove('com-foto');this.replaceWith(this.dataset.ini)"></div>`
   : `<div class="avatar ${cls}" style="background:${corDe(nome)}">${h(iniciais(nome))}</div>`;
+// clicar na foto do contato: amplia (miniatura na hora, a grande quando chegar)
+function ampliarFoto(av) {
+  fecharFoto();
+  const peq = av.querySelector('img')?.src;
+  if (!peq) return;
+  const el = document.createElement('div');
+  el.className = 'foto-ampliada';
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-label', `Foto de ${av.dataset.nome || 'contato'}`);
+  el.innerHTML = `<figure><img src="${h(peq)}" alt=""><figcaption>${h(av.dataset.nome || '')}</figcaption></figure><button type="button" class="fechar" aria-label="Fechar">✕</button>`;
+  document.body.append(el);
+  const grande = new Image();
+  grande.onload = () => { const i = el.querySelector('img'); if (i) i.src = grande.src; };
+  grande.src = `/api/contatos/${av.dataset.ampliar}/foto-grande`;
+  el.addEventListener('click', fecharFoto);
+  el.querySelector('.fechar').focus();
+}
+function fecharFoto() { document.querySelector('.foto-ampliada')?.remove(); }
+document.addEventListener('click', (e) => {
+  const av = e.target.closest?.('[data-ampliar]');
+  if (!av) return;
+  e.preventDefault(); e.stopPropagation(); // na lista, não abre a conversa
+  ampliarFoto(av);
+}, true);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && document.querySelector('.foto-ampliada')) { e.stopPropagation(); fecharFoto(); return; }
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('[data-ampliar]')) { e.preventDefault(); e.stopPropagation(); ampliarFoto(e.target); }
+}, true);
+
 // foto da pessoa da equipe (pelo id, ou pelo nome quando a lista não traz o id)
 const fotoDe = (id, nome) => (E.equipe || []).find((x) => (id != null && x.id === id) || (id == null && nome && x.nome === nome))?.foto || '';
 
@@ -1136,7 +1165,7 @@ function desenharLista() {
     const espera = a.status === 'fila' && !a.grupo ? minutosDesde(a.fila_em || a.criado_em) : null;
     const previa = a.ultima_midia && !a.ultima_mensagem ? `[${a.ultima_midia}]` : (a.ultima_mensagem || '');
     return `<div class="item ${a.id === E.atualId ? 'ativo' : ''}" data-id="${a.id}">
-      ${avatar(nomeContato(a), '', a.contato_foto)}
+      ${avatar(nomeContato(a), '', a.contato_foto, a.contato_id)}
       <div class="meio">
         <div class="l1"><span class="nome">${h(nomeContato(a))}</span><span class="hora">${h(hora(a.ultima_mensagem_em))}</span></div>
         <div class="previa">${h(previa.split('\n')[0])}</div>
@@ -1196,7 +1225,7 @@ function desenharCabecalhoChat() {
   const aberto = a.status !== 'finalizado';
   el.innerHTML = `
     <button class="btn fantasma icone voltar-lista" data-voltar aria-label="Voltar">${ic('seta')}</button>
-    ${avatar(nomeContato(a), '', a.contato_foto)}
+    ${avatar(nomeContato(a), '', a.contato_foto, a.contato_id)}
     <div class="info" data-abrir-detalhe role="button" tabindex="0" title="Ver dados do contato e do atendimento"><b>${h(nomeContato(a))}${a.contato_empresa ? ` · <span style="font-weight:500;color:var(--text-2)">${h(a.contato_empresa)}</span>` : ''}</b>
       <small>${a.grupo ? 'Grupo do WhatsApp' : h(telefoneBonito(a.telefone))} · Protocolo ${h(a.protocolo)}${a.conexao_nome ? ` · ${h(a.conexao_nome)}` : ''}</small></div>
     <div class="acoes">
@@ -1539,7 +1568,7 @@ function desenharDetalhe() {
   el.innerHTML = `
     <section style="text-align:center;position:relative">
       <button class="btn fantasma icone p detalhe-fechar" data-fechar-detalhe title="Fechar" aria-label="Fechar dados">${ic('x')}</button>
-      ${avatar(nomeContato(a), 'g', a.contato_foto).replace(/class="avatar g( com-foto)?"/, (x) => x + ' style="margin:0 auto 8px;background:' + corDe(nomeContato(a)) + '"')}
+      ${avatar(nomeContato(a), 'g', a.contato_foto, a.contato_id).replace(/class="avatar g( com-foto)?"/, (x) => x + ' style="margin:0 auto 8px;background:' + corDe(nomeContato(a)) + '"')}
       <b style="font-size:15px">${h(nomeContato(a))}</b>
       <div style="color:var(--text-3);font-size:13px">${h(telefoneBonito(a.telefone))}</div>
       <div style="margin-top:8px"><span class="etiqueta ${a.status}">${STATUS[a.status]}</span></div>
@@ -1908,7 +1937,7 @@ async function telaContatos() {
   const carregar = async () => {
     const lista = await api(`/contatos?busca=${encodeURIComponent($('#c-busca').value)}`);
     $('#c-lista').innerHTML = lista.length ? `<div style="overflow:auto"><table class="tabela"><thead><tr><th>Contato</th><th>Empresa</th><th>WhatsApp</th><th>Identificadores</th><th class="num">Atendimentos</th><th>Último</th><th></th></tr></thead><tbody>
-      ${lista.map((x) => `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(x.nome || x.telefone, 'p', x.foto)}<b>${h(x.nome || '—')}</b></div></td><td>${h(x.empresa || '—')}</td><td>${h(telefoneBonito(x.telefone))}</td><td style="font-size:12.5px">${h(textoIds(idsDoContato(x)) || '—')}</td><td class="num">${x.atendimentos}</td><td>${x.ultimo ? new Date(x.ultimo).toLocaleDateString('pt-BR') : '—'}</td>
+      ${lista.map((x) => `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(x.nome || x.telefone, 'p', x.foto, x.id)}<b>${h(x.nome || '—')}</b></div></td><td>${h(x.empresa || '—')}</td><td>${h(telefoneBonito(x.telefone))}</td><td style="font-size:12.5px">${h(textoIds(idsDoContato(x)) || '—')}</td><td class="num">${x.atendimentos}</td><td>${x.ultimo ? new Date(x.ultimo).toLocaleDateString('pt-BR') : '—'}</td>
       <td style="white-space:nowrap"><button class="btn p" data-editar="${x.id}">Editar</button> <button class="btn p" data-conversar="${x.id}">Conversar</button></td></tr>`).join('')}
       </tbody></table></div>` : '<div class="vazio">Nenhum contato ainda. Eles aparecem aqui quando mandam mensagem, ou clique em "Adicionar contato".</div>';
     $$('[data-editar]').forEach((b) => b.onclick = () => editarContato(lista.find((x) => String(x.id) === b.dataset.editar), carregar));
