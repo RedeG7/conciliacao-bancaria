@@ -1229,12 +1229,17 @@ function desenharFaixa() {
   else if (a.status === 'fila' && a.atendente_id) el.innerHTML = `<div class="faixa fila">⏱ O cliente pediu para falar com ${a.atendente_id === E.eu.usuario.id ? '<b>você</b>' : `<b>${h(a.atendente_nome || 'um atendente')}</b>`} · aguardando há ${duracao(minutosDesde(a.fila_em || a.criado_em))}${a.assunto ? ` · ${h(a.assunto)}` : ''}<button class="btn p primario" data-faixa-assumir>Assumir</button></div>`;
   else if (a.status === 'fila') el.innerHTML = `<div class="faixa fila">⏱ Aguardando atendente há ${duracao(minutosDesde(a.fila_em || a.criado_em))}${a.assunto ? ` · ${h(a.assunto)}` : ''}<button class="btn p primario" data-faixa-assumir>Assumir</button></div>`;
   else if (comOutro(a)) el.innerHTML = `<div class="faixa fila">🔒 <span><b>${h(a.atendente_nome || 'Outra pessoa')}</b> está atendendo este cliente. Você pode ler e deixar nota interna; para conversar com o cliente, ${pode('puxar') ? 'puxe o atendimento' : 'peça que transfira o atendimento para você'}.</span><button class="btn p" data-faixa-falar>Falar com ${h((a.atendente_nome || 'a pessoa').split(' ')[0])}</button>${pode('puxar') ? '<button class="btn p primario" data-faixa-puxar style="margin-left:0">Puxar atendimento</button>' : ''}</div>`;
-  else if (a.origem === 'celular' && a.status === 'finalizado') el.innerHTML = `<div class="faixa fim">📱 Conversa importada do celular (últimos 30 dias). Não abriu atendimento; se o cliente escrever, começa um novo.</div>`;
+  else if (a.status === 'finalizado' && E.detalhe.aberto) {
+    const o = E.detalhe.aberto;
+    const com = o.com_outro ? `com <b>${h(o.atendente || 'outra pessoa')}</b>` : o.status === 'fila' ? 'na fila' : o.status === 'ia' ? 'com a IA' : o.atendente_id === E.eu.usuario.id ? 'com você' : '';
+    el.innerHTML = `<div class="faixa fila">📂 <span>Este cliente tem o atendimento <b>${h(o.protocolo)}</b> aberto ${com}. Esta conversa é o histórico.</span><button class="btn p primario" data-faixa-aberto>${o.com_outro ? (o.pode_puxar ? 'Puxar atendimento' : 'Ver opções') : 'Ir para o atendimento aberto'}</button></div>`;
+  } else if (a.origem === 'celular' && a.status === 'finalizado') el.innerHTML = `<div class="faixa fim">📱 Conversa importada do celular (últimos 30 dias). Não abriu atendimento; se o cliente escrever, começa um novo.</div>`;
   else if (a.origem === 'lote' && a.status === 'finalizado') el.innerHTML = `<div class="faixa fim">📎 Documentos enviados pelo envio em lote${a.atendente_nome ? ` por ${h(a.atendente_nome)}` : ''}. Não abriu atendimento; se o cliente responder, começa um novo.</div>`;
   else if (a.status === 'finalizado') el.innerHTML = `<div class="faixa fim">${ic('check', 'width="18" height="18"')} Finalizado ${a.finalizado_em ? `em ${new Date(a.finalizado_em).toLocaleString('pt-BR')}` : ''}${a.avaliacao ? ` · Nota do cliente: ${'★'.repeat(a.avaliacao)}` : ''}${a.resolvido_por_ia ? ' · resolvido pela IA' : ''}</div>`;
   else el.innerHTML = '';
   $('[data-faixa-assumir]', el)?.addEventListener('click', () => acao('assumir'));
   $('[data-faixa-puxar]', el)?.addEventListener('click', puxarModal);
+  $('[data-faixa-aberto]', el)?.addEventListener('click', () => irParaAberto(E.detalhe.aberto));
   $('[data-faixa-falar]', el)?.addEventListener('click', () => falarCom(a.atendente_id, `Sobre o atendimento de ${nomeContato(a)} (protocolo ${a.protocolo}): `));
   // a conversa travou ou destravou (transferência, alguém assumiu): refaz o campo de mensagem
   if (!!E.compositorTravado !== comOutro(a)) desenharCompositor();
@@ -1350,6 +1355,8 @@ function desenharCompositor() {
   $$('[data-modo]', el).forEach((b) => b.onclick = () => { E.modoCompositor = b.dataset.modo; desenharCompositor(); $('#texto').focus(); });
   $('#cancelar-resp', el)?.addEventListener('click', () => { E.respondendo = null; desenharCompositor(); $('#texto').focus(); });
   const ta = $('#texto');
+  // texto escrito no histórico antes de vir para o atendimento aberto
+  if (E.rascunhoAberto && ta && !E.compositorTravado && E.detalhe?.atendimento?.status !== 'finalizado') { ta.value = E.rascunhoAberto; E.rascunhoAberto = null; }
   ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(160, ta.scrollHeight)}px`; sugerirRespostas(ta); });
   ta.addEventListener('keydown', (e) => {
     const sug = $('.sugestoes', el);
@@ -1426,7 +1433,10 @@ async function enviar() {
     ta.value = ''; ta.style.height = 'auto';
     if (responderA) { E.respondendo = null; desenharCompositor(); }
     if (m && !E.detalhe.mensagens.some((x) => x.id === m.id)) { E.detalhe.mensagens.push(m); desenharMensagens(); }
-  } catch (e) { falhou(e); } finally { btn.disabled = false; ta.focus(); }
+  } catch (e) {
+    // escreveu no histórico (finalizado) com outro atendimento aberto: leva até ele, com o texto
+    if (E.detalhe.aberto && E.detalhe.atendimento.status === 'finalizado') { E.rascunhoAberto = texto; irParaAberto(E.detalhe.aberto); } else falhou(e);
+  } finally { btn.disabled = false; ta.focus(); }
 }
 
 async function enviarArquivo(arquivo, legenda = '') {
@@ -1469,7 +1479,13 @@ async function acao(nome, body) {
     if (a?.id) aoMudarAtendimento(a);
     const r = await api(`/atendimentos/${E.detalhe.atendimento.id}`);
     E.detalhe = r; desenharMensagens(); desenharCabecalhoChat(); desenharFaixa(); desenharDetalhe();
-  } catch (e) { falhou(e); }
+  } catch (e) { if (e.dados?.aberto) irParaAberto(e.dados.aberto); else falhou(e); }
+}
+
+// o cliente já tem outro atendimento aberto: leva até ele; se está com outra pessoa, oferece puxar
+function irParaAberto(o) {
+  if (o.com_outro) return ocupadoModal(o, { conexaoId: o.conexao_id, numero: o.telefone, nome: nomeContato(E.detalhe.atendimento) });
+  location.hash = `#/atendimentos/${o.id}`;
 }
 
 function transferirModal() {

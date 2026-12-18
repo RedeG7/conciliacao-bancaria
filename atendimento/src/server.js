@@ -190,7 +190,9 @@ api.get('/atendimentos/:id', r(async (req, res) => {
                      ORDER BY criado_em DESC, id DESC LIMIT 2000) h ORDER BY criado_em, id`,
       [req.office, anteriores.map((x) => x.id)])
     : [];
-  res.json({ atendimento: a, mensagens, contato, anteriores, historico });
+  // finalizado com outro atendimento aberto do mesmo cliente: a tela leva até ele
+  const aberto = a.status === 'finalizado' ? await atend.abertoDoContato(req.office, a, req.usuario) : null;
+  res.json({ atendimento: a, mensagens, contato, anteriores, historico, aberto });
 }));
 
 api.post('/atendimentos/:id/lido', r(async (req, res) => res.json(await atend.marcarLido(req.office, Number(req.params.id)))));

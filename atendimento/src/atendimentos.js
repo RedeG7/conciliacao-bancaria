@@ -692,13 +692,34 @@ export async function finalizar(office, id, { usuario = null, porIA = false, env
 export async function reabrir(office, id, usuario) {
   const a = await buscarAtendimento(office, id);
   if (!a) throw new Error('Atendimento não encontrado.');
-  const outro = await um(`SELECT protocolo FROM atendimentos WHERE conexao_id = $1 AND telefone = $2 AND status <> 'finalizado' AND id <> $3`, [a.conexao_id, a.telefone, id]);
-  if (outro) throw new Error(`Este contato já tem o atendimento ${outro.protocolo} aberto.`);
+  const outro = await abertoDoContato(office, a, usuario);
+  if (outro) {
+    // a tela leva até o atendimento aberto (ou oferece puxar, se está com outra pessoa)
+    throw Object.assign(new Error(`Este contato já tem o atendimento ${outro.protocolo} aberto${outro.com_outro ? ` com ${outro.atendente || 'outra pessoa'}` : ''}.`), { dados: { aberto: outro } });
+  }
   if (a.grupo) await q(`UPDATE atendimentos SET status = 'fila', atendente_id = NULL, finalizado_em = NULL, avaliacao_pedida_em = NULL WHERE id = $1`, [id]);
   else await q(`UPDATE atendimentos SET status = 'atendimento', atendente_id = $2, finalizado_em = NULL, avaliacao_pedida_em = NULL WHERE id = $1`, [id, usuario.id]);
   const b = await avisarMudanca(office, id);
   await gravarMensagem({ atendimento: b, autor: 'nota', autorId: usuario.id, autorNome: usuario.nome, corpo: `Reaberto por ${usuario.nome}.` });
   return b;
+}
+
+// Outro atendimento aberto do mesmo contato nesta conexão (o finalizado é só histórico)
+export async function abertoDoContato(office, a, usuario) {
+  if (!a || a.grupo) return null;
+  const o = await um(
+    `SELECT x.id, x.protocolo, x.status, x.grupo, x.atendente_id, x.conexao_id, x.ultima_mensagem_em, u.nome AS atendente_nome, s.nome AS setor_nome
+       FROM atendimentos x LEFT JOIN usuarios u ON u.id = x.atendente_id LEFT JOIN setores s ON s.id = x.setor_id
+      WHERE x.office = $1 AND x.conexao_id = $2 AND x.telefone = $3 AND x.status <> 'finalizado' AND x.id <> $4 AND x.unido_a IS NULL
+      ORDER BY x.id DESC LIMIT 1`,
+    [office, a.conexao_id, a.telefone, a.id]
+  );
+  if (!o) return null;
+  return {
+    id: o.id, protocolo: o.protocolo, status: o.status, telefone: a.telefone, conexao_id: o.conexao_id,
+    atendente: o.atendente_nome, atendente_id: o.atendente_id, setor: o.setor_nome, ultima: o.ultima_mensagem_em,
+    com_outro: comOutro(o, usuario), pode_puxar: pode(usuario, 'puxar') && podeUsarConexao(usuario, o.conexao_id),
+  };
 }
 
 export async function marcarLido(office, id) {
