@@ -1265,6 +1265,18 @@ function desenharFaixa() {
   else if (a.origem === 'lote' && a.status === 'finalizado') el.innerHTML = `<div class="faixa fim">📎 Documentos enviados pelo envio em lote${a.atendente_nome ? ` por ${h(a.atendente_nome)}` : ''}. Não abriu atendimento; se o cliente responder, começa um novo.</div>`;
   else if (a.status === 'finalizado') el.innerHTML = `<div class="faixa fim">${ic('check', 'width="18" height="18"')} Finalizado ${a.finalizado_em ? `em ${new Date(a.finalizado_em).toLocaleString('pt-BR')}` : ''}${a.avaliacao ? ` · Nota do cliente: ${'★'.repeat(a.avaliacao)}` : ''}${a.resolvido_por_ia ? ' · resolvido pela IA' : ''}</div>`;
   else el.innerHTML = '';
+  // × para esconder o aviso; volta sozinho quando a situação muda (outra pessoa assume, finaliza...)
+  const chave = `${a.id}|${a.status}|${a.atendente_id || ''}|${E.detalhe.aberto?.id || ''}|${E.detalhe.aberto?.atendente_id || ''}`;
+  const fechadas = JSON.parse(sessionStorage.getItem('faixasFechadas') || '[]');
+  const faixa = $('.faixa', el);
+  if (faixa && fechadas.includes(chave)) el.innerHTML = '';
+  else if (faixa) {
+    faixa.insertAdjacentHTML('beforeend', '<button type="button" class="faixa-x" title="Fechar aviso" aria-label="Fechar aviso">✕</button>');
+    $('.faixa-x', faixa).onclick = () => {
+      sessionStorage.setItem('faixasFechadas', JSON.stringify([...fechadas, chave].slice(-200)));
+      el.innerHTML = '';
+    };
+  }
   $('[data-faixa-assumir]', el)?.addEventListener('click', () => acao('assumir'));
   $('[data-faixa-puxar]', el)?.addEventListener('click', puxarModal);
   $('[data-faixa-aberto]', el)?.addEventListener('click', () => irParaAberto(E.detalhe.aberto));

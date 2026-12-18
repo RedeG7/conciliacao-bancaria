@@ -1,8 +1,16 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.24.2';
+export const VERSAO = '1.24.3';
 
 export const NOVIDADES = [
+  {
+    versao: '1.24.3',
+    data: '2026-12-18',
+    itens: [
+      'Faixa de aviso no topo da conversa ("está atendendo este cliente", fila, IA, finalizado): ganhou um × para fechar. Ela volta sozinha quando a situação muda',
+      'No celular a faixa ficou compacta: o texto em cima e os botões embaixo, sem ocupar metade da tela',
+    ],
+  },
   {
     versao: '1.24.2',
     data: '2026-12-18',
