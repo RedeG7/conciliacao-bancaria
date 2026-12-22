@@ -1,8 +1,15 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.24.3';
+export const VERSAO = '1.24.4';
 
 export const NOVIDADES = [
+  {
+    versao: '1.24.4',
+    data: '2026-12-22',
+    itens: [
+      'Tela de entrada (sem login): botão "Ir para o Hub" e o endereço hub.redeg7.com para acessar',
+    ],
+  },
   {
     versao: '1.24.3',
     data: '2026-12-18',

@@ -217,13 +217,14 @@ aplicarTema();
 
 // ------------------------------------------------------------------ início
 function telaSemSessao() {
-  const hub = E.eu?.hub || '';
+  const hub = E.eu?.hub || 'https://hub.redeg7.com';
   $('#app').className = '';
   $('#app').innerHTML = `<div class="tela-carregando"><div class="cartao" style="max-width:420px;text-align:center"><div class="corpo" style="padding:28px">
     <div class="marca" style="margin:0 auto 14px">${ic('chat', 'width="22" height="22"')}</div>
     <h2 style="margin:0 0 8px;font-size:18px">Sistema de Atendimento</h2>
     <p style="color:var(--text-2);margin:0 0 16px">Entre pelo card <b>Atendimento</b> do Hub para acessar.</p>
-    ${hub ? `<a class="btn primario" href="${h(hub)}">Ir para o Hub</a>` : ''}</div></div></div>`;
+    <a class="btn primario" href="${h(hub)}" style="text-decoration:none">Ir para o Hub</a>
+    <p style="margin:12px 0 0;font-size:12.5px"><a href="${h(hub)}" style="color:var(--accent)">${h(hub.replace(/^https?:\/\//, '').replace(/\/$/, ''))}</a></p></div></div></div>`;
 }
 
 async function iniciar() {
