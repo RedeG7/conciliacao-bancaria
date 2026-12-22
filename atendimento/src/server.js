@@ -157,20 +157,25 @@ api.get('/atendimentos', r(async (req, res) => {
       OR (${pn} <> '' AND EXISTS (SELECT 1 FROM contato_identificadores i WHERE i.contato_id = a.contato_id AND i.numero LIKE '%' || ${pn} || '%')))`);
   }
   const limite = status === 'finalizado' ? 200 : 500;
-  const sql = `SELECT ${atend.CAMPOS_LISTA},
+  // Em duas etapas: primeiro escolhe só os ids da página (consulta leve), depois
+  // monta as colunas pesadas (última mensagem, total do contato) só para eles.
+  // Antes as colunas eram calculadas para todos os finalizados do banco.
+  const filtro = `FROM atendimentos a LEFT JOIN contatos c ON c.id = a.contato_id WHERE ${cond.join(' AND ')}`;
+  // Finalizados: um card por contato (o atendimento mais recente); os outros
+  // ficam no histórico da conversa, ao abrir o card
+  const ids = status === 'finalizado'
+    ? `SELECT id FROM (SELECT DISTINCT ON (a.telefone) a.id, a.ultima_mensagem_em ${filtro} ORDER BY a.telefone, a.ultima_mensagem_em DESC) u
+        ORDER BY u.ultima_mensagem_em DESC LIMIT ${limite}`
+    : `SELECT a.id ${filtro} ORDER BY a.ultima_mensagem_em DESC LIMIT ${limite}`;
+  const lista = await todos(`SELECT ${atend.CAMPOS_LISTA},
          (SELECT COUNT(*)::int FROM atendimentos z WHERE z.office = a.office AND z.telefone = a.telefone AND z.unido_a IS NULL) AS total_atendimentos
-       FROM atendimentos a
+       FROM (${ids}) sel
+       JOIN atendimentos a ON a.id = sel.id
        LEFT JOIN contatos c ON c.id = a.contato_id
        LEFT JOIN setores s ON s.id = a.setor_id
        LEFT JOIN usuarios u ON u.id = a.atendente_id
        LEFT JOIN conexoes x ON x.id = a.conexao_id
-      WHERE ${cond.join(' AND ')}`;
-  // Finalizados: um card por contato (o atendimento mais recente); os outros
-  // ficam no histórico da conversa, ao abrir o card
-  const lista = status === 'finalizado'
-    ? await todos(`SELECT * FROM (SELECT DISTINCT ON (a.telefone) * FROM (${sql}) a ORDER BY a.telefone, a.ultima_mensagem_em DESC) u
-                    ORDER BY u.ultima_mensagem_em DESC LIMIT ${limite}`, params)
-    : await todos(`${sql} ORDER BY a.ultima_mensagem_em DESC LIMIT ${limite}`, params);
+      ORDER BY a.ultima_mensagem_em DESC`, params);
   pedirFotos(lista.slice(0, 80));
   res.json(lista);
 }));

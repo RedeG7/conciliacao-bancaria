@@ -1,8 +1,15 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.24.4';
+export const VERSAO = '1.24.5';
 
 export const NOVIDADES = [
+  {
+    versao: '1.24.5',
+    data: '2026-12-22',
+    itens: [
+      'Sistema mais rápido: a aba Finalizados, a busca e a lista de atendimentos carregavam devagar e travavam o sistema para todos conforme o histórico crescia. Agora abrem na hora',
+    ],
+  },
   {
     versao: '1.24.4',
     data: '2026-12-22',

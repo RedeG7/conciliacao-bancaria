@@ -148,6 +148,9 @@ CREATE TABLE IF NOT EXISTS atendimentos (
 CREATE INDEX IF NOT EXISTS atendimentos_office_status ON atendimentos (office, status, ultima_mensagem_em DESC);
 CREATE INDEX IF NOT EXISTS atendimentos_conexao_tel ON atendimentos (conexao_id, telefone, criado_em DESC);
 CREATE INDEX IF NOT EXISTS atendimentos_office_criado ON atendimentos (office, criado_em);
+-- 1.24.5: contagem por contato na lista, histórico e atendimento aberto do contato
+CREATE INDEX IF NOT EXISTS atendimentos_office_tel ON atendimentos (office, telefone);
+CREATE INDEX IF NOT EXISTS atendimentos_contato ON atendimentos (contato_id);
 
 CREATE TABLE IF NOT EXISTS mensagens (
   id SERIAL PRIMARY KEY,
