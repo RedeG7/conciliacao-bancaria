@@ -225,4 +225,19 @@ test('IA: acha na base o trecho da pergunta e não deixa passar valor inventado'
   const insiste = await rodada([errada, errada]);
   assert.doesNotMatch(insiste.r.resposta, /1\.320/);
   assert.ok(insiste.r.acoes.transferir);
+
+  // fugiu da pergunta sem transferir: refaz com a base; se insistir, transfere para o setor da base
+  const { fugiuDaPergunta } = await import('../src/bot.js');
+  const fuga = 'Atualmente, eu não tenho acesso a informações em tempo real sobre o valor do salário mínimo no Brasil. Recomendo que você consulte fontes oficiais, como o site do governo federal. Se precisar de mais alguma coisa, estou à disposição para ajudar!';
+  assert.ok(fugiuDaPergunta(fuga));
+  assert.ok(fugiuDaPergunta('Deseja que eu te encaminhe para nossa equipe?'));
+  assert.ok(!fugiuDaPergunta(certa) && !fugiuDaPergunta('Olá, Maria! Qual é o nome da sua empresa?'));
+  const refeita = await rodada([fuga, certa]);
+  assert.equal(refeita.r.resposta, certa);
+  assert.deepEqual(refeita.pedidos[1].historico, []);
+  assert.match(refeita.pedidos[1].mensagem, /1\.743,00/);
+  const foge = await rodada([fuga, fuga]);
+  assert.ok(foge.r.acoes.transferir);
+  assert.equal(foge.r.acoes.setorId, 5);
+  assert.doesNotMatch(foge.r.resposta, /fontes oficiais/);
 });

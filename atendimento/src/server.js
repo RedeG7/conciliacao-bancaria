@@ -13,7 +13,7 @@ import { whatsapp, PASTA_UPLOADS, salvarArquivo } from './whatsapp.js';
 import { assinar, emitir, online, atualizarAcesso } from './eventos.js';
 import * as atend from './atendimentos.js';
 import { relatorio, agora, painel, linhasExportacao, paraCSV } from './relatorios.js';
-import { resumirParaAtendente, comportamentos } from './bot.js';
+import { resumirParaAtendente, comportamentos, responderCliente, iaConversa } from './bot.js';
 import { configIA, rodarIA, MODELOS_PADRAO } from './ia.js';
 import { VERSAO, NOVIDADES } from './versao.js';
 import * as lotes from './lotes.js';
@@ -608,6 +608,22 @@ gestor.post('/config/testar-ia', r(async (req, res) => {
     mensagem: String(req.body.pergunta || 'Diga olá e se apresente.'),
   });
   res.json({ resposta, provedor: conf.provedor, modelo: conf.modelo });
+}));
+
+// Ajustes > Setores: faz uma pergunta à assistente como se fosse um cliente
+// (nada é enviado no WhatsApp) e mostra o que ela achou na base
+gestor.post('/config/testar-pergunta', r(async (req, res) => {
+  const cfg = await lerConfig(req.office);
+  const conf = configIA(cfg);
+  if (!conf.chave) throw new Error('Cadastre a chave de API em Ajustes > Assistente de IA.');
+  const pergunta = String(req.body.pergunta || '').trim().slice(0, 1000);
+  if (!pergunta) throw new Error('Escreva a pergunta.');
+  const setores = await todos('SELECT * FROM setores WHERE office = $1 AND ativo ORDER BY ordem, nome', [req.office]);
+  const t = await responderCliente({ cfg, setores, contato: { nome: 'Cliente de teste' }, atendimento: { protocolo: 'TESTE' }, mensagem: pergunta });
+  res.json({
+    resposta: t.resposta, trechos: t.trechos, modelo: conf.modelo, responder: comportamentos(cfg).responder, conversa: iaConversa(cfg),
+    transferiu: !!t.acoes.transferir, setor: setores.find((s) => s.id === t.acoes.setorId)?.nome || null,
+  });
 }));
 
 api.get('/relatorios', exigirPermissao('relatorios'), r(async (req, res) => res.json(await relatorio(req.office, req.query, req.usuario))));

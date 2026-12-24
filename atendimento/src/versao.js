@@ -1,8 +1,16 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.24.6';
+export const VERSAO = '1.24.7';
 
 export const NOVIDADES = [
+  {
+    versao: '1.24.7',
+    data: '2026-12-24',
+    itens: [
+      'Assistente de IA: não manda mais o cliente "consultar fontes oficiais". Responde com a base de conhecimento ou transfere na hora para o setor do assunto',
+      'Ajustes › Setores: "Testar uma pergunta" mostra a resposta da IA e o que ela encontrou na base, sem enviar nada no WhatsApp. Avisa quando "Responder dúvidas" está desligado',
+    ],
+  },
   {
     versao: '1.24.6',
     data: '2026-12-24',

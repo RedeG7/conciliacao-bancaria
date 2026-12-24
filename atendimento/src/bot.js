@@ -252,7 +252,8 @@ export async function responderCliente({ rodar = rodarIA, cfg, setores, equipe =
 
   // os trechos da base que falam do assunto vão junto da pergunta (só nesta
   // chamada, não ficam no histórico): o modelo não deixa passar
-  const trechos = comportamentos(cfg).responder ? trechosDaBase(mensagem, setores) : [];
+  const daBase = trechosDaBase(mensagem, setores);
+  const trechos = comportamentos(cfg).responder ? daBase : [];
   const pergunta = trechos.length
     ? `${mensagem}\n\n[Nota do sistema, o cliente não vê: trechos da BASE DE CONHECIMENTO que podem responder a esta mensagem]\n${trechos.map((x) => `- (${x.setor}) ${x.texto}`).join('\n')}`
     : mensagem;
@@ -268,14 +269,22 @@ export async function responderCliente({ rodar = rodarIA, cfg, setores, equipe =
   // valor em reais que não está na base nem foi dito pelo cliente é invenção:
   // pede para corrigir e, se insistir, passa para a equipe. Com foto não dá
   // para conferir (o valor pode estar na imagem).
+  const fontes = [
+    cfg.ia_persona, mensagem, atendimento.assunto,
+    ...(comportamentos(cfg).responder ? setores.map((s) => s.conhecimento) : []),
+    ...setores.map((s) => s.descricao),
+    ...historico.filter((m) => m.role === 'user').map((m) => m.content),
+    ...documentosEnviados.map((d) => d.arquivo),
+  ].join('\n');
+  const passarParaEquipe = () => {
+    texto = 'Não tenho essa informação confirmada por aqui. Vou passar a sua dúvida para a nossa equipe, que vai te responder.';
+    delete acoes.encerrar;
+    acoes.transferir ||= { motivo: `Dúvida sem resposta na base de conhecimento: ${String(mensagem).slice(0, 150)}`, resumo: '' };
+    // setor da base que fala do assunto
+    const s = !acoes.setorId && daBase.length && setores.find((x) => x.nome === daBase[0].setor);
+    if (s) acoes.setorId = Number(s.id);
+  };
   if (!imagens.length) {
-    const fontes = [
-      cfg.ia_persona, mensagem, atendimento.assunto,
-      ...(comportamentos(cfg).responder ? setores.map((s) => s.conhecimento) : []),
-      ...setores.map((s) => s.descricao),
-      ...historico.filter((m) => m.role === 'user').map((m) => m.content),
-      ...documentosEnviados.map((d) => d.arquivo),
-    ].join('\n');
     let inventados = valoresSemFonte(texto, fontes);
     if (inventados.length) {
       console.warn(`[ia] ${atendimento.protocolo}: valor fora da base (${inventados.join(', ')}), pedindo correção`);
@@ -286,11 +295,24 @@ export async function responderCliente({ rodar = rodarIA, cfg, setores, equipe =
       }));
       inventados = valoresSemFonte(texto, fontes);
       if (inventados.length) {
-        texto = 'Não tenho essa informação confirmada por aqui. Vou passar a sua dúvida para a nossa equipe, que vai te responder.';
-        delete acoes.encerrar;
-        acoes.transferir ||= { motivo: `Dúvida sem resposta na base de conhecimento: ${String(mensagem).slice(0, 150)}`, resumo: '' };
+        passarParaEquipe();
       }
     }
+  }
+
+  // "consulte fontes oficiais", "não tenho acesso...": fugiu da pergunta sem
+  // transferir. Refaz sem o histórico (respostas erradas anteriores puxam a
+  // mesma fuga); se fugir de novo, a conversa vai para a equipe.
+  const fugiu = () => !acoes.transferir && fugiuDaPergunta(texto) && !trechos.some((x) => fugiuDaPergunta(x.texto));
+  if (fugiu()) {
+    console.warn(`[ia] ${atendimento.protocolo}: não respondeu nem transferiu (${trechos.length} trecho(s) da base), refazendo`);
+    texto = paraWhatsApp(await rodar(conf, {
+      ...opcoes,
+      historico: [],
+      mensagem: `${pergunta}\n\n[Nota do sistema, o cliente não vê: ${trechos.length ? 'responda com os trechos da base acima. Se eles não respondem à pergunta, use' : 'se a base de conhecimento não responde, use'} transferir_para_atendente e avise em uma frase. Não mande o cliente procurar em outro lugar, não diga que não tem acesso à informação e não peça confirmação para transferir.]`,
+      imagens,
+    }));
+    if (fugiu() || (!imagens.length && valoresSemFonte(texto, fontes).length)) passarParaEquipe();
   }
   // rede de segurança: a IA avisou que ia transferir mas não chamou a ferramenta
   if (!acoes.transferir && !acoes.encerrar && prometeuTransferir(texto)) {
@@ -302,7 +324,7 @@ export async function responderCliente({ rodar = rodarIA, cfg, setores, equipe =
     acoes.encerrar = { resumo: '', automatico: true };
   }
   const novoHistorico = [...historico, { role: 'user', content: mensagem }, { role: 'assistant', content: texto }].slice(-20);
-  return { resposta: texto, acoes, contexto: { ...ctx, historico: novoHistorico } };
+  return { resposta: texto, acoes, contexto: { ...ctx, historico: novoHistorico }, trechos };
 }
 
 const semAcento = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -331,6 +353,16 @@ export function trechosDaBase(mensagem, setores, limite = 6) {
   const melhor = Math.max(0, ...achados.map((x) => x.pontos));
   return achados.filter((x) => x.pontos >= melhor / 2).sort((a, b) => b.pontos - a.pontos).slice(0, limite)
     .map(({ setor, texto }) => ({ setor, texto }));
+}
+
+// Fugiu da pergunta: mandou o cliente procurar fora, disse que não tem acesso à
+// informação ou só ofereceu transferir (a regra é transferir sem perguntar)
+export function fugiuDaPergunta(texto) {
+  const t = semAcento(texto);
+  return /\b(fontes? oficia(l|is)|sites? (oficia(l|is)|do governo)|informac(ao|oes) em tempo real|(minha|meu) (base de dados|treinamento|conhecimento))\b/.test(t)
+    || /\bnao (tenho|possuo|disponho de) (o |a )?(acesso|essa informacao|esta informacao|informac(ao|oes)|dados)\b/.test(t)
+    || /\bnao (sei|consigo|posso) (te |lhe )?(informar|responder|dizer)\b/.test(t)
+    || /\b(deseja|quer|gostaria) que eu (te |lhe |o |a )?(encaminhe|transfira|passe|direcione)\b/.test(t);
 }
 
 const NUMERO = '\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?';

@@ -2334,8 +2334,29 @@ function cfgSetores() {
     <button class="btn primario" id="novo-setor" style="margin-left:auto">${ic('mais')} Novo setor</button></div>
     <div class="cartao"><div class="corpo">${E.setores.length ? `<table class="tabela"><thead><tr><th>Setor</th><th>Palavras-chave</th><th>Base de conhecimento</th><th>Situação</th><th></th></tr></thead><tbody>
     ${E.setores.map((s) => `<tr><td><span class="cor-ponto" style="background:${h(s.cor)}"></span> <b>${h(s.nome)}</b></td><td style="max-width:380px">${String(s.descricao || '').trim() ? `<span class="palavras-resumo" title="${h(s.descricao)}">${h(String(s.descricao).replace(/\s*\n+\s*/g, ', '))}</span>` : '<span style="color:var(--text-3)">nenhuma — a IA só tem o nome do setor</span>'}</td><td>${s.conhecimento ? `${s.conhecimento.length.toLocaleString('pt-BR')} caracteres` : '<span style="color:var(--text-3)">vazia</span>'}</td><td>${s.ativo ? 'Ativo' : 'Inativo'}</td><td><button class="btn p" data-setor="${s.id}">Editar</button></td></tr>`).join('')}
-    </tbody></table>` : '<div class="vazio">Nenhum setor ainda.</div>'}</div></div>`;
+    </tbody></table>` : '<div class="vazio">Nenhum setor ainda.</div>'}</div></div>
+    <div class="cartao"><div class="cab"><h3>Testar uma pergunta</h3></div><div class="corpo">
+      <p style="margin:0 0 10px;color:var(--text-2)">Pergunte como se fosse um cliente. Nada é enviado no WhatsApp.</p>
+      <form id="testar-pergunta" style="display:flex;gap:10px"><input class="entrada" id="tp-texto" placeholder="Ex.: qual o valor do salário mínimo?" style="flex:1;min-width:0"><button class="btn primario">Perguntar</button></form>
+      <div id="tp-saida" style="margin-top:12px"></div></div></div>`;
   $('#novo-setor').onclick = () => editarSetor();
+  const avisoDuvidas = '<p style="margin:0 0 10px;color:var(--danger, #dc2626)"><b>"Responder dúvidas" está desligado</b> em Ajustes › Assistente de IA: a IA não usa a base de conhecimento, só encaminha para a equipe.</p>';
+  api('/config').then((c) => { if (c.ia_responder !== 'true' && $('#testar-pergunta')) $('#testar-pergunta').insertAdjacentHTML('beforebegin', avisoDuvidas); }).catch(() => {});
+  $('#testar-pergunta').onsubmit = async (e) => {
+    e.preventDefault();
+    const pergunta = $('#tp-texto').value.trim();
+    if (!pergunta) return;
+    const b = $('button', e.target); b.disabled = true;
+    const saida = $('#tp-saida'); saida.textContent = 'Perguntando…';
+    try {
+      const t = await api('/config/testar-pergunta', { method: 'POST', body: { pergunta } });
+      saida.innerHTML = `<div style="white-space:pre-wrap;overflow-wrap:anywhere"><b>Resposta:</b> ${h(t.resposta)}</div>
+        ${t.transferiu ? `<p style="margin:8px 0 0"><b>Transferiu</b> ${t.setor ? `para o setor ${h(t.setor)}` : 'para a fila, sem setor'}</p>` : ''}
+        <p style="margin:8px 0 0;color:var(--text-2)"><b>Encontrado na base:</b> ${!t.responder ? 'a base não foi usada ("Responder dúvidas" está desligado)' : t.trechos.length ? t.trechos.map((x) => `${h(x.setor)}: "${h(x.texto)}"`).join(' · ') : 'nenhuma linha fala deste assunto'}</p>
+        <small style="color:var(--text-3)">Modelo: ${h(t.modelo)}</small>`;
+    } catch (err) { saida.textContent = ''; falhou(err); }
+    b.disabled = false;
+  };
   $$('[data-setor]').forEach((b) => b.onclick = () => editarSetor(E.setores.find((s) => String(s.id) === b.dataset.setor)));
 }
 
