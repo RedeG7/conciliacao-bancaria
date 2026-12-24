@@ -194,3 +194,35 @@ test('nome do documento separado da legenda', async () => {
   assert.equal(nomeDoDocumento('extrato.PDF', 'pdf'), 'extrato.PDF');
   assert.equal(nomeDoDocumento('[Documento] contrato', 'bin'), 'contrato');
 });
+
+test('IA: acha na base o trecho da pergunta e não deixa passar valor inventado', async () => {
+  const { trechosDaBase, valoresSemFonte, responderCliente } = await import('../src/bot.js');
+  const base = 'Verbas rescisórias pendentes;\n\nResposta: Vou direcionar seu atendimento ao departamento pessoal.\n\nSalario mínimo a previsão 1.743,00';
+  const setores = [{ id: 1, nome: 'Fiscal', conhecimento: 'DAS vence dia 20' }, { id: 5, nome: 'Departamento Pessoal', conhecimento: base }];
+  assert.deepEqual(trechosDaBase('qual o valor do salario minimo ?', setores), [{ setor: 'Departamento Pessoal', texto: 'Salario mínimo a previsão 1.743,00' }]);
+  assert.deepEqual(trechosDaBase('bom dia', setores), []);
+  assert.deepEqual(valoresSemFonte('É de R$ 1.320,00.', base), ['R$ 1.320,00']);
+  assert.deepEqual(valoresSemFonte('É de R$ 1.743,00, ou 1743 reais.', base), []);
+  assert.deepEqual(valoresSemFonte('Custa R$ 5.000,00', 'até 5 mil'), []);
+
+  const rodada = async (respostas) => {
+    const pedidos = [];
+    const r = await responderCliente({
+      cfg: { ia_responder: 'true', ia_triagem: 'true' }, setores, atendimento: { protocolo: 'P1' }, mensagem: 'qual o valor do salario minimo ?',
+      rodar: async (_c, o) => { pedidos.push(o); return respostas[pedidos.length - 1]; },
+    });
+    return { r, pedidos };
+  };
+  const errada = 'Atualmente é de R$ 1.320,00, a partir de maio de 2023.';
+  const certa = 'A previsão do salário mínimo é de R$ 1.743,00.';
+  const ok = await rodada([certa]);
+  assert.equal(ok.pedidos.length, 1);
+  assert.match(ok.pedidos[0].mensagem, /Salario mínimo a previsão 1\.743,00/);
+  assert.equal(ok.r.contexto.historico[0].content, 'qual o valor do salario minimo ?');
+  const corrigida = await rodada([errada, certa]);
+  assert.equal(corrigida.r.resposta, certa);
+  assert.equal(corrigida.r.acoes.transferir, undefined);
+  const insiste = await rodada([errada, errada]);
+  assert.doesNotMatch(insiste.r.resposta, /1\.320/);
+  assert.ok(insiste.r.acoes.transferir);
+});

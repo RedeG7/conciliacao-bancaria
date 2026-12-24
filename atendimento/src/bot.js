@@ -118,6 +118,8 @@ export function montarSistema({ cfg, setores, equipe = [], contato, atendimento,
   partes.push(`Você é ${nome}, assistente virtual${escritorio ? ` de ${escritorio}` : ''} no WhatsApp.`);
   if (persona) partes.push(`PERSONA (siga sempre):\n${persona}`);
 
+  partes.push(`HOJE: ${new Date().toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo', weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' })}.`);
+
   const conhecido = [contato?.nome && `nome: ${contato.nome}`, contato?.empresa && `empresa: ${contato.empresa}`, contato?.documento && `documento: ${contato.documento}`]
     .filter(Boolean).join(', ');
   partes.push(`CLIENTE: ${conhecido || 'ainda não identificado'}. Protocolo deste atendimento: ${atendimento.protocolo}.`
@@ -178,6 +180,12 @@ export function montarSistema({ cfg, setores, equipe = [], contato, atendimento,
     const base = setores.filter((s) => String(s.conhecimento || '').trim())
       .map((s) => `### ${s.nome}\n${String(s.conhecimento).trim()}`).join('\n\n');
     partes.push(`BASE DE CONHECIMENTO:\n${base || '(vazia - transfira as dúvidas para um atendente)'}`);
+    partes.push(`COMO USAR A BASE DE CONHECIMENTO:
+- Antes de responder qualquer dúvida, procure na base de TODOS os setores, até o fim. A informação pode estar em uma linha solta, com outras palavras ou sem acento.
+- A base vale mais do que o que você já sabe e mais do que respostas suas anteriores nesta conversa. O seu conhecimento próprio está desatualizado: nunca use dele valores, alíquotas, tabelas, prazos ou datas.
+- Se a base responde à pergunta, responda com ela, mesmo que o assunto seja de um setor e que a base também tenha uma frase pronta de encaminhamento. Não mande o cliente procurar fontes oficiais.
+- Passe a informação como está escrita. Se a base diz "previsão" ou "estimativa", diga ao cliente que é previsão.
+- Se a base não responde, não dê um valor aproximado nem antigo: transfira.`);
   }
 
   partes.push(`REGRAS:
@@ -191,7 +199,8 @@ export function montarSistema({ cfg, setores, equipe = [], contato, atendimento,
 
 // Roda a IA para a mensagem do cliente. Devolve a resposta e as ações pedidas
 // pelas ferramentas; consultarProtocolos() vem de quem chama (banco).
-export async function responderCliente({ cfg, setores, equipe = [], contato, atendimento, escritorio, mensagem, imagens = [], consultarProtocolos, documentosEnviados = [] }) {
+// rodar: troca a chamada da IA nos testes
+export async function responderCliente({ rodar = rodarIA, cfg, setores, equipe = [], contato, atendimento, escritorio, mensagem, imagens = [], consultarProtocolos, documentosEnviados = [] }) {
   const acoes = {};
   const idsSetores = new Set(setores.map((s) => Number(s.id)));
   const setorValido = (v) => (idsSetores.has(Number(v)) ? Number(v) : null);
@@ -241,16 +250,48 @@ export async function responderCliente({ cfg, setores, equipe = [], contato, ate
     return { erro: `Ferramenta desconhecida: ${nome}` };
   };
 
-  const resposta = await rodarIA(configIA(cfg), {
+  // os trechos da base que falam do assunto vão junto da pergunta (só nesta
+  // chamada, não ficam no histórico): o modelo não deixa passar
+  const trechos = comportamentos(cfg).responder ? trechosDaBase(mensagem, setores) : [];
+  const pergunta = trechos.length
+    ? `${mensagem}\n\n[Nota do sistema, o cliente não vê: trechos da BASE DE CONHECIMENTO que podem responder a esta mensagem]\n${trechos.map((x) => `- (${x.setor}) ${x.texto}`).join('\n')}`
+    : mensagem;
+  const opcoes = {
     system: montarSistema({ cfg, setores, equipe, contato, atendimento, escritorio, documentosEnviados }),
-    historico,
-    mensagem,
-    imagens,
     ferramentas: ferramentas(cfg, setores, equipe),
     executar,
     esforco: 'low',
-  });
-  const texto = paraWhatsApp(resposta);
+  };
+  const conf = configIA(cfg);
+  let texto = paraWhatsApp(await rodar(conf, { ...opcoes, historico, mensagem: pergunta, imagens }));
+
+  // valor em reais que não está na base nem foi dito pelo cliente é invenção:
+  // pede para corrigir e, se insistir, passa para a equipe. Com foto não dá
+  // para conferir (o valor pode estar na imagem).
+  if (!imagens.length) {
+    const fontes = [
+      cfg.ia_persona, mensagem, atendimento.assunto,
+      ...(comportamentos(cfg).responder ? setores.map((s) => s.conhecimento) : []),
+      ...setores.map((s) => s.descricao),
+      ...historico.filter((m) => m.role === 'user').map((m) => m.content),
+      ...documentosEnviados.map((d) => d.arquivo),
+    ].join('\n');
+    let inventados = valoresSemFonte(texto, fontes);
+    if (inventados.length) {
+      console.warn(`[ia] ${atendimento.protocolo}: valor fora da base (${inventados.join(', ')}), pedindo correção`);
+      texto = paraWhatsApp(await rodar(conf, {
+        ...opcoes,
+        historico: [...historico, { role: 'user', content: pergunta }, { role: 'assistant', content: texto }],
+        mensagem: `[Nota do sistema, o cliente não viu a sua última resposta: ela traz ${inventados.join(', ')}, que não está na BASE DE CONHECIMENTO. Escreva de novo a resposta ao cliente usando só o que está na base. Se a base não responde, use transferir_para_atendente e avise em uma frase, sem citar valor. Não comente esta correção.]`,
+      }));
+      inventados = valoresSemFonte(texto, fontes);
+      if (inventados.length) {
+        texto = 'Não tenho essa informação confirmada por aqui. Vou passar a sua dúvida para a nossa equipe, que vai te responder.';
+        delete acoes.encerrar;
+        acoes.transferir ||= { motivo: `Dúvida sem resposta na base de conhecimento: ${String(mensagem).slice(0, 150)}`, resumo: '' };
+      }
+    }
+  }
   // rede de segurança: a IA avisou que ia transferir mas não chamou a ferramenta
   if (!acoes.transferir && !acoes.encerrar && prometeuTransferir(texto)) {
     acoes.transferir = { motivo: 'A assistente avisou o cliente que ia transferir', resumo: '', automatico: true };
@@ -265,6 +306,48 @@ export async function responderCliente({ cfg, setores, equipe = [], contato, ate
 }
 
 const semAcento = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+const PALAVRAS_VAZIAS = new Set(('qual quais quanto quantos quando como onde quem que por para pra com sem dos das nos nas uma uns umas esta este isso essa esse meu minha seu sua voce voces '
+  + 'ola bom boa dia tarde noite favor obrigado obrigada quero queria preciso gostaria saber pode podem poderia tem ter ser sao foi vai sobre mais muito atual hoje valor').split(' '));
+const radicais = (t) => [...new Set(semAcento(t).split(/[^a-z0-9]+/).filter((p) => p.length >= 3 && !PALAVRAS_VAZIAS.has(p)).map((p) => p.replace(/s$/, '').slice(0, 6)))];
+
+// Linhas da base que falam do assunto da mensagem, as mais parecidas primeiro.
+// Sem acento e pelo começo da palavra ("salários" acha "salario").
+export function trechosDaBase(mensagem, setores, limite = 6) {
+  const busca = radicais(mensagem);
+  if (!busca.length) return [];
+  const achados = [];
+  for (const s of setores) {
+    const linhas = String(s.conhecimento || '').split('\n').map((l) => l.trim()).filter(Boolean);
+    linhas.forEach((linha, i) => {
+      const tem = new Set(radicais(linha));
+      const pontos = busca.filter((p) => tem.has(p)).length;
+      if (!pontos) return;
+      // pergunta ou título ("Qual o prazo?", "Férias:"): leva a linha de baixo, que é a resposta
+      const texto = /[?:]$/.test(linha) && linhas[i + 1] ? `${linha} ${linhas[i + 1]}` : linha;
+      achados.push({ setor: s.nome, texto: texto.slice(0, 600), pontos });
+    });
+  }
+  const melhor = Math.max(0, ...achados.map((x) => x.pontos));
+  return achados.filter((x) => x.pontos >= melhor / 2).sort((a, b) => b.pontos - a.pontos).slice(0, limite)
+    .map(({ setor, texto }) => ({ setor, texto }));
+}
+
+const NUMERO = '\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?';
+const MULTIPLO = '(?:\\s*(mil|milhao|milhoes)\\b)?';
+function numero(txt, multiplo) {
+  const n = /,/.test(txt) ? txt.replace(/\./g, '').replace(',', '.') : /\.\d{3}(\.|$)/.test(txt) ? txt.replace(/\./g, '') : txt;
+  return Math.round(Number(n) * (multiplo === 'mil' ? 1e3 : multiplo ? 1e6 : 1) * 100);
+}
+
+// Valores em reais da resposta que não aparecem nas fontes (base, cliente)
+export function valoresSemFonte(resposta, fontes) {
+  const conhecidos = new Set([...semAcento(fontes).matchAll(new RegExp(`(${NUMERO})${MULTIPLO}`, 'g'))].map((m) => numero(m[1], m[2])));
+  const re = new RegExp(`r\\$\\s*(${NUMERO})${MULTIPLO}|(${NUMERO})${MULTIPLO}\\s+reais\\b`, 'g');
+  return [...semAcento(resposta).matchAll(re)]
+    .filter((m) => !conhecidos.has(numero(m[1] || m[3], m[2] || m[4])))
+    .map((m) => m[0].trim().replace(/^r\$/, 'R$'));
+}
 
 // Mensagem curta só de agradecimento / despedida ("obrigado", "valeu, era só isso", "recebi, obrigada")
 export function clienteAgradeceu(mensagem) {

@@ -1,8 +1,16 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.24.5';
+export const VERSAO = '1.24.6';
 
 export const NOVIDADES = [
+  {
+    versao: '1.24.6',
+    data: '2026-12-24',
+    itens: [
+      'Assistente de IA: responde pela base de conhecimento. O trecho da base que fala do assunto vai junto com a pergunta do cliente, e a base vale mais do que o que a IA já sabe',
+      'Assistente de IA: valor em reais que não está na base não é enviado ao cliente. A IA corrige a resposta ou passa a dúvida para a equipe',
+    ],
+  },
   {
     versao: '1.24.5',
     data: '2026-12-22',
