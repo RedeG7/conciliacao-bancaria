@@ -1,8 +1,16 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.24.7';
+export const VERSAO = '1.24.8';
 
 export const NOVIDADES = [
+  {
+    versao: '1.24.8',
+    data: '2026-12-28',
+    itens: [
+      'Celular: a barra de baixo (Atender, Chat, Painel…) não fica mais escondida atrás da barra do navegador',
+      'Celular: um traço acima da barra recolhe e puxa ela de volta, com um toque ou arrastando. Recolhida, mostra um ponto vermelho quando há atendimento na fila ou mensagem no chat',
+    ],
+  },
   {
     versao: '1.24.7',
     data: '2026-12-24',

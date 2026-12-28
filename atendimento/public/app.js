@@ -329,6 +329,7 @@ function montarLayout() {
   $('#app').className = '';
   $('#app').innerHTML = `<div class="layout">
     <nav class="lateral" aria-label="Menu">
+      <button type="button" class="puxador" id="puxador"><i></i></button>
       <div class="marca" title="Atendimento">${ic('chat', 'width="22" height="22"')}</div>
       ${itens.map(([r, i, t]) => `<a class="nav-item" href="#/${r}" data-rota="${r}">${ic(i)}<span>${t}</span>${r === 'atendimentos' ? '<span class="bolinha" id="bolinha-fila" hidden></span>' : r === 'chat' ? '<span class="bolinha" id="bolinha-chat" hidden></span>' : ''}</a>`).join('')}
       <div class="espaco"></div>
@@ -355,8 +356,39 @@ function montarLayout() {
     try { await api('/escritorio', { method: 'POST', body: { office: e.target.value } }); location.hash = '#/atendimentos'; location.reload(); } catch (err) { falhou(err); }
   });
   document.addEventListener('click', aoClicarGlobal);
+  ligarPuxador();
   atualizarBolinha();
   carregarChat();
+}
+
+// Celular: o traço acima da barra de baixo recolhe e puxa a barra de volta,
+// com toque ou arrastando. A escolha fica guardada no aparelho.
+function ligarPuxador() {
+  const barra = $('.lateral');
+  const puxador = $('#puxador');
+  let inicio = null;
+  let arrastouEm = 0;
+  const recolher = (sim) => {
+    barra.classList.toggle('recolhida', sim);
+    const texto = sim ? 'Mostrar a barra do menu' : 'Esconder a barra do menu';
+    puxador.title = texto;
+    puxador.setAttribute('aria-label', texto);
+    puxador.setAttribute('aria-expanded', String(!sim));
+    gravarPreferencia('atend.barra', sim ? 'recolhida' : '');
+  };
+  recolher(lerPreferencia('atend.barra') === 'recolhida');
+  puxador.addEventListener('click', () => {
+    if (Date.now() - arrastouEm > 400) recolher(!barra.classList.contains('recolhida'));
+  });
+  barra.addEventListener('touchstart', (e) => { inicio = e.touches[0].clientY; }, { passive: true });
+  barra.addEventListener('touchend', (e) => {
+    if (inicio === null) return;
+    const andou = e.changedTouches[0].clientY - inicio;
+    inicio = null;
+    if (Math.abs(andou) < 18) return;
+    arrastouEm = Date.now();
+    recolher(andou > 0);
+  });
 }
 
 function aoClicarGlobal(e) {
