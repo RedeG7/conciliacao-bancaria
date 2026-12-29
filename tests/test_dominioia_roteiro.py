@@ -317,6 +317,7 @@ def test_principal_ignora_a_janela_do_agente():
     w._uia = type("D", (), {"windows": lambda self: [agente, dominio]})()
     assert w._principal() is dominio
     w._uia = type("D", (), {"windows": lambda self: [agente]})()
+    w._cache_principal = None  # a janela achada fica guardada por 3 s
     try:
         w._principal()
     except rt.Travou as exc:
@@ -337,3 +338,19 @@ def test_esperar_acha_texto_em_outra_janela_do_dominio():
     w._uia = type("D", (), {"windows": lambda self: [principal, portal]})()
     w._p_esperar({"tipo": "esperar", "valor": "Portal do Cliente - Solicitações de Serviço"})
     assert rt.tem_texto("Dados gravados com sucesso!", "dados gravados com sucesso")
+
+
+def test_achar_usa_a_busca_filtrada_por_tipo():
+    """O Windows filtra por tipo (descendants(control_type=...)): não lista a tela inteira."""
+    pedidos = []
+
+    class Janela(_El):
+        def descendants(self, control_type=None):
+            pedidos.append(control_type)
+            return super().descendants(control_type)
+
+    ok = _El("Button", "OK")
+    j = Janela("Window", "Domínio Folha", [_El("Edit", "x"), ok])
+    w = _windows_com(j, [])
+    assert w._achar("OK", ("Button",), tempo=0) is ok
+    assert pedidos == ["Button"]
