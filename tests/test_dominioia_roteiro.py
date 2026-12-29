@@ -323,3 +323,17 @@ def test_principal_ignora_a_janela_do_agente():
         assert "Não achei a janela do Domínio" in str(exc)
     else:
         raise AssertionError("devia travar")
+
+
+# --- "Esperar": texto numa janela separada do Domínio (portal do Onvio) e traço diferente
+def test_esperar_acha_texto_em_outra_janela_do_dominio():
+    principal = _El("Window", "Domínio Folha - Versão: 10.6A-11")
+    principal.process_id = lambda: 77
+    principal.is_visible = lambda: True
+    portal = _El("Window", "Navegador", [_El("Text", "Portal do Cliente – Solicitações de Serviço")])
+    portal.process_id = lambda: 77
+    portal.is_visible = lambda: True
+    w = _windows_com(principal, [])
+    w._uia = type("D", (), {"windows": lambda self: [principal, portal]})()
+    w._p_esperar({"tipo": "esperar", "valor": "Portal do Cliente - Solicitações de Serviço"})
+    assert rt.tem_texto("Dados gravados com sucesso!", "dados gravados com sucesso")

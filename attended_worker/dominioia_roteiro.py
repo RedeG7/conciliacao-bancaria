@@ -45,6 +45,15 @@ class Travou(Exception):
     """O passo não deu certo; a mensagem vai para a tela da tarefa."""
 
 
+def solto(s: str) -> str:
+    """Para comparar textos da tela: sem acento, maiúsculas, pontuação nem tipo de traço."""
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", normal(s)).split())
+
+
+def tem_texto(tela: str, alvo: str) -> bool:
+    return solto(alvo) in solto(tela)
+
+
 def eh_janela_do_agente(titulo: str) -> bool:
     """Janelas do próprio programa: "Agente Domínio IA — v2.0", "Login Agente Domínio IA"."""
     return "agente dominio ia" in normal(titulo)
@@ -254,8 +263,24 @@ class DominioWindows:
             self._dormir(0.5)
 
     def _textos_na_tela(self) -> str:
+        """Textos da janela ativa, da principal e das outras janelas do Domínio (o portal do Onvio
+        e outros diálogos podem abrir em janela separada, fora de foco), mais o título de todas."""
         partes = []
-        for janela in self._janelas():
+        vistas = set()
+        janelas = list(self._janelas())
+        pid = _seguro(lambda: janelas[-1].process_id(), None) if janelas else None
+        for w in _seguro(lambda: self._uia.windows(), []) or []:
+            titulo = _seguro(lambda: w.window_text(), "") or ""
+            if not titulo or eh_janela_do_agente(titulo) or not _seguro(lambda: w.is_visible(), False):
+                continue
+            partes.append(titulo)
+            if pid is not None and _seguro(lambda: w.process_id(), None) == pid:
+                janelas.append(w)
+        for janela in janelas:
+            h = _seguro(lambda: janela.handle, None)
+            if h is not None and h in vistas:
+                continue
+            vistas.add(h)
             partes.append(_seguro(lambda: janela.window_text(), "") or "")
             for el in _seguro(lambda: janela.descendants(), []) or []:
                 partes.append(_seguro(lambda: el.element_info.name, "") or "")
@@ -319,7 +344,7 @@ class DominioWindows:
         try:
             for _ in range(3):  # um aviso pode abrir outro
                 textos = self._textos_na_tela()
-                regra = next((r for r in self._regras if r[0] in textos), None)
+                regra = next((r for r in self._regras if tem_texto(textos, r[0])), None)
                 if regra is None:
                     break
                 botao = self._achar(regra[1], ("Button",), tempo=1, contem=False)
@@ -517,7 +542,7 @@ class DominioWindows:
             self._dormir(min(int(v), TEMPO_ESPERAR_MAX_S))
             return
         fim = time.monotonic() + TEMPO_ESPERAR_MAX_S
-        while normal(v) not in self._textos_na_tela():
+        while not tem_texto(self._textos_na_tela(), v):
             if time.monotonic() >= fim:
                 raise Travou(f"Esperei {TEMPO_ESPERAR_MAX_S} s e \"{v}\" não apareceu na tela.")
             self._dormir(1)
@@ -525,7 +550,7 @@ class DominioWindows:
     def _p_conferir(self, p: dict) -> None:
         v = str(p.get("valor") or "")
         fim = time.monotonic() + TEMPO_CONFERIR_S
-        while normal(v) not in self._textos_na_tela():
+        while not tem_texto(self._textos_na_tela(), v):
             if time.monotonic() >= fim:
                 raise Travou(f"\"{v}\" não está na tela.")
             self._dormir(0.5)
