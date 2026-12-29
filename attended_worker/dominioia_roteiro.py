@@ -20,6 +20,7 @@ Duas partes:
 from __future__ import annotations
 
 import base64
+import os
 import re
 import time
 import unicodedata
@@ -42,6 +43,11 @@ NOMES_MODULO = {
 
 class Travou(Exception):
     """O passo não deu certo; a mensagem vai para a tela da tarefa."""
+
+
+def eh_janela_do_agente(titulo: str) -> bool:
+    """Janelas do próprio programa: "Agente Domínio IA — v2.0", "Login Agente Domínio IA"."""
+    return "agente dominio ia" in normal(titulo)
 
 
 def normal(s: str) -> str:
@@ -196,10 +202,20 @@ class DominioWindows:
         return self._uia.window(handle=h) if h else None
 
     def _principal(self):
+        candidatas = []
         for w in _seguro(lambda: self._uia.windows(), []) or []:
             titulo = _seguro(lambda: w.window_text(), "") or ""
-            if TITULO_DOMINIO.search(titulo) and _seguro(lambda: w.is_visible(), False):
+            if not TITULO_DOMINIO.search(titulo) or not _seguro(lambda: w.is_visible(), False):
+                continue
+            if eh_janela_do_agente(titulo) or _seguro(lambda: w.process_id(), None) == os.getpid():
+                continue  # a janela do próprio agente ("Agente Domínio IA") não é o Domínio
+            candidatas.append((titulo, w))
+        # prefere a que tem o nome de um módulo no título ("Domínio Folha - Versão ...")
+        for titulo, w in candidatas:
+            if any(n in normal(titulo) for nomes in NOMES_MODULO.values() for n in nomes):
                 return w
+        if candidatas:
+            return candidatas[0][1]
         raise Travou("Não achei a janela do Domínio aberta nesta sessão.")
 
     def _janelas(self) -> list:
