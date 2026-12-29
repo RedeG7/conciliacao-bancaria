@@ -280,3 +280,24 @@ test('WhatsApp: nenhuma foto enviada junto com outras se perde', async () => {
   assert.equal(chegaram[1].midia, null);
   assert.match(chegaram[1].texto, /não foi possível baixar/);
 });
+
+test('WhatsApp: recupera o que chegou com o sistema fora do ar, sem repetir o que ele mesmo enviou', async () => {
+  const { Conexao } = await import('../src/whatsapp.js');
+  const chegaram = [];
+  const c = new Conexao({
+    handler: async (ev) => { await new Promise((r) => setTimeout(r, ev.waId === 'c1' ? 20 : 0)); chegaram.push(ev); },
+    ehConexaoDoEscritorio: () => false, enviadaPeloSistema: () => false,
+  }, 1, 'esc');
+  const agora = Date.now();
+  c.ligadoEm = agora - 5000;
+  const msg = (id, minutosAtras, fromMe = false) => ({ key: { remoteJid: '5562999990000@s.whatsapp.net', id, fromMe }, message: { conversation: id }, messageTimestamp: Math.floor((agora - minutosAtras * 60000) / 1000) });
+  await Promise.all([
+    c.chegou({ type: 'append', messages: [msg('c1', 30)] }),
+    c.chegou({ type: 'append', messages: [msg('celular', 20, true)] }), // equipe respondeu pelo celular
+    c.chegou({ type: 'append', messages: [msg('antiga', 25 * 60)] }),
+    c.chegou({ type: 'append', messages: [msg('eco', 0, true)] }), // enviada agora pelo sistema
+  ]);
+  assert.deepEqual(chegaram.map((e) => [e.waId, e.deMim, e.atrasada]), [['c1', false, true], ['celular', true, true]]);
+  await c.chegou({ type: 'notify', messages: [msg('viva', 0)] });
+  assert.equal(chegaram[2].atrasada, false);
+});

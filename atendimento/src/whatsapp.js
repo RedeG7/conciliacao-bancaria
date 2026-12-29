@@ -27,6 +27,8 @@ fs.mkdirSync(PASTA_UPLOADS, { recursive: true });
 fs.mkdirSync(PASTA_WA, { recursive: true });
 
 const logger = pino({ level: 'silent' });
+// mensagens recebidas com o sistema fora do ar: até quanto tempo atrás recuperar
+const RECUPERAR_MS = 24 * 3600 * 1000;
 
 export function salvarArquivo(buffer, ext, id) {
   const e = (ext || 'bin').replace(/[^a-z0-9]/gi, '').slice(0, 5).toLowerCase() || 'bin';
@@ -150,9 +152,10 @@ export class Conexao {
         shouldSyncHistoryMessage: () => true,
       });
       this.socket = sock;
+      this.ligadoEm = Date.now();
       sock.ev.on('creds.update', saveCreds);
       sock.ev.on('connection.update', (u) => this.aoMudarConexao(sock, u).catch((e) => console.error('[wa] connection.update:', e)));
-      sock.ev.on('messages.upsert', (m) => this.aoReceber(m).catch((e) => console.error('[wa] messages.upsert:', e)));
+      sock.ev.on('messages.upsert', (m) => this.chegou(m).catch((e) => console.error('[wa] messages.upsert:', e)));
       // tiques: entregue / lida das mensagens que este número enviou
       sock.ev.on('messages.update', (l) => this.aoStatus(l).catch((e) => console.error('[wa] messages.update:', e)));
       sock.ev.on('messaging-history.set', (h) => this.aoHistorico(h).catch((e) => console.error('[wa] histórico:', e)));
@@ -249,15 +252,31 @@ export class Conexao {
     }
   }
 
+  // Mensagens que chegaram com o sistema fora do ar ("append") são entregues na reconexão:
+  // uma por vez, na ordem, para a resposta dada pelo celular entrar depois da pergunta do cliente
+  chegou(lote) {
+    if (lote.type === 'notify') return this.aoReceber(lote);
+    this.filaAtrasadas = (this.filaAtrasadas || Promise.resolve()).then(() => this.aoReceber(lote))
+      .catch((e) => console.error('[wa] mensagens atrasadas:', e));
+    return this.filaAtrasadas;
+  }
+
+  // "append" também traz o eco do que o próprio sistema envia: esse não é atrasado
+  valeRecuperar(msg) {
+    const ts = Number(msg.messageTimestamp) * 1000;
+    if (!ts || Date.now() - ts > RECUPERAR_MS) return false;
+    return !msg.key.fromMe || ts < (this.ligadoEm || 0);
+  }
+
   async aoReceber({ messages, type }) {
-    const historico = type !== 'notify';
+    const atrasada = type !== 'notify';
     for (const msg of messages || []) {
       const remote = msg.key?.remoteJid;
       if (!remote || !msg.message) continue;
       // grupos só quando a conexão aceita; listas, canais e status ficam de fora
       const grupo = remote.endsWith('@g.us');
       if (grupo ? !this.grupos : !(remote.endsWith('@s.whatsapp.net') || remote.endsWith('@lid'))) continue;
-      if (historico) continue;
+      if (atrasada && !this.valeRecuperar(msg)) continue;
       const conteudo = desembrulhar(msg.message);
       // "apagar para todos" feito no WhatsApp: tipo 0 (REVOKE) com o id da mensagem apagada
       if (conteudo.protocolMessage && Number(conteudo.protocolMessage.type || 0) === 0 && conteudo.protocolMessage.key?.id) {
@@ -308,6 +327,7 @@ export class Conexao {
           office: this.office,
           chave: remote,
           grupo: true,
+          atrasada,
           nome: await this.nomeDoGrupo(remote),
           remetente: deMim ? null : (msg.pushName || (numero ? formatarTelefone(numero) : null)),
           texto: texto || '',
@@ -325,6 +345,7 @@ export class Conexao {
         conexaoId: this.id,
         office: this.office,
         chave,
+        atrasada,
         nome: deMim ? null : msg.pushName || null,
         texto: texto || '',
         deMim,

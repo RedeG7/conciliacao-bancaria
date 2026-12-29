@@ -201,6 +201,8 @@ async function receber(ev) {
   const cfg = await lerConfig(office);
   const doGrupo = ev.grupo ? await conversaDoGrupo(conexao, ev) : null;
   if (ev.grupo && ev.waId && await jaNoGrupo(office, ev.chave, ev.waId)) return;
+  // atrasada (chegou com o sistema fora do ar) que já estava gravada: não abre outro atendimento
+  if (ev.atrasada && ev.waId && await um('SELECT id FROM mensagens WHERE conexao_id = $1 AND wa_id = $2', [conexao.id, ev.waId])) return;
 
   // mensagem enviada pelo celular / WhatsApp Web da conexão (uma pessoa respondeu fora do sistema)
   if (ev.deMim) {
@@ -239,6 +241,7 @@ async function receber(ev) {
       await q('UPDATE atendimentos SET avaliacao = $2, avaliacao_pedida_em = NULL WHERE id = $1', [pedido.id, nota]);
       await gravarMensagem({ atendimento: pedido, autor: 'cliente', corpo: ev.texto, waId: ev.waId, data: ev.data });
       const a = await avisarMudanca(office, pedido.id);
+      if (ev.atrasada) return;
       const agradece = preencher(cfg.msg_agradece_avaliacao, valoresMensagem(a, { estrelas: '⭐'.repeat(nota) }));
       await enviarAoCliente(a, agradece).catch(() => {});
       return;
@@ -256,11 +259,11 @@ async function receber(ev) {
     );
     if (a) return;
     // grupo nunca passa pela assistente de IA: vai direto para a fila
-    const comIA = !grupo && conexao.ia_ativa && iaConversa(cfg);
+    const comIA = !grupo && !ev.atrasada && conexao.ia_ativa && iaConversa(cfg);
     a = await um(
       `INSERT INTO atendimentos (office, protocolo, conexao_id, contato_id, telefone, setor_id, status, fila_em, grupo)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
-      [office, await novoProtocolo(office), conexao.id, contato.id, ev.chave, conexao.setor_id, comIA ? 'ia' : 'fila', comIA ? null : new Date(), grupo]
+      [office, await novoProtocolo(office), conexao.id, contato.id, ev.chave, conexao.setor_id, comIA ? 'ia' : 'fila', comIA ? null : ev.atrasada ? ev.data : new Date(), grupo]
     );
     novo = true;
   });
@@ -289,6 +292,14 @@ async function receber(ev) {
     dados: juntarDados(ev.contatos && { contatos: ev.contatos }, ev.citacao && { resposta: await dadosDaCitacao(ev.conexaoId, ev.citacao) }) });
   if (!gravada) return; // repetida
   await q('UPDATE atendimentos SET nao_lidas = nao_lidas + 1 WHERE id = $1', [a.id]);
+  // atrasada: nada automático vai para o cliente (alguém pode já ter respondido pelo celular).
+  // A conversa vai para a fila, para uma pessoa olhar.
+  if (ev.atrasada) {
+    await q("UPDATE atendimentos SET status = 'fila', fila_em = $2 WHERE id = $1 AND status = 'ia'", [a.id, ev.data]);
+    a = await avisarMudanca(office, a.id);
+    if (novo) await avisarEquipe(a, cfg, 'Mensagem recebida com o sistema fora do ar').catch(() => {});
+    return;
+  }
   a = await avisarMudanca(office, a.id);
 
   // fora do horário (ou no almoço): avisa o cliente; a IA continua atendendo

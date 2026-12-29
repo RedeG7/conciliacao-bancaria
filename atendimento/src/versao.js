@@ -1,8 +1,16 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.24.9';
+export const VERSAO = '1.25.0';
 
 export const NOVIDADES = [
+  {
+    versao: '1.25.0',
+    data: '2026-12-29',
+    itens: [
+      'Mensagens que chegam com o sistema fora do ar (atualização ou queda da conexão) são recuperadas quando ele volta, até 24 horas para trás. Vão para a fila, sem resposta automática ao cliente',
+      'O que a equipe respondeu pelo celular nesse período também aparece na conversa',
+    ],
+  },
   {
     versao: '1.24.9',
     data: '2026-12-29',
