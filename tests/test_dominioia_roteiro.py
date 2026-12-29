@@ -305,3 +305,21 @@ def test_clicar_icone_sem_nome_no_canto():
     w = _windows_com(principal, [])
     w.executar({"tipo": "clicar", "valor": "Solicitações (canto inferior direito)"})
     assert sino.cliques == 1 and sair.cliques == 0 and outro.cliques == 0
+
+
+# --- a janela do próprio agente ("Agente Domínio IA — v2.0") não é o Domínio
+def test_principal_ignora_a_janela_do_agente():
+    agente = _El("Window", "Agente Domínio IA — v1.9.81")
+    agente.is_visible = lambda: True
+    dominio = _El("Window", "Domínio Folha - Versão: 10.6A-11")
+    dominio.is_visible = lambda: True
+    w = rt.DominioWindows.__new__(rt.DominioWindows)
+    w._uia = type("D", (), {"windows": lambda self: [agente, dominio]})()
+    assert w._principal() is dominio
+    w._uia = type("D", (), {"windows": lambda self: [agente]})()
+    try:
+        w._principal()
+    except rt.Travou as exc:
+        assert "Não achei a janela do Domínio" in str(exc)
+    else:
+        raise AssertionError("devia travar")
