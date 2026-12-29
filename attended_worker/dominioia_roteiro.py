@@ -32,7 +32,7 @@ TEMPO_ACHAR_S = 8          # procura um menu, botão ou campo por até isso
 TEMPO_CONFERIR_S = 5
 TEMPO_ESPERAR_MAX_S = 60
 TEMPO_SALVAR_S = 45        # o Domínio pode demorar para gerar o PDF
-RITMO_S = 0.8              # depois de cada passo, para o Domínio desenhar a tela
+RITMO_S = 0.3              # depois de cada passo, para o Domínio desenhar a tela
 TITULO_DOMINIO = re.compile(r"dom[ií]nio", re.IGNORECASE)
 NOMES_MODULO = {
     "folha": ("folha",),
@@ -150,13 +150,15 @@ def rodar_roteiro(ctx, pasta: Path, resposta: dict, enviar: Callable[[dict], dic
                 r = enviar({"evento": "arquivo", "passo": i, "arquivo": _b64(dados)})
                 ctx.log(f"  enviado: {nome}")
         else:
+            inicio = time.monotonic()
             try:
                 executor.executar(p)
             except Exception as exc:  # Travou, controle que sumiu, FailSafe do pyautogui...
                 motivo = str(exc) if isinstance(exc, Travou) else f"{type(exc).__name__}: {exc}"
                 ctx.log(f"  travou: {motivo[:200]}")
                 return enviar({"evento": "travou", "passo": i, "motivo": motivo[:500], "imagem": foto()})
-            r = enviar({"evento": "andamento", "passo": i})
+            ctx.log(f"  ok em {time.monotonic() - inicio:.1f} s")
+            r = enviar({"evento": "andamento", "passo": i, "duracao_ms": int((time.monotonic() - inicio) * 1000)})
         if r.get("acao") != "continuar":
             return r
         i = int(r.get("de", i + 1))
@@ -211,6 +213,14 @@ class DominioWindows:
         return self._uia.window(handle=h) if h else None
 
     def _principal(self):
+        cache = getattr(self, "_cache_principal", None)
+        if cache and time.monotonic() - cache[0] < 3 and _seguro(lambda: cache[1].is_visible(), False):
+            return cache[1]
+        w = self._achar_principal()
+        self._cache_principal = (time.monotonic(), w)
+        return w
+
+    def _achar_principal(self):
         candidatas = []
         for w in _seguro(lambda: self._uia.windows(), []) or []:
             titulo = _seguro(lambda: w.window_text(), "") or ""
@@ -244,7 +254,7 @@ class DominioWindows:
             parecido = None
             for janela in self._janelas():
                 # a própria janela também conta (um diálogo que já está em primeiro plano)
-                for el in [janela] + (_seguro(lambda: janela.descendants(), []) or []):
+                for el in [janela] + self._elementos(janela, tipos):
                     info = el.element_info
                     if tipos and _seguro(lambda: info.control_type) not in tipos:
                         continue
@@ -261,6 +271,20 @@ class DominioWindows:
                 return None
             self.tratar_avisos()  # um aviso conhecido pode estar escondendo o que procuro
             self._dormir(0.5)
+
+    @staticmethod
+    def _elementos(janela, tipos: tuple) -> list:
+        """Descendentes só dos tipos pedidos: a busca filtrada é feita pelo próprio Windows
+        (bem mais rápida que listar a tela inteira e conferir um por um)."""
+        if tipos:
+            try:
+                saida = []
+                for t in tipos:
+                    saida += janela.descendants(control_type=t)
+                return saida
+            except Exception:
+                pass
+        return _seguro(lambda: janela.descendants(), []) or []
 
     def _textos_na_tela(self) -> str:
         """Textos da janela ativa, da principal e das outras janelas do Domínio (o portal do Onvio
@@ -439,12 +463,12 @@ class DominioWindows:
                 self._teclas("esc")
                 raise Travou(f"Não achei o menu \"{parte}\" (caminho: {' > '.join(caminho)}).")
             item.click_input()
-            self._dormir(0.6)
+            self._dormir(0.35)
 
     def _p_clicar(self, p: dict) -> None:
         nome, onde = separar_onde(str(p.get("valor") or ""))
         tipos = ("Button", "MenuItem", "ListItem", "TabItem", "Hyperlink", "SplitButton", "TreeItem", "Text")
-        el = self._achar(nome, tipos, tempo=TEMPO_ACHAR_S if not onde else 3)
+        el = self._achar(nome, tipos, tempo=TEMPO_ACHAR_S if not onde else 1.5)
         if el is None and onde:
             el = self._achar_na_regiao(nome, onde)
         if el is None:
@@ -542,10 +566,14 @@ class DominioWindows:
             self._dormir(min(int(v), TEMPO_ESPERAR_MAX_S))
             return
         fim = time.monotonic() + TEMPO_ESPERAR_MAX_S
-        while not tem_texto(self._textos_na_tela(), v):
+        while not (tem_texto(self._titulos(), v) or tem_texto(self._textos_na_tela(), v)):
             if time.monotonic() >= fim:
                 raise Travou(f"Esperei {TEMPO_ESPERAR_MAX_S} s e \"{v}\" não apareceu na tela.")
-            self._dormir(1)
+            self._dormir(0.5)
+
+    def _titulos(self) -> str:
+        """Só os títulos das janelas: conferência rápida antes de ler a tela inteira."""
+        return " | ".join(_seguro(lambda: w.window_text(), "") or "" for w in _seguro(lambda: self._uia.windows(), []) or [])
 
     def _p_conferir(self, p: dict) -> None:
         v = str(p.get("valor") or "")
