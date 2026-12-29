@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
-import { chaveTelefone, jidDaChave, candidatosNumero, chaveComparacao, formatarTelefone, textoDaMensagem, desembrulhar, contatosDoVcard } from './util.js';
+import { chaveTelefone, jidDaChave, candidatosNumero, chaveComparacao, formatarTelefone, textoDaMensagem, desembrulhar, copiaEmHD, contatosDoVcard } from './util.js';
 
 const DATA_DIR = process.env.DATA_DIR || path.resolve('data');
 export const PASTA_UPLOADS = path.join(DATA_DIR, 'uploads');
@@ -52,7 +52,7 @@ function paraOggOpus(entrada) {
   });
 }
 
-class Conexao {
+export class Conexao {
   constructor(gerenciador, id, office) {
     this.g = gerenciador;
     this.id = id;
@@ -270,7 +270,9 @@ class Conexao {
         if (novo != null) await this.g.editada?.({ conexaoId: this.id, office: this.office, waId: conteudo.protocolMessage.key.id, texto: novo });
         continue;
       }
-      if (conteudo.protocolMessage || conteudo.reactionMessage || conteudo.senderKeyDistributionMessage && !textoDaMensagem(conteudo)) continue;
+      // no grupo, a chave da conversa (senderKeyDistributionMessage) vem junto com a primeira mensagem
+      // de cada pessoa: não descartar por causa dela, senão a primeira foto sem legenda some
+      if (conteudo.protocolMessage || conteudo.reactionMessage || copiaEmHD(msg.message)) continue;
       let texto = textoDaMensagem(conteudo);
       // no grupo, o que sai de outra conexão do escritório também é da equipe, não de um cliente
       const deMim = !!msg.key.fromMe || (grupo && this.g.ehConexaoDoEscritorio(this.office, [msg.key.participant, msg.key.participantAlt, msg.key.participantPn]));
@@ -283,10 +285,13 @@ class Conexao {
       // PDF com legenda vem embrulhado em documentWithCaptionMessage
       const cm = conteudo.documentWithCaptionMessage?.message || conteudo;
       if (cm.imageMessage || cm.audioMessage || cm.documentMessage || cm.videoMessage || cm.stickerMessage) {
-        midia = await this.baixarMidia(msg, cm).catch((e) => {
+        const baixar = () => this.baixarMidia({ ...msg, message: cm }, cm);
+        midia = await baixar().catch(baixar).catch((e) => {
           console.error('[wa] erro ao baixar mídia:', e?.message || e);
           return null;
         });
+        // não baixou: a equipe precisa saber que o cliente mandou algo
+        if (!midia) texto = `${texto || '[Arquivo]'} (não foi possível baixar, veja no celular)`;
       }
       if (texto === null && !midia) continue;
       const vc = contatosDoVcard(conteudo);

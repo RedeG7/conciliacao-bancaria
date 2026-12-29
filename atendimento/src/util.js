@@ -100,16 +100,25 @@ export function contatosDoVcard(m) {
   }).filter((c) => c.nome || c.numeros.length).slice(0, 10);
 }
 
-// Mensagens que vêm "embrulhadas" (efêmeras, visualização única)
+// Mensagens que vêm "embrulhadas" (efêmeras, visualização única, fotos enviadas juntas)
 export function desembrulhar(m) {
   let atual = m;
   for (let i = 0; i < 4 && atual; i++) {
     const dentro = atual.ephemeralMessage?.message || atual.viewOnceMessage?.message
-      || atual.viewOnceMessageV2?.message || atual.editedMessage?.message || atual.documentWithCaptionMessage?.message;
+      || atual.viewOnceMessageV2?.message || atual.viewOnceMessageV2Extension?.message
+      || atual.associatedChildMessage?.message || atual.groupMentionedMessage?.message || atual.editedMessage?.message || atual.documentWithCaptionMessage?.message;
     if (!dentro || atual.documentWithCaptionMessage) break;
     atual = dentro;
   }
   return atual;
+}
+
+// Foto ou vídeo em HD: o WhatsApp manda a mídia normal e, logo depois, a cópia em HD
+// (5 vídeo HD, 10 foto HD, 12 foto em movimento, 19 vídeo HEVC). A cópia não é outra foto.
+export function copiaEmHD(m) {
+  const tipo = (x) => x?.messageContextInfo?.messageAssociation?.associationType;
+  const t = tipo(m) ?? tipo(m?.associatedChildMessage?.message) ?? tipo(desembrulhar(m));
+  return [5, 10, 12, 19].includes(t);
 }
 
 // Minutos entre duas datas (null se faltar alguma)

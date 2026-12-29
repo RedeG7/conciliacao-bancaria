@@ -246,12 +246,15 @@ async function receber(ev) {
   }
 
   // atendimento aberto deste contato nesta conexão (ou um novo)
-  let a = grupo ? doGrupo : await um(
-    `SELECT * FROM atendimentos WHERE conexao_id = $1 AND telefone = $2 AND status <> 'finalizado' ORDER BY criado_em DESC LIMIT 1`,
-    [conexao.id, ev.chave]
-  );
+  // um por vez: vários arquivos enviados juntos chegam ao mesmo tempo, e cada um abria um atendimento
+  let a;
   let novo = false;
-  if (!a) {
+  await umPorVez(`abrir|${conexao.id}|${ev.chave}`, async () => {
+    a = grupo ? doGrupo : await um(
+      `SELECT * FROM atendimentos WHERE conexao_id = $1 AND telefone = $2 AND status <> 'finalizado' ORDER BY criado_em DESC LIMIT 1`,
+      [conexao.id, ev.chave]
+    );
+    if (a) return;
     // grupo nunca passa pela assistente de IA: vai direto para a fila
     const comIA = !grupo && conexao.ia_ativa && iaConversa(cfg);
     a = await um(
@@ -260,7 +263,7 @@ async function receber(ev) {
       [office, await novoProtocolo(office), conexao.id, contato.id, ev.chave, conexao.setor_id, comIA ? 'ia' : 'fila', comIA ? null : new Date(), grupo]
     );
     novo = true;
-  }
+  });
 
   // mídia: áudio vira texto (para a IA e para o atendente ler)
   let corpo = ev.texto || '';

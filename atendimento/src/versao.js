@@ -1,8 +1,17 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.24.8';
+export const VERSAO = '1.24.9';
 
 export const NOVIDADES = [
+  {
+    versao: '1.24.9',
+    data: '2026-12-29',
+    itens: [
+      'Grupos: a primeira foto, vídeo ou áudio sem legenda de cada pessoa às vezes não aparecia. Agora aparecem todos',
+      'Vários arquivos enviados juntos por um cliente ficam no mesmo atendimento, em vez de cada um abrir o seu',
+      'Arquivo que não baixar do WhatsApp aparece com um aviso para ver no celular',
+    ],
+  },
   {
     versao: '1.24.8',
     data: '2026-12-28',

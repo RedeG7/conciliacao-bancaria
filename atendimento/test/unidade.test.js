@@ -241,3 +241,42 @@ test('IA: acha na base o trecho da pergunta e não deixa passar valor inventado'
   assert.equal(foge.r.acoes.setorId, 5);
   assert.doesNotMatch(foge.r.resposta, /fontes oficiais/);
 });
+
+test('WhatsApp: nenhuma foto enviada junto com outras se perde', async () => {
+  const { Conexao } = await import('../src/whatsapp.js');
+  const chegaram = [];
+  const c = new Conexao({
+    handler: async (ev) => chegaram.push(ev), ehConexaoDoEscritorio: () => false, enviadaPeloSistema: () => false,
+  }, 1, 'esc');
+  c.grupos = true;
+  c.nomeDoGrupo = async () => 'Grupo';
+  let falhas = 0;
+  c.baixarMidia = async (msg, cm) => {
+    if (falhas > 0) { falhas--; throw new Error('rede'); }
+    assert.ok(msg.message.imageMessage || msg.message.audioMessage, 'a mídia vai desembrulhada para o download');
+    return { tipo: cm.imageMessage ? 'imagem' : 'audio', arquivo: `${msg.key.id}.jpg` };
+  };
+  const receber = (id, message) => c.aoReceber({ type: 'notify', messages: [{ key: { remoteJid: '1@g.us', participant: '5562999990000@s.whatsapp.net', id }, message, messageTimestamp: 1_800_000_000 }] });
+  const chave = { senderKeyDistributionMessage: { groupId: '1@g.us' } };
+  const album = (associationType) => ({ messageContextInfo: { messageAssociation: { associationType, parentMessageKey: { id: 'pai' } } } });
+
+  await receber('so-chave', { ...chave });
+  await receber('album', { albumMessage: { expectedImageCount: 2 } });
+  await receber('f1', { ...chave, imageMessage: { url: 'x' } }); // a que sumia
+  await receber('f2', { imageMessage: { url: 'x' } });
+  await receber('f3', { ...album(1), associatedChildMessage: { message: { imageMessage: { url: 'x' } } } });
+  await receber('a1', { ...chave, audioMessage: { url: 'x' } });
+  await receber('hd', { ...album(10), associatedChildMessage: { message: { imageMessage: { url: 'x' } } } }); // cópia em HD
+  await receber('hd2', { associatedChildMessage: { message: { ...album(5), videoMessage: { url: 'x' } } } });
+  assert.deepEqual(chegaram.map((e) => e.waId), ['f1', 'f2', 'f3', 'a1']);
+  assert.ok(chegaram.every((e) => e.midia));
+
+  chegaram.length = 0;
+  falhas = 1; // falha uma vez: tenta de novo
+  await receber('f4', { imageMessage: { url: 'x' } });
+  assert.equal(chegaram[0].midia.arquivo, 'f4.jpg');
+  falhas = 2; // não baixou: avisa em vez de mostrar um balão vazio
+  await receber('f5', { imageMessage: { url: 'x' } });
+  assert.equal(chegaram[1].midia, null);
+  assert.match(chegaram[1].texto, /não foi possível baixar/);
+});
