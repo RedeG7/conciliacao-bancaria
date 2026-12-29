@@ -231,3 +231,77 @@ def test_troca_de_empresa_que_nao_aceita_o_codigo_trava(monkeypatch):
         assert "999" in str(exc)
     else:
         raise AssertionError("devia travar")
+
+
+# --- "Se aparecer": aviso conhecido resolvido sem parar a tarefa
+def _windows_com(principal, teclas):
+    w = rt.DominioWindows.__new__(rt.DominioWindows)
+    w._dormir = lambda _s: None
+    w._principal = lambda: principal
+    w._janelas = lambda: [principal]
+    w._uia = type("D", (), {"windows": lambda self: [principal]})()
+    w._teclas = lambda *c: teclas.append(c)
+    w._digitar = lambda t: None
+    w.log = lambda t: None
+    w._ritmo = 0
+    return w
+
+
+def test_se_aparecer_clica_no_botao_do_aviso_e_segue():
+    principal = _El("Window", "Domínio Folha")
+    aviso = None
+
+    def fechar():
+        principal.filhos.remove(aviso)
+
+    nao = _El("Button", "Não", ao_clicar=fechar)
+    aviso = _El("Window", "Atenção", [_El("Text", "Deseja salvar as alterações?"), _El("Button", "Sim"), nao])
+    principal.filhos.append(aviso)
+    teclas = []
+    w = _windows_com(principal, teclas)
+    w.executar({"tipo": "se_aparecer", "campo": "deseja salvar", "valor": "Não"})
+    assert nao.cliques == 1 and aviso not in principal.filhos
+    w.executar({"tipo": "tecla", "valor": "Esc"})  # sem aviso na tela: nada a tratar
+    assert nao.cliques == 1
+
+
+def test_se_aparecer_com_tecla_e_regras_refeitas_ao_retomar():
+    principal = _El("Window", "Domínio Folha")
+    aviso = _El("Window", "Aviso", [_El("Text", "Competência sem movimento")])
+    principal.filhos.append(aviso)
+    teclas = []
+    w = _windows_com(principal, teclas)
+    w.reiniciar([{"tipo": "se_aparecer", "campo": "sem movimento", "valor": "Enter"}])
+    assert w.tratar_avisos() >= 1
+    assert ("Enter",) in teclas
+    w.reiniciar([])
+    assert w.tratar_avisos() == 0
+
+
+# --- "Clicar: Solicitações (canto inferior direito)": ícone sem nome achado pela posição
+def test_separar_onde_e_regiao():
+    assert rt.separar_onde("Solicitações (canto inferior direito)") == ("Solicitações", "canto inferior direito")
+    assert rt.separar_onde("OK") == ("OK", "")
+    assert rt.separar_onde("Emitir (F5)") == ("Emitir (F5)", "")
+    assert rt.regiao("canto inferior direito") == ("baixo", "direita")
+    assert rt.regiao("no topo") == ("cima", "")
+
+
+class _Ret:
+    def __init__(self, l, t, r, b):
+        self.left, self.top, self.right, self.bottom = l, t, r, b
+
+
+def test_clicar_icone_sem_nome_no_canto():
+    principal = _El("Window", "Domínio Folha")
+    principal.rectangle = lambda: _Ret(0, 0, 1000, 800)
+    sair = _El("Button", "")
+    sair.rectangle = lambda: _Ret(10, 10, 40, 40)          # canto superior esquerdo
+    sino = _El("Button", "")
+    sino.rectangle = lambda: _Ret(950, 760, 990, 795)       # canto inferior direito
+    outro = _El("Button", "")
+    outro.rectangle = lambda: _Ret(700, 760, 740, 795)
+    principal.filhos += [sair, outro, sino]
+    w = _windows_com(principal, [])
+    w.executar({"tipo": "clicar", "valor": "Solicitações (canto inferior direito)"})
+    assert sino.cliques == 1 and sair.cliques == 0 and outro.cliques == 0

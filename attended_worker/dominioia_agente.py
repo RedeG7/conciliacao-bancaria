@@ -315,6 +315,7 @@ def executar_tarefa(ctx: Contexto, tarefa: dict) -> str:
             ctx.log(f"Tarefa nº {tid}: executando o passo a passo sem o Claude ({len(r.get('passos') or [])} passos)")
             if ctx.executor_roteiro is None:
                 ctx.executor_roteiro = roteiro.DominioWindows(ctx.tela, dormir=ctx.dormir)
+                ctx.executor_roteiro.log = ctx.log
             pendente = roteiro.rodar_roteiro(
                 ctx, pasta, r, lambda m: _passo(ctx, tid, [], m), ctx.executor_roteiro, ler_arquivo)
             resultados = []

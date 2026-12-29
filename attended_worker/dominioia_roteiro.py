@@ -55,6 +55,33 @@ def normal(s: str) -> str:
 # ordem dos passos e conversa com o servidor
 # ---------------------------------------------------------------------------
 
+_ONDE = re.compile(r"^(.*?)\s*\(([^()]*\b(canto|superior|inferior|topo|rodape|baixo|cima|esquerd[oa]|direit[oa]|centro|meio)\b[^()]*)\)\s*$")
+
+
+def separar_onde(texto: str):
+    """"Solicitações (canto inferior direito)" -> ("Solicitações", "canto inferior direito")."""
+    m = _ONDE.match(normal(texto))
+    if not m:
+        return texto.strip(), ""
+    corte = texto.rfind("(")
+    return texto[:corte].strip(), texto[corte + 1:].rstrip().rstrip(")").strip()
+
+
+def regiao(onde: str):
+    o = normal(onde)
+    vert = "baixo" if re.search(r"inferior|rodape|baixo", o) else "cima" if re.search(r"superior|topo|cima", o) else ""
+    horiz = "direita" if "direit" in o else "esquerda" if "esquerd" in o else ""
+    return vert, horiz
+
+
+def _na_faixa(lado: str, pos: float) -> bool:
+    if lado in ("baixo", "direita"):
+        return pos >= 0.6
+    if lado in ("cima", "esquerda"):
+        return pos <= 0.4
+    return True
+
+
 def _b64(dados: Optional[bytes]) -> Optional[str]:
     return base64.b64encode(dados).decode() if dados else None
 
@@ -67,6 +94,9 @@ def rodar_roteiro(ctx, pasta: Path, resposta: dict, enviar: Callable[[dict], dic
     passos = list(resposta.get("passos") or [])
     total = len(passos)
     i = int(resposta.get("de") or 0)
+    # regras "Se aparecer" valem para a tarefa toda: começa do zero e, ao retomar, refaz as anteriores
+    if hasattr(executor, "reiniciar"):
+        executor.reiniciar([p for p in passos[:i] if p.get("tipo") == "se_aparecer"])
 
     def foto() -> Optional[str]:
         try:
@@ -145,6 +175,9 @@ class DominioWindows:
         self._user32 = ctypes.windll.user32
         self._dormir = dormir
         self._ritmo = ritmo
+        self._regras: list = []      # "Se aparecer: texto = botão"
+        self._tratando = False
+        self.log: Callable[[str], None] = lambda _t: None
 
     # -- utilidades --------------------------------------------------------
     def print(self) -> bytes:
@@ -201,6 +234,7 @@ class DominioWindows:
                 return parecido
             if time.monotonic() >= fim:
                 return None
+            self.tratar_avisos()  # um aviso conhecido pode estar escondendo o que procuro
             self._dormir(0.5)
 
     def _textos_na_tela(self) -> str:
@@ -248,13 +282,53 @@ class DominioWindows:
         self._teclas("delete")
         self._digitar(valor)
 
+    # -- "Se aparecer": avisos conhecidos resolvidos sem parar -----------------
+    def reiniciar(self, regras: list) -> None:
+        self._regras = []
+        for p in regras:
+            self._p_se_aparecer(p)
+
+    def _p_se_aparecer(self, p: dict) -> None:
+        texto, botao = normal(p.get("campo")), str(p.get("valor") or "").strip()
+        if texto and botao:
+            self._regras = getattr(self, "_regras", [])
+            self._regras = [r for r in self._regras if r[0] != texto] + [(texto, botao)]
+
+    def tratar_avisos(self) -> int:
+        """Clica no botão de cada aviso conhecido que estiver na tela. Devolve quantos tratou."""
+        if not getattr(self, "_regras", None) or getattr(self, "_tratando", False):
+            return 0
+        self._tratando = True
+        tratados = 0
+        try:
+            for _ in range(3):  # um aviso pode abrir outro
+                textos = self._textos_na_tela()
+                regra = next((r for r in self._regras if r[0] in textos), None)
+                if regra is None:
+                    break
+                botao = self._achar(regra[1], ("Button",), tempo=1, contem=False)
+                if botao is not None:
+                    botao.click_input()
+                elif re.fullmatch(r"[a-z0-9]+(\+[a-z0-9]+){0,3}", regra[1].lower()):
+                    self._teclas(regra[1])
+                else:
+                    break
+                tratados += 1
+                getattr(self, "log", print)(f"  aviso \"{regra[0]}\": {regra[1]}")
+                self._dormir(0.8)
+        finally:
+            self._tratando = False
+        return tratados
+
     # -- os passos -----------------------------------------------------------
     def executar(self, p: dict) -> None:
         fn = getattr(self, f"_p_{p.get('tipo')}", None)
         if fn is None:
             raise Travou(f"Tipo de passo desconhecido: {p.get('tipo')}")
+        self.tratar_avisos()
         fn(p)
         self._dormir(self._ritmo)
+        self.tratar_avisos()
 
     def _p_modulo(self, p: dict) -> None:
         titulo = normal(self._principal().window_text())
@@ -327,11 +401,52 @@ class DominioWindows:
             self._dormir(0.6)
 
     def _p_clicar(self, p: dict) -> None:
-        nome = str(p.get("valor") or "")
-        el = self._achar(nome, ("Button", "MenuItem", "ListItem", "TabItem", "Hyperlink", "SplitButton", "TreeItem", "Text"))
+        nome, onde = separar_onde(str(p.get("valor") or ""))
+        tipos = ("Button", "MenuItem", "ListItem", "TabItem", "Hyperlink", "SplitButton", "TreeItem", "Text")
+        el = self._achar(nome, tipos, tempo=TEMPO_ACHAR_S if not onde else 3)
+        if el is None and onde:
+            el = self._achar_na_regiao(nome, onde)
         if el is None:
-            raise Travou(f"Não achei \"{nome}\" na tela para clicar.")
+            raise Travou(f"Não achei \"{nome}\"{f' ({onde})' if onde else ''} na tela para clicar.")
         el.click_input()
+
+    def _achar_na_regiao(self, nome: str, onde: str):
+        """Ícone sem nome: procura na parte da janela que o passo indicou (ex.: canto inferior direito),
+        primeiro pela dica (tooltip) e, se houver um só botão sem nome ali, por ele."""
+        alvo = normal(nome)
+        vert, horiz = regiao(onde)
+        janela = self._principal()
+        r = _seguro(lambda: janela.rectangle())
+        if r is None:
+            return None
+        larg, alt = max(1, r.right - r.left), max(1, r.bottom - r.top)
+        dentro, sem_nome = [], []
+        for j in self._janelas():
+            for el in _seguro(lambda: j.descendants(), []) or []:
+                if _seguro(lambda: el.element_info.control_type) not in ("Button", "Image", "Hyperlink", "SplitButton", "MenuItem", "Custom"):
+                    continue
+                e = _seguro(lambda: el.rectangle())
+                if e is None or e.right <= e.left:
+                    continue
+                cx, cy = ((e.left + e.right) / 2 - r.left) / larg, ((e.top + e.bottom) / 2 - r.top) / alt
+                if not (_na_faixa(vert, cy) and _na_faixa(horiz, cx)):
+                    continue
+                textos = normal(" ".join([_seguro(lambda: el.element_info.name, "") or "",
+                                          _seguro(lambda: el.element_info.help_text, "") or "",
+                                          _seguro(lambda: el.legacy_properties().get("Description", ""), "") or ""]))
+                if alvo and alvo in textos:
+                    dentro.append(el)
+                elif not textos.strip():
+                    sem_nome.append((cx, cy, el))
+        if dentro:
+            return dentro[0]
+        if len(sem_nome) == 1:
+            return sem_nome[0][2]
+        if sem_nome and vert and horiz:  # o mais encostado no canto pedido
+            def dist(t):
+                return abs(t[0] - (1 if horiz == "direita" else 0)) + abs(t[1] - (1 if vert == "baixo" else 0))
+            return min(sem_nome, key=dist)[2]
+        return None
 
     def _p_preencher(self, p: dict) -> None:
         campo, valor = str(p.get("campo") or ""), str(p.get("valor") or "")
