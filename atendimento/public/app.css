@@ -314,8 +314,13 @@ textarea.entrada { height: auto; padding: 10px 12px; resize: vertical; min-heigh
 .conexao .status i { width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); }
 .conexao .status.conectado i { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
 .conexao .status.qr i, .conexao .status.conectando i { background: var(--warn); }
-.qr-box { display: grid; place-items: center; padding: 12px; background: #fff; border-radius: 12px; margin-top: 12px; }
-.qr-box img { width: 240px; height: 240px; }
+.qr-box { display: grid; place-items: center; padding: 4px; background: #fff; border-radius: 12px; margin-top: 12px; }
+.qr-box img { width: 100%; max-width: 340px; height: auto; aspect-ratio: 1; image-rendering: pixelated; }
+.eventos-con { margin-top: 12px; font-size: 12.5px; color: var(--text-2); }
+.eventos-con summary { cursor: pointer; font-weight: 600; }
+.eventos-con ul { margin: 8px 0 0; padding: 0; list-style: none; max-height: 180px; overflow: auto; }
+.eventos-con li { padding: 4px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.eventos-con time { font-variant-numeric: tabular-nums; margin-right: 4px; }
 .passos { margin: 10px 0 0; padding-left: 18px; color: var(--text-2); font-size: 13px; }
 
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }

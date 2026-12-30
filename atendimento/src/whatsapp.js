@@ -29,6 +29,9 @@ fs.mkdirSync(PASTA_WA, { recursive: true });
 const logger = pino({ level: 'silent' });
 // mensagens recebidas com o sistema fora do ar: até quanto tempo atrás recuperar
 const RECUPERAR_MS = 24 * 3600 * 1000;
+// cada rodada de QR Code dura uns 3 minutos; sem leitura, para depois destas
+const RODADAS_QR = 3;
+const MAX_EVENTOS = 30;
 
 export function salvarArquivo(buffer, ext, id) {
   const e = (ext || 'bin').replace(/[^a-z0-9]/gi, '').slice(0, 5).toLowerCase() || 'bin';
@@ -66,7 +69,13 @@ export class Conexao {
     this.tentativas = 0;
     this.iniciando = false;
     this.parado = false;
+    this.religar = null; // reconexão agendada
+    this.rodadasQr = 0; // rodadas de QR Code sem leitura
+    this.leuQr = false; // o celular leu o QR Code e a conexão ainda não abriu
+    this.pediuPasskey = false;
     this.pasta = path.join(PASTA_WA, String(id));
+    this.arquivoEventos = path.join(PASTA_WA, `${id}.eventos.json`);
+    this.eventos = null; // histórico da conexão (o mais novo primeiro)
     this.idsDoSistema = new Set(); // mensagens enviadas pelo sistema (o eco não é "atendente pelo celular")
     this.lidParaNumero = new Map();
     this.cacheNumero = new Map();
@@ -121,7 +130,34 @@ export class Conexao {
 
   mudar(status, extra = {}) {
     this.status = status;
-    this.g.avisar(this, { status, ...extra });
+    this.g.avisar(this, { status, erro: this.erro, eventos: this.lerEventos(), ...extra });
+  }
+
+  // Histórico da conexão: fica em arquivo para continuar depois de uma atualização
+  lerEventos() {
+    if (!this.eventos) {
+      try { this.eventos = JSON.parse(fs.readFileSync(this.arquivoEventos, 'utf8')); } catch { this.eventos = []; }
+      if (!Array.isArray(this.eventos)) this.eventos = [];
+    }
+    return this.eventos;
+  }
+
+  anotar(texto) {
+    const lista = this.lerEventos();
+    console.log(`[wa] conexão #${this.id}: ${texto}`);
+    // o mesmo aviso repetido (rede instável) vira uma linha só, com a contagem
+    if (lista[0]?.texto === texto) lista[0] = { em: Date.now(), texto, vezes: (lista[0].vezes || 1) + 1 };
+    else lista.unshift({ em: Date.now(), texto });
+    lista.length = Math.min(lista.length, MAX_EVENTOS);
+    try { fs.writeFileSync(this.arquivoEventos, JSON.stringify(lista)); } catch (e) { console.error('[wa] histórico da conexão:', e.message); }
+  }
+
+  // Fecha o socket atual sem tratar como queda: nunca ficam dois abertos na mesma conexão
+  soltarSocket() {
+    clearTimeout(this.religar);
+    const s = this.socket;
+    this.socket = null;
+    try { Promise.resolve(s?.end?.(undefined)).catch(() => {}); } catch { /* já caiu */ }
   }
 
   async iniciar() {
@@ -129,11 +165,15 @@ export class Conexao {
     this.iniciando = true;
     this.parado = false;
     this.erro = null;
+    this.pediuPasskey = false;
+    this.qr = null;
+    this.soltarSocket();
     this.mudar('conectando');
     try {
       fs.mkdirSync(this.pasta, { recursive: true });
       // aparelho novo (vai ler o QR Code): se apresenta como WhatsApp Desktop para o
       // celular mandar o histórico completo; o sistema guarda só os últimos 30 dias
+      await this.salvando; // logo depois de ler o QR Code a sessão ainda está sendo gravada
       const pareando = !this.temSessao();
       const { state, saveCreds } = await useMultiFileAuthState(this.pasta);
       const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined }));
@@ -151,9 +191,16 @@ export class Conexao {
         syncFullHistory: true,
         shouldSyncHistoryMessage: () => true,
       });
+      if (this.parado) { sock.end(undefined); return; } // desconectaram enquanto iniciava
       this.socket = sock;
       this.ligadoEm = Date.now();
-      sock.ev.on('creds.update', saveCreds);
+      // um socket já trocado não grava por cima da sessão nova
+      sock.ev.on('creds.update', () => {
+        if (this.socket !== sock) return;
+        this.salvando = saveCreds().catch((e) => console.error('[wa] erro ao gravar a sessão:', e?.message || e));
+      });
+      // algumas contas pedem uma chave de acesso (passkey) para vincular o aparelho
+      sock.ws.on('CB:notification,type:passkey_prologue_request', () => { if (pareando) this.aoPedirPasskey(sock); });
       sock.ev.on('connection.update', (u) => this.aoMudarConexao(sock, u).catch((e) => console.error('[wa] connection.update:', e)));
       sock.ev.on('messages.upsert', (m) => this.chegou(m).catch((e) => console.error('[wa] messages.upsert:', e)));
       // tiques: entregue / lida das mensagens que este número enviou
@@ -172,16 +219,37 @@ export class Conexao {
     }
   }
 
-  async aoMudarConexao(sock, { connection, lastDisconnect, qr }) {
+  aoPedirPasskey(sock) {
+    if (sock !== this.socket || this.pediuPasskey) return;
+    this.pediuPasskey = true;
+    this.erro = 'O WhatsApp pediu uma chave de acesso (passkey) para vincular este número, e o sistema não consegue concluir essa etapa.';
+    this.anotar('O WhatsApp pediu chave de acesso (passkey) para vincular');
+    this.mudar(this.status, { qr: this.qr });
+  }
+
+  async aoMudarConexao(sock, { connection, lastDisconnect, qr, isNewLogin }) {
     if (sock !== this.socket) return; // socket antigo
     if (qr) {
-      this.qr = await QRCode.toDataURL(qr, { errorCorrectionLevel: 'M', margin: 2, width: 280 });
+      // correção "L": menos quadradinhos, mais fácil para a câmera do celular
+      const imagem = await QRCode.toDataURL(qr, { errorCorrectionLevel: 'L', margin: 4, width: 640 });
+      if (sock !== this.socket) return;
+      this.qr = imagem;
       this.mudar('qr', { qr: this.qr });
+    }
+    if (isNewLogin) {
+      this.qr = null;
+      this.leuQr = true;
+      this.erro = null;
+      this.anotar('QR Code lido pelo celular');
+      this.mudar('conectando', { qr: null });
     }
     if (connection === 'open') {
       this.qr = null;
       this.tentativas = 0;
+      this.rodadasQr = 0;
+      this.leuQr = false;
       this.erro = null;
+      this.anotar('Conectado');
       const numero = chaveTelefone(sock.user?.id || '');
       this.numero = numero;
       this.mudar('conectado', { numero });
@@ -190,29 +258,55 @@ export class Conexao {
     }
     if (connection === 'close') {
       const codigo = lastDisconnect?.error?.output?.statusCode;
+      const detalhe = [codigo && `código ${codigo}`, lastDisconnect?.error?.message].filter(Boolean).join(', ');
       this.qr = null;
       this.socket = null;
       if (this.parado) return this.mudar('desconectado');
+      // depois da leitura do QR Code o WhatsApp sempre pede para reabrir: na hora, o celular está esperando
+      if (codigo === DisconnectReason.restartRequired) {
+        this.mudar('conectando', { qr: null });
+        return this.iniciar();
+      }
       if (codigo === DisconnectReason.loggedOut) {
-        this.erro = 'O WhatsApp foi desconectado pelo celular. Leia o QR Code de novo.';
+        this.erro = this.leuQr
+          ? 'O celular leu o QR Code, mas o WhatsApp recusou a conexão. Aguarde alguns minutos e tente de novo.'
+          : 'O WhatsApp foi desconectado pelo celular. Leia o QR Code de novo.';
+        this.anotar(`${this.leuQr ? 'WhatsApp recusou a conexão depois do QR Code' : 'Desconectado pelo celular ou pelo WhatsApp'} (${detalhe})`);
+        this.leuQr = false;
+        await this.salvando;
         this.limparSessao();
         return this.mudar('desconectado', { erro: this.erro });
       }
       if (codigo === DisconnectReason.connectionReplaced) {
         this.erro = 'Esta sessão foi aberta em outro lugar. Clique em Conectar para voltar.';
+        this.anotar(`Sessão aberta em outro lugar (${detalhe})`);
         return this.mudar('desconectado', { erro: this.erro });
       }
+      // ninguém leu o QR Code a tempo: mostra outro na hora, sem contar como queda
+      if (codigo === DisconnectReason.timedOut && this.status === 'qr' && !this.temSessao()) {
+        this.rodadasQr++;
+        if (this.rodadasQr < RODADAS_QR && !this.pediuPasskey) return this.iniciar();
+        if (!this.pediuPasskey) this.erro = 'O QR Code venceu sem ser lido. Clique em Conectar para gerar outro.';
+        this.anotar('QR Code venceu sem ser lido');
+        return this.mudar('desconectado', { erro: this.erro });
+      }
+      this.anotar(`Conexão caiu (${detalhe || 'sem código'})`);
       // queda de rede/servidor: tenta sempre, esperando cada vez mais (até 1 min)
       this.tentativas++;
       const espera = Math.min(60000, 5000 * 2 ** Math.min(this.tentativas - 1, 4));
       this.erro = codigo ? `Conexão caiu (código ${codigo}). Reconectando...` : 'Reconectando...';
       this.mudar('conectando', { erro: this.erro });
-      setTimeout(() => { if (!this.parado) this.iniciar(); }, espera);
+      clearTimeout(this.religar);
+      this.religar = setTimeout(() => { if (!this.parado) this.iniciar(); }, espera);
     }
   }
 
   async parar(apagarSessao = false) {
     this.parado = true;
+    clearTimeout(this.religar);
+    this.erro = null;
+    this.leuQr = false;
+    if (this.socket || this.status !== 'desconectado') this.anotar(apagarSessao ? 'Desconectado pelo sistema' : 'Sistema parado');
     const s = this.socket;
     this.socket = null;
     try {
@@ -515,8 +609,8 @@ class Gerenciador {
 
   estado(id) {
     const c = this.conexoes.get(Number(id));
-    if (!c) return { status: 'desconectado', qr: null, erro: null };
-    return { status: c.status, qr: c.qr, erro: c.erro, numero: c.numero || null };
+    if (!c) return { status: 'desconectado', qr: null, erro: null, eventos: [] };
+    return { status: c.status, qr: c.qr, erro: c.erro, numero: c.numero || null, eventos: c.lerEventos() };
   }
 
   // foto do perfil (miniatura): Buffer, ou null se não tem ou está escondida
@@ -545,7 +639,11 @@ class Gerenciador {
   }
 
   async conectar(id, office) {
-    await this.pegar(id, office).iniciar();
+    const c = this.pegar(id, office);
+    c.rodadasQr = 0;
+    c.tentativas = 0;
+    c.leuQr = false;
+    await c.iniciar();
     return this.estado(id);
   }
 
@@ -558,6 +656,7 @@ class Gerenciador {
   async remover(id) {
     await this.desconectar(id, true);
     this.conexoes.delete(Number(id));
+    fs.rmSync(path.join(PASTA_WA, `${Number(id)}.eventos.json`), { force: true });
   }
 
   // Na subida do servidor: reconecta as conexões que já leram o QR Code

@@ -2297,6 +2297,7 @@ function cfgConexoes() {
   desenharConexoes();
 }
 
+const eventosAbertos = new Set(); // históricos abertos: a tela redesenha a cada QR Code
 function desenharConexoes() {
   const el = $('#lista-conexoes');
   if (!el) return;
@@ -2307,11 +2308,14 @@ function desenharConexoes() {
         <div style="flex:1;min-width:0"><b style="font-size:15px">${h(x.nome)}</b><div class="status ${x.status}"><i></i>${txt[x.status] || x.status}</div></div>
         ${ehGestor() ? `<button class="btn fantasma p" data-editar-con="${x.id}">Editar</button>` : ''}</div>
       <dl class="dados" style="margin-top:12px"><dt>Número</dt><dd>${x.numero ? h(telefoneBonito(x.numero)) : '—'}</dd><dt>Setor padrão</dt><dd>${h(x.setor_nome || 'Nenhum (a IA faz a triagem)')}</dd><dt>Assistente de IA</dt><dd>${x.ia_ativa ? 'Ligada' : 'Desligada nesta conexão'}</dd><dt>Grupos</dt><dd>${x.grupos ? 'Recebe (sem IA)' : 'Não recebe'}</dd><dt>Histórico do celular</dt><dd>${x.historico_em ? `Importado em ${new Date(x.historico_em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })} · ${x.historico_conversas || 0} conversas · ${x.historico_mensagens || 0} mensagens` : 'Não importado'}</dd></dl>
+      ${x.status === 'conectando' && !x.erro ? '<div class="ajuda" style="margin-top:10px">Conectando ao WhatsApp. Deixe o celular aberto e com internet.</div>' : ''}
       ${x.erro && x.status !== 'conectado' ? `<div class="ajuda" style="margin-top:10px">${h(x.erro)}</div>` : ''}
-      ${x.status === 'qr' && x.qr ? `<div class="qr-box"><img src="${h(x.qr)}" alt="QR Code"></div><ol class="passos"><li>Abra o WhatsApp no celular deste número</li><li>Toque em <b>Dispositivos conectados › Conectar dispositivo</b></li><li>Aponte a câmera para o código</li></ol>` : ''}
+      ${x.status === 'qr' && x.qr ? `<div class="qr-box"><img src="${h(x.qr)}" alt="QR Code"></div><ol class="passos"><li>Abra o WhatsApp no celular deste número</li><li>Toque em <b>Dispositivos conectados › Conectar dispositivo</b></li><li>Aponte a câmera para o código. Ele muda sozinho: leia sempre o que está na tela</li></ol>` : ''}
+      ${x.eventos?.length ? `<details class="eventos-con" data-eventos="${x.id}" ${eventosAbertos.has(x.id) ? 'open' : ''}><summary>Histórico da conexão</summary><ul>${x.eventos.map((v) => `<li><time>${new Date(v.em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</time> ${h(v.texto)}${v.vezes > 1 ? ` · ${v.vezes} vezes` : ''}</li>`).join('')}</ul></details>` : ''}
       <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:14px">
         ${!pode('conexoes') ? '' : x.status === 'conectado' ? `<button class="btn perigo" data-desc="${x.id}">Desconectar</button><button class="btn" data-hist="${x.id}">Importar conversas (30 dias)</button>` : `<button class="btn primario" data-con="${x.id}" ${x.status === 'conectando' ? 'disabled' : ''}>${x.status === 'qr' ? 'Gerar novo QR Code' : 'Conectar'}</button>`}
       </div></div></div>`).join('') : `<div class="cartao"><div class="vazio">${ic('wa')}<div>Nenhuma conexão ainda. Clique em <b>Nova conexão</b> e leia o QR Code com o celular.</div></div></div>`;
+  $$('[data-eventos]', el).forEach((d) => d.addEventListener('toggle', () => eventosAbertos[d.open ? 'add' : 'delete'](Number(d.dataset.eventos))));
   $$('[data-con]', el).forEach((b) => b.onclick = async () => { b.disabled = true; try { const st = await api(`/conexoes/${b.dataset.con}/conectar`, { method: 'POST' }); aoMudarConexao({ id: Number(b.dataset.con), ...st }); } catch (e) { falhou(e); b.disabled = false; } });
   $$('[data-desc]', el).forEach((b) => b.onclick = async () => {
     if (!await confirmar('Desconectar WhatsApp', 'O número sai do sistema e será preciso ler o QR Code de novo para voltar.', 'Desconectar', true)) return;

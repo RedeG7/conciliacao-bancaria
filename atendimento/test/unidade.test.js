@@ -301,3 +301,48 @@ test('WhatsApp: recupera o que chegou com o sistema fora do ar, sem repetir o qu
   await c.chegou({ type: 'notify', messages: [msg('viva', 0)] });
   assert.equal(chegaram[2].atrasada, false);
 });
+
+test('WhatsApp: leitura do QR Code reabre na hora, recusa explica o motivo e QR vencido se renova', async () => {
+  const { Conexao } = await import('../src/whatsapp.js');
+  const avisos = [];
+  const id = 990001;
+  const c = new Conexao({ avisar: (_, d) => avisos.push(d), aoConectar() {} }, id, 'esc');
+  let inicios = 0;
+  const sock = { user: { id: '5562999990000:1@s.whatsapp.net' }, end() {}, groupFetchAllParticipating: async () => ({}) };
+  c.iniciar = async () => { inicios++; c.socket = sock; c.status = 'conectando'; };
+  const fechar = (codigo) => c.aoMudarConexao(sock, { connection: 'close', lastDisconnect: { error: { message: 'x', output: { statusCode: codigo } } } });
+  try {
+    await c.iniciar();
+    c.tentativas = 5; // já tinha caído várias vezes antes
+    await c.aoMudarConexao(sock, { qr: 'https://wa.me/settings/linked_devices#abc' });
+    assert.equal(c.status, 'qr');
+    await c.aoMudarConexao(sock, { isNewLogin: true, qr: undefined });
+    assert.equal(c.qr, null);
+    await fechar(515);
+    assert.equal(inicios, 2); // sem esperar
+    await fechar(401);
+    assert.match(c.erro, /leu o QR Code, mas o WhatsApp recusou/);
+    assert.equal(c.status, 'desconectado');
+
+    // sem leitura: renova duas vezes na hora e para na terceira, com aviso
+    inicios = 0;
+    for (let i = 0; i < 3; i++) { c.socket = sock; c.status = 'qr'; await fechar(408); }
+    assert.equal(inicios, 2);
+    assert.match(c.erro, /venceu/);
+
+    c.socket = sock; c.status = 'qr';
+    c.aoPedirPasskey(sock);
+    assert.match(avisos.at(-1).erro, /passkey/);
+
+    // desconectar cancela a reconexão agendada
+    c.socket = sock; c.status = 'conectado';
+    await fechar(503);
+    assert.ok(c.religar);
+    await c.parar(false);
+    assert.equal(c.religar._destroyed, true);
+    assert.ok(new Conexao({ avisar() {} }, id, 'esc').lerEventos().some((e) => /503/.test(e.texto))); // continua no arquivo
+  } finally {
+    clearTimeout(c.religar);
+    (await import('node:fs')).rmSync(c.arquivoEventos, { force: true });
+  }
+});

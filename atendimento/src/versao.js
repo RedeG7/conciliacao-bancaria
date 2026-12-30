@@ -1,8 +1,18 @@
 // Versão mostrada no rodapé do sistema. A cada atualização: suba VERSAO e
 // coloque a novidade no topo de NOVIDADES (o teste confere que batem).
-export const VERSAO = '1.25.0';
+export const VERSAO = '1.25.1';
 
 export const NOVIDADES = [
+  {
+    versao: '1.25.1',
+    data: '2026-12-30',
+    itens: [
+      'QR Code do WhatsApp maior e com menos quadradinhos, mais fácil de ler com o celular',
+      'Depois de ler o QR Code a conexão abre na hora. Antes, após várias tentativas, podia esperar até 1 minuto e o celular desistia',
+      'Se o WhatsApp recusar a conexão ou pedir chave de acesso (passkey), a tela mostra o motivo',
+      'Ajustes › Conexões: histórico de cada conexão, com data, hora e motivo das quedas',
+    ],
+  },
   {
     versao: '1.25.0',
     data: '2026-12-29',
